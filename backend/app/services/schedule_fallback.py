@@ -1,5 +1,6 @@
 """Возврат сохранённого расписания при недоступности источника."""
 
+from app.services.schedule_circuit_breaker import ScheduleCircuitBreaker
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Protocol
@@ -40,10 +41,10 @@ class ScheduleSnapshotStore(Protocol):
         ...
 
 
-async def read_schedule_with_fallback(cache_key: str, read_source: Callable[[], Awaitable[ScheduleList]], snapshots: ScheduleSnapshotStore) -> ScheduleReadResult:
+async def read_schedule_with_fallback(cache_key: str, read_source: Callable[[], Awaitable[ScheduleList]], snapshots: ScheduleSnapshotStore, breaker: ScheduleCircuitBreaker) -> ScheduleReadResult:
     """Читает расписание из источника и возвращает снимок при сбое связи."""
     try:
-        schedule = await read_source()
+        schedule = await breaker.read(read_source)
     except (ConnectionError, TimeoutError):
         snapshot = await snapshots.load(cache_key)
         return from_snapshot_or_raise(snapshot)
