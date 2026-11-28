@@ -39,6 +39,7 @@ def test_scripts_reject_tandem_target(monkeypatch: pytest.MonkeyPatch, database:
             asyncio.run(call())
 
 
+@pytest.mark.integration
 def test_migrations_and_sync_on_postgres() -> None:
     """Миграции, PostgreSQL upsert, публикация и очистка неактивного снимка."""
     dsn = os.getenv("LKS_T2_TEST_DSN")
