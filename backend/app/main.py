@@ -4,22 +4,36 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from redis.asyncio import Redis
+from redis.asyncio.retry import Retry
+from redis.backoff import NoBackoff
 
 from app import __version__
 from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging, get_logger
+from app.core.schedule_snapshot_store import RedisScheduleSnapshotStore
+from app.services.schedule_circuit_breaker import ScheduleCircuitBreaker
 
 logger = get_logger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Создаёт общие ресурсы расписания и закрывает Redis при остановке."""
     configure_logging()
     logger.info("app_started", env=settings.app_env, tandem_mode=settings.tandem_mode)
-    # TODO(T3.3): инициализация пула Redis и подключения к источнику расписания
-    yield
+    async with Redis.from_url(
+        settings.redis_dsn,
+        decode_responses=True,
+        socket_connect_timeout=1,
+        socket_timeout=1,
+        retry=Retry(NoBackoff(), 0),
+    ) as redis:
+        app.state.schedule_snapshots = RedisScheduleSnapshotStore(redis)
+        app.state.schedule_breaker = ScheduleCircuitBreaker()
+        yield
     logger.info("app_stopped")
 
 
