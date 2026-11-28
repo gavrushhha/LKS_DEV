@@ -32,8 +32,20 @@ async def get_schedule(
     cursor: str | None = None,
 ) -> ScheduleList:
     """TODO(T4.1): валидация фильтров, кэш Redis, выборка из source/tandem."""
-    _ = (group_id, teacher_id, room_id, student_id, lesson_type, include_cancelled, view, limit, cursor)
-    return await ScheduleService().get_schedule(user=user, date_from=date_from, date_to=date_to)
+    return await ScheduleService().get_schedule(
+        user=user,
+        date_from=date_from,
+        date_to=date_to,
+        group_id=group_id,
+        teacher_id=teacher_id,
+        room_id=room_id,
+        student_id=student_id,
+        lesson_type=lesson_type,
+        include_cancelled=include_cancelled,
+        view=view,
+        limit=limit,
+        cursor=cursor,
+    )
 
 
 @router.get("/entries/{entry_id}", response_model=ScheduleEntry, summary="Карточка занятия")

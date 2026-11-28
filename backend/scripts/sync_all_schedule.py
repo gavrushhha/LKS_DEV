@@ -1,17 +1,20 @@
 """Загрузка всей актуальной версии расписания в БД ЛКС."""
 
+import argparse
 import asyncio
 from datetime import timedelta
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.config import settings
+from app.models.schedule_snapshot import ActiveScheduleSnapshot, ScheduleSnapshot
 from app.services.snapshot_sync import sync_all_schedule_snapshot
 from app.source.tandem.client import TandemClient
 from app.source.tandem.schedule_reader import TandemScheduleReader
 
 
-async def _sync() -> None:
+async def _sync(*, resume: bool = False) -> None:
     """Загрузить все занятия источника последовательными периодами."""
     engine = create_async_engine(settings.lks_db_dsn.get_secret_value())
     client = TandemClient()
@@ -26,8 +29,28 @@ async def _sync() -> None:
         async with sessions() as session:
             while day >= first_day:
                 start = max(day - timedelta(days=settings.allowed_period_days - 1), first_day)
-                snapshot = await sync_all_schedule_snapshot(reader, session, start, day)
-                print(f"Период {start} — {day}: снимок {snapshot}", flush=True)
+                scope = f"all:{start.isoformat()}:{day.isoformat()}"
+                existing = None
+                if resume:
+                    async with session.begin():
+                        existing = await session.scalar(
+                            select(ScheduleSnapshot.id)
+                            .join(
+                                ActiveScheduleSnapshot,
+                                ActiveScheduleSnapshot.snapshot_id == ScheduleSnapshot.id,
+                            )
+                            .where(
+                                ActiveScheduleSnapshot.scope == scope,
+                                ScheduleSnapshot.scope == scope,
+                                ScheduleSnapshot.status == "ready",
+                                ScheduleSnapshot.completed_at.is_not(None),
+                            )
+                        )
+                if existing is not None:
+                    print(f"Период {start} — {day}: уже загружен", flush=True)
+                else:
+                    snapshot = await sync_all_schedule_snapshot(reader, session, start, day)
+                    print(f"Период {start} — {day}: снимок {snapshot}", flush=True)
                 day = start - timedelta(days=1)
     finally:
         await client.close()
@@ -36,7 +59,10 @@ async def _sync() -> None:
 
 def main() -> None:
     """Запустить загрузку расписания из командной строки."""
-    asyncio.run(_sync())
+    parser = argparse.ArgumentParser(description="Загрузить актуальное расписание Тандема")
+    parser.add_argument("--resume", action="store_true", help="пропустить готовые периоды после прерывания")
+    args = parser.parse_args()
+    asyncio.run(_sync(resume=args.resume))
 
 
 if __name__ == "__main__":

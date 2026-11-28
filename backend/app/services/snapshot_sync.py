@@ -178,10 +178,27 @@ async def sync_all_schedule_snapshot(
         "academic_group": (SnapshotEntryAcademicGroup, "group_id"),
         "discipline": (SnapshotEntryDiscipline, "discipline_id"),
     }
+    buffered_entries: list[dict[str, Any]] = []
+    buffered_links: dict[str, list[dict[str, Any]]] = {kind: [] for kind in link_models}
+
+    async def save_buffer() -> None:
+        if not buffered_entries:
+            return
+        async with session.begin():
+            await session.execute(insert(SnapshotScheduleEntry), buffered_entries)
+            for kind, values in buffered_links.items():
+                if values:
+                    await session.execute(insert(link_models[kind][0]), values)
+        logger.info("schedule_snapshot_page_saved", entries_count=len(buffered_entries))
+        buffered_entries.clear()
+        for values in buffered_links.values():
+            values.clear()
+
     try:
         while True:
             rows = await reader.fetch_all(date_from, date_to, after_date=cursor_date, after_id=cursor_id)
             if not rows:
+                await save_buffer()
                 break
             items = [_entry(row, datetime.now(UTC)) for row in rows]
             keys = [(item.lesson_date, int(item.source_id)) for item in items]
@@ -217,13 +234,12 @@ async def sync_all_schedule_snapshot(
                     link_values[kind].append(
                         {"snapshot_id": snapshot_id, "entry_id": item.source_id, column: related_id}
                     )
-            async with session.begin():
-                await session.execute(insert(SnapshotScheduleEntry), entry_values)
-                for kind, values in link_values.items():
-                    if values:
-                        await session.execute(insert(link_models[kind][0]), values)
+            buffered_entries.extend(entry_values)
+            for kind, values in link_values.items():
+                buffered_links[kind].extend(values)
             cursor_date, cursor_id = keys[-1]
-            logger.info("schedule_snapshot_page_saved", entries_count=len(rows))
+            if len(buffered_entries) >= 1000 or len(rows) < _LIMIT:
+                await save_buffer()
             if len(rows) < _LIMIT:
                 break
 
