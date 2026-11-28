@@ -1,0 +1,52 @@
+"""Возврат сохранённого расписания при недоступности источника."""
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Protocol
+
+from app.core.errors import ApiError
+from app.schemas.schedule import ScheduleList
+
+
+@dataclass(frozen=True)
+class ScheduleReadResult:
+    """Расписание и признак того, что оно взято из последней удачной выборки."""
+
+    schedule: ScheduleList
+    is_stale: bool
+
+
+def from_snapshot_or_raise(snapshot: ScheduleList | None) -> ScheduleReadResult:
+    """Возвращает сохранённую выборку или сообщает о недоступности расписания."""
+    if snapshot is None:
+        raise ApiError(
+            status_code=503,
+            code="schedule_source_unavailable",
+            title="Источник расписания недоступен",
+            detail="Не удалось прочитать расписание, а для этого запроса нет сохранённой копии.",
+        )
+
+    return ScheduleReadResult(schedule=snapshot, is_stale=True)
+
+class ScheduleSnapshotStore(Protocol):
+    """Хранилище последних удачных выборок расписания."""
+
+    async def load(self, cache_key: str) -> ScheduleList | None:
+        """Возвращает сохранённую выборку по ключу запроса."""
+        ...
+
+    async def save(self, cache_key: str, schedule: ScheduleList) -> None:
+        """Сохраняет удачную выборку по ключу запроса."""
+        ...
+
+
+async def read_schedule_with_fallback(cache_key: str, read_source: Callable[[], Awaitable[ScheduleList]], snapshots: ScheduleSnapshotStore) -> ScheduleReadResult:
+    """Читает расписание из источника и возвращает снимок при сбое связи."""
+    try:
+        schedule = await read_source()
+    except (ConnectionError, TimeoutError):
+        snapshot = await snapshots.load(cache_key)
+        return from_snapshot_or_raise(snapshot)
+
+    await snapshots.save(cache_key, schedule)
+    return ScheduleReadResult(schedule=schedule, is_stale=False)
