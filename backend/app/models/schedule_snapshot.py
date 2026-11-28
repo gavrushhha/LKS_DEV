@@ -52,6 +52,8 @@ class SnapshotScheduleEntry(Base):
     source_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     lesson_date: Mapped[date] = mapped_column(Date, nullable=False)
     pair_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    week_parity: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    lesson_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
     start_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     end_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     activity: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -140,3 +142,19 @@ class SnapshotEntryDiscipline(Base):
     snapshot_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
     entry_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     discipline_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+
+
+class SnapshotEntryAcademicGroup(Base):
+    """Связь занятия с академической группой на дату занятия."""
+
+    __tablename__ = "snapshot_entry_academic_group"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["snapshot_id", "entry_id"],
+            ["snapshot_schedule_entry.snapshot_id", "snapshot_schedule_entry.source_id"],
+            ondelete="CASCADE",
+        ),
+    )
+    snapshot_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    entry_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    group_id: Mapped[str] = mapped_column(String(64), primary_key=True)

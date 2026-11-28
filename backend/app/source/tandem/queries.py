@@ -75,6 +75,19 @@ LIMIT $4
 
 _BASE = _BASE.replace("{historical_group_rows}", _HISTORICAL_GROUP_ROWS)
 
+SCHEDULE_BOUNDS = """
+SELECT min(e.date_p) AS first_date, max(e.date_p) AS last_date
+FROM ttevent_t e JOIN timetableversion_t v ON v.id = e.timetableversion_id
+WHERE v.primary_p IS TRUE AND v.archival_p IS FALSE
+  AND (v.datefrom_p IS NULL OR e.date_p >= v.datefrom_p)
+  AND (v.dateto_p IS NULL OR e.date_p <= v.dateto_p)
+"""
+
+# Страницы всей актуальной версии: курсор — дата и числовой ID занятия.
+SCHEDULE_ALL = _BASE.format(filter_condition="(e.date_p, e.id) > ($5::date, $1::bigint)").replace(
+    "ORDER BY e.date_p, b.number_p, e.id", "ORDER BY e.date_p, e.id"
+)
+
 SCHEDULE_BY_TEACHER = _BASE.format(
     filter_condition="""EXISTS (
     SELECT 1 FROM ttevent2pps_t p WHERE p.event_id = e.id AND p.pps_id = $1

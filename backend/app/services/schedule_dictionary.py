@@ -2,8 +2,10 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, cast
 
+from sqlalchemy import Table
+from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleRoom, ScheduleTeacher
@@ -28,19 +30,20 @@ class DictionarySyncError(Exception):
         self.progress = progress
 
 
-async def save_schedule_dictionary_item(session: AsyncSession, item: Group | Room | Teacher) -> None:
-    """Добавить или обновить одну запись в текущей транзакции БД ЛКС."""
-    obj: ScheduleGroup | ScheduleRoom | ScheduleTeacher
+def _dictionary_model(
+    item: Group | Room | Teacher | RegistryElement,
+) -> ScheduleGroup | ScheduleRoom | ScheduleTeacher | ScheduleDiscipline:
+    """Преобразовать запись Тандема в модель локального справочника."""
     if isinstance(item, Group):
-        obj = ScheduleGroup(
+        return ScheduleGroup(
             source_id=item.id, title=item.title, short_title=item.short_title, archived=item.archived
         )
-    elif isinstance(item, Room):
-        obj = ScheduleRoom(
+    if isinstance(item, Room):
+        return ScheduleRoom(
             source_id=item.id, number=item.number, title=item.title, building_source_id=item.building_id
         )
-    elif isinstance(item, Teacher):
-        obj = ScheduleTeacher(
+    if isinstance(item, Teacher):
+        return ScheduleTeacher(
             source_id=item.id,
             role_guid=item.role_guid,
             last_name=item.last_name,
@@ -48,22 +51,27 @@ async def save_schedule_dictionary_item(session: AsyncSession, item: Group | Roo
             middle_name=item.middle_name,
             removal_date=item.removal_date,
         )
-    else:
-        raise TypeError("Неподдерживаемый тип справочника")
-    await session.merge(obj)
-
-
-async def save_schedule_discipline(session: AsyncSession, item: RegistryElement) -> None:
-    """Сохранить запись только после чтения из справочника дисциплин, а не всего реестра."""
-    await session.merge(
-        ScheduleDiscipline(
+    if isinstance(item, RegistryElement):
+        return ScheduleDiscipline(
             source_id=item.id,
             title=item.title,
             number=item.number,
             user_code=item.user_code,
             source_guid=item.guid,
         )
-    )
+    raise TypeError("Неподдерживаемый тип справочника")
+
+
+async def save_schedule_dictionary_item(session: AsyncSession, item: Group | Room | Teacher) -> None:
+    """Добавить или обновить одну запись в текущей транзакции БД ЛКС."""
+    if not isinstance(item, (Group, Room, Teacher)):
+        raise TypeError("Неподдерживаемый тип справочника")
+    await session.merge(_dictionary_model(item))
+
+
+async def save_schedule_discipline(session: AsyncSession, item: RegistryElement) -> None:
+    """Сохранить запись только после чтения из справочника дисциплин, а не всего реестра."""
+    await session.merge(_dictionary_model(item))
 
 
 async def sync_dictionary_page(
@@ -98,11 +106,29 @@ async def sync_dictionary_page(
     ):
         raise ValueError("Некорректная страница справочника")
     async with session.begin():
-        for entry in entries:
-            if isinstance(entry, RegistryElement):
-                await save_schedule_discipline(session, entry)
-            else:
-                await save_schedule_dictionary_item(session, entry)
+        if entries and isinstance(session, AsyncSession) and session.get_bind().dialect.name == "postgresql":
+            # Одна операция на страницу сохраняет идемпотентность и снижает задержку туннеля.
+            models = [_dictionary_model(entry) for entry in entries]
+            table = cast(Table, models[0].__table__)
+            values = [
+                {column.name: getattr(model, column.name) for column in table.columns} for model in models
+            ]
+            statement = postgres_insert(table).values(values)
+            statement = statement.on_conflict_do_update(
+                index_elements=[table.c.source_id],
+                set_={
+                    column.name: statement.excluded[column.name]
+                    for column in table.columns
+                    if column.name != "source_id"
+                },
+            )
+            await session.execute(statement)
+        else:
+            for entry in entries:
+                if isinstance(entry, RegistryElement):
+                    await save_schedule_discipline(session, entry)
+                else:
+                    await save_schedule_dictionary_item(session, entry)
     return len(entries), ids[-1] if len(entries) == limit else None
 
 

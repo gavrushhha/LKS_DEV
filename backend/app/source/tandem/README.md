@@ -29,6 +29,8 @@
 
 ## Расписание
 
+* `TandemScheduleReader.fetch_bounds()` — первая и последняя даты занятий актуальной версии.
+* `TandemScheduleReader.fetch_all(date_from, date_to, after_date, after_id, limit=200)` — страница занятий актуальной версии по курсору даты и ID.
 * `TandemScheduleReader.fetch(kind, source_id, date_from, date_to, limit=50)` — исходные строки расписания по группе, преподавателю, аудитории или студенту за период.
 * `TandemScheduleReader.fetch_core(...)` — те же строки с преобразованием основных полей и подтверждённого вида занятия, если он однозначен.
 * `TandemScheduleReader.fetch_historical_group_ids(event_id, event_date)` — ID академических групп на дату занятия по примеру Софьи. По этому же правилу определяются группы и фильтр групп при чтении расписания.

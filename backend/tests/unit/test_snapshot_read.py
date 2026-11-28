@@ -7,10 +7,11 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleRoom, ScheduleTeacher
+from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleRoom, ScheduleTeacher
 from app.models.schedule_snapshot import (
     ActiveScheduleSnapshot,
     ScheduleSnapshot,
+    SnapshotEntryAcademicGroup,
     SnapshotEntryDiscipline,
     SnapshotEntryRoom,
     SnapshotEntryStudyGroup,
@@ -30,6 +31,8 @@ def db():
         SnapshotEntryRoom.__table__,
         SnapshotEntryStudyGroup.__table__,
         SnapshotEntryDiscipline.__table__,
+        SnapshotEntryAcademicGroup.__table__,
+        ScheduleGroup.__table__,
         ScheduleTeacher.__table__,
         ScheduleRoom.__table__,
         ScheduleDiscipline.__table__,
@@ -95,6 +98,8 @@ async def test_read_links_returns_only_selected_snapshot(db):
             ScheduleTeacher(source_id="10", last_name="Иванов", first_name="Иван"),
             ScheduleRoom(source_id="20", number="101"),
             ScheduleDiscipline(source_id="50", title="Математика"),
+            ScheduleGroup(source_id="60", title="Группа"),
+            SnapshotEntryAcademicGroup(snapshot_id=first, entry_id="1", group_id="60"),
             SnapshotEntryTeacher(snapshot_id=first, entry_id="1", teacher_id="10"),
             SnapshotEntryRoom(snapshot_id=first, entry_id="1", room_id="20"),
             SnapshotEntryStudyGroup(snapshot_id=first, entry_id="1", study_group_id="30"),
@@ -109,10 +114,12 @@ async def test_read_links_returns_only_selected_snapshot(db):
         ("1", "room", "20"),
         ("1", "study_group", "30"),
         ("1", "discipline", "50"),
+        ("1", "academic_group", "60"),
     }
     assert {link.kind: link.name for link in links} == {
         "teacher": "Иванов Иван",
         "room": "101",
         "study_group": None,
         "discipline": "Математика",
+        "academic_group": "Группа",
     }

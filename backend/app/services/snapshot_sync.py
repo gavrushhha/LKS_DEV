@@ -1,24 +1,31 @@
 """Загрузка ограниченного снимка расписания в БД ЛКС."""
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.logging import get_logger
 from app.models.schedule_snapshot import (
     ActiveScheduleSnapshot,
     ScheduleSnapshot,
+    SnapshotEntryAcademicGroup,
     SnapshotEntryDiscipline,
     SnapshotEntryRoom,
     SnapshotEntryStudyGroup,
     SnapshotEntryTeacher,
     SnapshotScheduleEntry,
 )
-from app.source.tandem.mapping import map_schedule_core, map_schedule_links
+from app.source.tandem.mapping import (
+    map_academic_group_links,
+    map_schedule_core,
+    map_schedule_links,
+    map_week_parity,
+)
 from app.source.tandem.schedule_reader import FilterKind, TandemScheduleReader
 
 _LIMIT = 200
@@ -55,6 +62,10 @@ def _write_snapshot(
             session.add(
                 SnapshotEntryStudyGroup(snapshot_id=snapshot_id, entry_id=entry_id, study_group_id=related_id)
             )
+        elif kind == "academic_group":
+            session.add(
+                SnapshotEntryAcademicGroup(snapshot_id=snapshot_id, entry_id=entry_id, group_id=related_id)
+            )
         elif kind == "discipline":
             session.add(
                 SnapshotEntryDiscipline(snapshot_id=snapshot_id, entry_id=entry_id, discipline_id=related_id)
@@ -89,6 +100,8 @@ def _entry(row: dict[str, Any], fetched_at: datetime) -> SnapshotScheduleEntry:
         source_id=core.id,
         lesson_date=core.date,
         pair_number=core.pair_number,
+        week_parity=map_week_parity(row.get("week_alternation_codes")),
+        lesson_type=core.lesson_type,
         start_minutes=row["starttime_p"],
         end_minutes=row["endtime_p"],
         activity=values[0],
@@ -97,6 +110,21 @@ def _entry(row: dict[str, Any], fetched_at: datetime) -> SnapshotScheduleEntry:
         groups=values[3],
         source_updated_at=core.updated_at,
     )
+
+
+async def _fetch_complete_range(
+    reader: TandemScheduleReader, kind: FilterKind, source_id: int, date_from: date, date_to: date
+) -> list[dict[str, Any]]:
+    """Получить весь период, разбивая его при достижении лимита источника."""
+    rows = await reader.fetch(kind, source_id, date_from, date_to, limit=_LIMIT)
+    if len(rows) < _LIMIT:
+        return rows
+    if date_from == date_to:
+        raise IncompleteSnapshotError("За один день достигнут лимит источника: снимок неполон")
+    midpoint = date_from + timedelta(days=(date_to - date_from).days // 2)
+    left = await _fetch_complete_range(reader, kind, source_id, date_from, midpoint)
+    right = await _fetch_complete_range(reader, kind, source_id, midpoint + timedelta(days=1), date_to)
+    return left + right
 
 
 async def sync_schedule_snapshot(
@@ -109,9 +137,7 @@ async def sync_schedule_snapshot(
 ) -> str:
     """Загрузить полную ограниченную выборку и атомарно заменить снимок данной области."""
     logger.info("schedule_snapshot_started", filter_kind=kind)
-    rows = await reader.fetch(kind, source_id, date_from, date_to, limit=_LIMIT)
-    if len(rows) >= _LIMIT:
-        raise IncompleteSnapshotError("Достигнут лимит источника: полнота снимка не подтверждена")
+    rows = await _fetch_complete_range(reader, kind, source_id, date_from, date_to)
     fetched_at = datetime.now(UTC)
     entries = [_entry(row, fetched_at) for row in rows]
     if any(not date_from <= entry.lesson_date <= date_to for entry in entries):
@@ -120,9 +146,104 @@ async def sync_schedule_snapshot(
         raise ValueError("Источник вернул повторяющийся идентификатор занятия")
     links: list[tuple[str, str, str]] = []
     for entry, row in zip(entries, rows, strict=True):
-        links.extend((entry.source_id, kind, related_id) for kind, related_id in map_schedule_links(row))
+        links.extend(
+            (entry.source_id, kind, related_id)
+            for kind, related_id in (*map_schedule_links(row), *map_academic_group_links(row))
+        )
     scope = f"{kind}:{source_id}:{date_from.isoformat()}:{date_to.isoformat()}"
     async with session.begin():
         snapshot_id = await session.run_sync(_write_snapshot, scope, entries, links)
     logger.info("schedule_snapshot_synced", filter_kind=kind, entries_count=len(entries))
     return snapshot_id
+
+
+async def sync_all_schedule_snapshot(
+    reader: TandemScheduleReader, session: AsyncSession, date_from: date, date_to: date
+) -> str:
+    """Загрузить все занятия периода страницами и опубликовать полный снимок."""
+    if date_to < date_from or (date_to - date_from).days >= settings.allowed_period_days:
+        raise ValueError("Недопустимый период расписания")
+    scope = f"all:{date_from.isoformat()}:{date_to.isoformat()}"
+    snapshot_id = uuid4()
+    async with session.begin():
+        session.add(
+            ScheduleSnapshot(id=snapshot_id, scope=scope, status="loading", started_at=datetime.now(UTC))
+        )
+
+    cursor_date, cursor_id = date_from, 0
+    link_models = {
+        "teacher": (SnapshotEntryTeacher, "teacher_id"),
+        "room": (SnapshotEntryRoom, "room_id"),
+        "study_group": (SnapshotEntryStudyGroup, "study_group_id"),
+        "academic_group": (SnapshotEntryAcademicGroup, "group_id"),
+        "discipline": (SnapshotEntryDiscipline, "discipline_id"),
+    }
+    try:
+        while True:
+            rows = await reader.fetch_all(date_from, date_to, after_date=cursor_date, after_id=cursor_id)
+            if not rows:
+                break
+            items = [_entry(row, datetime.now(UTC)) for row in rows]
+            keys = [(item.lesson_date, int(item.source_id)) for item in items]
+            if (
+                len(rows) > _LIMIT
+                or keys != sorted(set(keys))
+                or keys[0] <= (cursor_date, cursor_id)
+                or any(not date_from <= day <= date_to for day, _ in keys)
+            ):
+                raise ValueError("Источник вернул некорректную страницу расписания")
+            entry_fields = (
+                "source_id",
+                "lesson_date",
+                "pair_number",
+                "week_parity",
+                "lesson_type",
+                "start_minutes",
+                "end_minutes",
+                "activity",
+                "place",
+                "teachers",
+                "groups",
+                "source_updated_at",
+            )
+            entry_values = [
+                {"snapshot_id": snapshot_id, **{name: getattr(item, name) for name in entry_fields}}
+                for item in items
+            ]
+            link_values: dict[str, list[dict[str, Any]]] = {kind: [] for kind in link_models}
+            for item, row in zip(items, rows, strict=True):
+                for kind, related_id in (*map_schedule_links(row), *map_academic_group_links(row)):
+                    _, column = link_models[kind]
+                    link_values[kind].append(
+                        {"snapshot_id": snapshot_id, "entry_id": item.source_id, column: related_id}
+                    )
+            async with session.begin():
+                await session.execute(insert(SnapshotScheduleEntry), entry_values)
+                for kind, values in link_values.items():
+                    if values:
+                        await session.execute(insert(link_models[kind][0]), values)
+            cursor_date, cursor_id = keys[-1]
+            logger.info("schedule_snapshot_page_saved", entries_count=len(rows))
+            if len(rows) < _LIMIT:
+                break
+
+        async with session.begin():
+            snapshot = await session.get(ScheduleSnapshot, snapshot_id)
+            if snapshot is None:
+                raise RuntimeError("Снимок не найден")
+            snapshot.status = "ready"
+            snapshot.completed_at = datetime.now(UTC)
+            active = await session.scalar(
+                select(ActiveScheduleSnapshot).where(ActiveScheduleSnapshot.scope == scope).with_for_update()
+            )
+            if active is None:
+                session.add(ActiveScheduleSnapshot(scope=scope, snapshot_id=snapshot_id))
+            else:
+                active.snapshot_id = snapshot_id
+    except Exception:
+        async with session.begin():
+            snapshot = await session.get(ScheduleSnapshot, snapshot_id)
+            if snapshot is not None:
+                snapshot.status = "failed"
+        raise
+    return str(snapshot_id)

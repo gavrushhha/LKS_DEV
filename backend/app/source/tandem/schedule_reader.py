@@ -50,6 +50,30 @@ class TandemScheduleReader:
             raise ValueError("Количество записей должно быть от 1 до 200")
         return await self._client.fetch(_QUERIES[kind], source_id, date_from, date_to, limit)
 
+    async def fetch_bounds(self) -> tuple[date, date] | None:
+        """Получить первую и последнюю даты актуального расписания."""
+        rows = await self._client.fetch(queries.SCHEDULE_BOUNDS)
+        if not rows or rows[0]["first_date"] is None or rows[0]["last_date"] is None:
+            return None
+        first, last = rows[0]["first_date"], rows[0]["last_date"]
+        if not isinstance(first, date) or not isinstance(last, date) or first > last:
+            raise ValueError("Источник вернул некорректные границы расписания")
+        return first, last
+
+    async def fetch_all(
+        self, date_from: date, date_to: date, *, after_date: date, after_id: int = 0, limit: int = 200
+    ) -> list[dict[str, Any]]:
+        """Прочитать страницу всей актуальной версии по дате и ID занятия."""
+        if date_to < date_from or (date_to - date_from).days >= settings.allowed_period_days:
+            raise ValueError("Недопустимый период расписания")
+        if not date_from <= after_date <= date_to:
+            raise ValueError("Дата курсора вне периода")
+        if isinstance(after_id, bool) or not isinstance(after_id, int) or not 0 <= after_id < 2**63:
+            raise ValueError("Некорректный курсор занятия")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
+            raise ValueError("Количество записей должно быть от 1 до 200")
+        return await self._client.fetch(queries.SCHEDULE_ALL, after_id, date_from, date_to, limit, after_date)
+
     async def fetch_core(
         self,
         kind: FilterKind,

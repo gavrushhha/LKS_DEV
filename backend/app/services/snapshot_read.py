@@ -8,10 +8,11 @@ from sqlalchemy import and_, func, literal, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleRoom, ScheduleTeacher
+from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleRoom, ScheduleTeacher
 from app.models.schedule_snapshot import (
     ActiveScheduleSnapshot,
     ScheduleSnapshot,
+    SnapshotEntryAcademicGroup,
     SnapshotEntryDiscipline,
     SnapshotEntryRoom,
     SnapshotEntryStudyGroup,
@@ -75,6 +76,14 @@ async def read_snapshot_links(session: AsyncSession, snapshot_id: UUID) -> tuple
             literal(None),
         ).where(SnapshotEntryStudyGroup.snapshot_id == snapshot_id),
         select(
+            SnapshotEntryAcademicGroup.entry_id,
+            literal("academic_group"),
+            SnapshotEntryAcademicGroup.group_id,
+            func.coalesce(ScheduleGroup.title, ScheduleGroup.short_title),
+        )
+        .outerjoin(ScheduleGroup, ScheduleGroup.source_id == SnapshotEntryAcademicGroup.group_id)
+        .where(SnapshotEntryAcademicGroup.snapshot_id == snapshot_id),
+        select(
             SnapshotEntryDiscipline.entry_id,
             literal("discipline"),
             SnapshotEntryDiscipline.discipline_id,
@@ -100,6 +109,20 @@ async def read_schedule_snapshot(
     if date_to < date_from or (date_to - date_from).days >= settings.allowed_period_days:
         raise ValueError("Недопустимый период расписания")
     scope = f"{kind}:{source_id}:{date_from.isoformat()}:{date_to.isoformat()}"
+    return await _read_scope(session, scope)
+
+
+async def read_all_schedule_snapshot(
+    session: AsyncSession, date_from: date, date_to: date
+) -> SnapshotResult | None:
+    """Прочитать полный готовый снимок за точный период."""
+    if date_to < date_from or (date_to - date_from).days >= settings.allowed_period_days:
+        raise ValueError("Недопустимый период расписания")
+    return await _read_scope(session, f"all:{date_from.isoformat()}:{date_to.isoformat()}")
+
+
+async def _read_scope(session: AsyncSession, scope: str) -> SnapshotResult | None:
+    """Прочитать опубликованный снимок указанной области."""
     stmt = (
         select(ScheduleSnapshot, SnapshotScheduleEntry)
         .join(ActiveScheduleSnapshot, ActiveScheduleSnapshot.snapshot_id == ScheduleSnapshot.id)
