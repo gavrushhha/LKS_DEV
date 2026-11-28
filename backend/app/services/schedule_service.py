@@ -14,6 +14,5 @@ class ScheduleService:
         # TODO(T4.1): проверить обязательные фильтры и период (<=92 дней)
         # TODO(T3.1): попытаться отдать из Redis по ключу (фильтры, период, роль)
         # TODO(T2.3): SELECT к реплике Тандема через app/source/tandem/queries.py
-        # TODO(T3.3): при недоступности источника — снимок + заголовок X-Data-Stale
         _ = (user, date_from, date_to, settings.schedule_cache_ttl_seconds)
         return ScheduleList()

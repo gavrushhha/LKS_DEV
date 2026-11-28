@@ -1,12 +1,12 @@
 """Возврат сохранённого расписания при недоступности источника."""
 
-from app.services.schedule_circuit_breaker import ScheduleCircuitBreaker
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Protocol
 
 from app.core.errors import ApiError
 from app.schemas.schedule import ScheduleList
+from app.services.schedule_circuit_breaker import ScheduleCircuitBreaker
 
 
 @dataclass(frozen=True)
@@ -29,6 +29,7 @@ def from_snapshot_or_raise(snapshot: ScheduleList | None) -> ScheduleReadResult:
 
     return ScheduleReadResult(schedule=snapshot, is_stale=True)
 
+
 class ScheduleSnapshotStore(Protocol):
     """Хранилище последних удачных выборок расписания."""
 
@@ -41,13 +42,19 @@ class ScheduleSnapshotStore(Protocol):
         ...
 
 
-async def read_schedule_with_fallback(cache_key: str, read_source: Callable[[], Awaitable[ScheduleList]], snapshots: ScheduleSnapshotStore, breaker: ScheduleCircuitBreaker) -> ScheduleReadResult:
+async def read_schedule_with_fallback(
+    cache_key: str | None,
+    read_source: Callable[[], Awaitable[ScheduleList]],
+    snapshots: ScheduleSnapshotStore,
+    breaker: ScheduleCircuitBreaker,
+) -> ScheduleReadResult:
     """Читает расписание из источника и возвращает снимок при сбое связи."""
     try:
         schedule = await breaker.read(read_source)
     except (ConnectionError, TimeoutError):
-        snapshot = await snapshots.load(cache_key)
+        snapshot = await snapshots.load(cache_key) if cache_key is not None else None
         return from_snapshot_or_raise(snapshot)
 
-    await snapshots.save(cache_key, schedule)
+    if cache_key is not None:
+        await snapshots.save(cache_key, schedule)
     return ScheduleReadResult(schedule=schedule, is_stale=False)
