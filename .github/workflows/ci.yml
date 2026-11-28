@@ -4,26 +4,10 @@ on:
   push:
     paths:
       - "**/*.py"
-      - "backend/pyproject.toml"
-      - "backend/Dockerfile"
-      - "backend/.dockerignore"
-      - "backend/alembic.ini"
-      - "backend/openapi/**"
-      - "!backend/openapi/**/*.md"
-      - "docker-compose.yml"
-      - ".env.example"
       - ".github/workflows/**"
   pull_request:
     paths:
       - "**/*.py"
-      - "backend/pyproject.toml"
-      - "backend/Dockerfile"
-      - "backend/.dockerignore"
-      - "backend/alembic.ini"
-      - "backend/openapi/**"
-      - "!backend/openapi/**/*.md"
-      - "docker-compose.yml"
-      - ".env.example"
       - ".github/workflows/**"
 
 jobs:
