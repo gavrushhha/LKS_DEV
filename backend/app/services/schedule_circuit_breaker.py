@@ -4,10 +4,21 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from time import monotonic
 
+import asyncpg  # type: ignore[import-untyped]
+
 from app.core.config import settings
 from app.schemas.schedule import ScheduleList
 
 RECOVERY_DELAY_SECONDS = 30
+SOURCE_UNAVAILABLE_ERRORS = (
+    ConnectionError,
+    TimeoutError,
+    asyncpg.PostgresConnectionError,
+    asyncpg.CannotConnectNowError,
+    asyncpg.AdminShutdownError,
+    asyncpg.CrashShutdownError,
+    asyncpg.QueryCanceledError,
+)
 
 
 class ScheduleCircuitOpen(ConnectionError):
@@ -37,7 +48,7 @@ class ScheduleCircuitBreaker:
             timeout_seconds = settings.tandem_statement_timeout_ms / 1000
             async with asyncio.timeout(timeout_seconds):
                 schedule = await read_source()
-        except (TimeoutError, ConnectionError):
+        except SOURCE_UNAVAILABLE_ERRORS:
             if is_probe or self._retry_at is None:
                 self._retry_at = monotonic() + RECOVERY_DELAY_SECONDS
             raise

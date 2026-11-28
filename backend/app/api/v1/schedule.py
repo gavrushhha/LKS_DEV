@@ -1,14 +1,13 @@
 """Расписание — только чтение из БД Тандема (ТЗ, раздел 5)."""
 
 from datetime import date
-from functools import partial
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 
 from app.core.deps import User, require_roles
+from app.core.errors import PROBLEM_CONTENT_TYPE
 from app.schemas.schedule import ScheduleEntry, ScheduleList, SourceStatus
-from app.services.schedule_fallback import read_schedule_with_fallback
 from app.services.schedule_service import ScheduleService
 
 router = APIRouter(prefix="/schedule", tags=["Schedule"])
@@ -22,7 +21,33 @@ async def get_schedule_snapshot_key() -> str | None:
     return None
 
 
-@router.get("", response_model=ScheduleList, summary="Расписание за период")
+@router.get(
+    "",
+    response_model=ScheduleList,
+    summary="Расписание за период",
+    responses={
+        200: {"headers": {"X-Data-Stale": {"schema": {"type": "string", "enum": ["true", "false"]}}}},
+        503: {
+            "description": "Источник расписания недоступен и снимок отсутствует",
+            "content": {
+                PROBLEM_CONTENT_TYPE: {
+                    "schema": {
+                        "type": "object",
+                        "required": ["type", "title", "status", "code"],
+                        "properties": {
+                            "type": {"type": "string"},
+                            "title": {"type": "string"},
+                            "status": {"type": "integer", "const": 503},
+                            "code": {"type": "string", "const": "schedule_source_unavailable"},
+                            "detail": {"type": "string"},
+                            "trace_id": {"type": "string"},
+                        },
+                    }
+                }
+            },
+        },
+    },
+)
 async def get_schedule(
     request: Request,
     response: Response,
@@ -44,9 +69,11 @@ async def get_schedule(
 ) -> ScheduleList:
     """TODO(T4.1): валидация фильтров, кэш Redis, выборка из source/tandem."""
     _ = (group_id, teacher_id, room_id, student_id, lesson_type, include_cancelled, view, limit, cursor)
-    result = await read_schedule_with_fallback(
+    result = await ScheduleService().get_schedule(
+        user=user,
+        date_from=date_from,
+        date_to=date_to,
         cache_key=cache_key,
-        read_source=partial(ScheduleService().get_schedule, user=user, date_from=date_from, date_to=date_to),
         snapshots=request.app.state.schedule_snapshots,
         breaker=request.app.state.schedule_breaker,
     )

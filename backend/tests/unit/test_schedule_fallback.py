@@ -6,8 +6,8 @@ import pytest
 
 from app.core.errors import ApiError
 from app.schemas.schedule import ScheduleEntry, ScheduleList
-from app.services.schedule_fallback import read_schedule_with_fallback
 from app.services.schedule_circuit_breaker import ScheduleCircuitBreaker
+from app.services.schedule_fallback import read_schedule_with_fallback
 
 
 class MemorySnapshotStore:

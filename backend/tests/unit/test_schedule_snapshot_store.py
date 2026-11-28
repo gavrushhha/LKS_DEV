@@ -29,3 +29,11 @@ async def test_snapshot_key_and_expiration(monkeypatch: pytest.MonkeyPatch) -> N
     redis.get.return_value = payload
     assert await store.load(cache_key) == schedule
     assert redis.mock_calls == [call.get(snapshot_key)]
+
+
+@pytest.mark.parametrize("payload", ["{}", '{"unrelated":"payload"}', '{"items":null}', "broken"])
+async def test_invalid_snapshot_is_unavailable(payload: str) -> None:
+    """Повреждённые данные в Redis нельзя показывать как расписание без занятий."""
+    redis = AsyncMock()
+    redis.get.return_value = payload
+    assert await RedisScheduleSnapshotStore(redis).load("schedule:v1:101") is None
