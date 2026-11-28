@@ -9,6 +9,12 @@ from pydantic import SecretStr
 from app.source.tandem.client import TandemClient
 
 
+def test_request_budget_is_per_client():
+    first, second = TandemClient(), TandemClient()
+    first._requests.append(1.0)
+    assert not second._requests
+
+
 async def test_concurrent_connect_creates_only_one_pool(monkeypatch):
     from app.source.tandem import client as module
 

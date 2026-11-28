@@ -3,14 +3,14 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    """Настройки приложения и подключений."""
-
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env", env_file_encoding="utf-8", secrets_dir="/run/secrets", extra="ignore"
+    )
 
     app_env: Literal["dev", "stage", "prod"] = "dev"
     app_name: str = "lks-education"
@@ -26,11 +26,8 @@ class Settings(BaseSettings):
     tandem_statement_timeout_ms: int = 5000
     tandem_budget_rpm: int = 60
 
-    nsi_basic_username: str = ""
-    nsi_basic_password: SecretStr = SecretStr("")
-    nsi_destination_id: str = "dev_api"
-
     redis_dsn: SecretStr = SecretStr("redis://localhost:6379/0")
+    rabbitmq_dsn: SecretStr = SecretStr("amqp://guest:guest@localhost:5672/")
     schedule_cache_ttl_seconds: int = 60
 
     identity_jwks_url: str = ""
@@ -39,10 +36,21 @@ class Settings(BaseSettings):
 
     allowed_period_days: int = Field(default=92, description="Максимальный период выборки расписания")
 
+    @model_validator(mode="after")
+    def validate_environment(self) -> "Settings":
+        if self.app_env in {"stage", "prod"}:
+            dsn = self.lks_db_dsn.get_secret_value()
+            if not dsn or "localhost" in dsn or ":lks@" in dsn:
+                raise ValueError("Для stage/prod необходимо настроить LKS_DB_DSN")
+        if self.app_env == "prod" and not self.tandem_db_dsn.get_secret_value():
+            raise ValueError("Для prod необходимо настроить TANDEM_DB_DSN")
+        if self.app_env == "prod" and not self.identity_jwks_url.strip():
+            raise ValueError("Для prod необходимо настроить IDENTITY_JWKS_URL")
+        return self
+
 
 @lru_cache
 def get_settings() -> Settings:
-    """Получить настройки приложения."""
     return Settings()
 
 

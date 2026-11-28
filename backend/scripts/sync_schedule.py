@@ -5,6 +5,7 @@ import asyncio
 from datetime import date
 from typing import cast
 
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.config import settings
@@ -26,7 +27,10 @@ def main() -> None:
 
 async def _sync(kind: FilterKind, source_id: int, date_from: date, date_to: date) -> None:
     """Прочитать источник и сохранить один снимок в локальной базе."""
-    engine = create_async_engine(settings.lks_db_dsn.get_secret_value())
+    local_dsn = settings.lks_db_dsn.get_secret_value()
+    if (make_url(local_dsn).database or "").lower() in {"unisirius", "nsisirius"}:
+        raise ValueError("Для записи нужна отдельная БД ЛКС")
+    engine = create_async_engine(local_dsn)
     client = TandemClient()
     try:
         await client.connect()

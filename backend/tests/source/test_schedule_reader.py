@@ -1,6 +1,6 @@
 """Тесты модуля schedule_reader."""
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
@@ -9,6 +9,13 @@ from app.core.config import settings
 from app.source.tandem import queries
 from app.source.tandem.client import TandemClient
 from app.source.tandem.schedule_reader import TandemScheduleReader
+
+
+async def test_fetch_bounds_rejects_datetime():
+    client = AsyncMock(spec=TandemClient)
+    client.fetch.return_value = [{"first_date": datetime(2026, 1, 1), "last_date": date(2026, 1, 2)}]
+    with pytest.raises(ValueError):
+        await TandemScheduleReader(client).fetch_bounds()
 
 
 @pytest.mark.parametrize(

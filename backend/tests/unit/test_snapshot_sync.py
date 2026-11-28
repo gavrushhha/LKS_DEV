@@ -176,6 +176,9 @@ async def test_all_schedule_pages_publish_only_after_last_page(db, monkeypatch):
     """Сохранить все страницы до публикации полного снимка."""
 
     class AsyncSessionAdapter:
+        def get_bind(self):
+            return db.get_bind()
+
         def add(self, value):
             db.add(value)
 

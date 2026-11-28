@@ -4,9 +4,9 @@ import argparse
 import asyncio
 from datetime import UTC, date, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import and_, delete, exists, or_, select
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.config import settings
 from app.core.logging import get_logger
@@ -16,6 +16,20 @@ from app.source.tandem.client import TandemClient
 from app.source.tandem.schedule_reader import TandemScheduleReader
 
 logger = get_logger(__name__)
+
+
+async def delete_old_snapshots(session: AsyncSession, cutoff: datetime) -> None:
+    """Удаляет только неактивные успешные снимки, завершённые до cutoff."""
+    active = exists(select(1).where(ActiveScheduleSnapshot.snapshot_id == ScheduleSnapshot.id))
+    await session.execute(
+        delete(ScheduleSnapshot).where(
+            or_(
+                and_(ScheduleSnapshot.status == "ready", ScheduleSnapshot.completed_at < cutoff),
+                and_(ScheduleSnapshot.status == "failed", ScheduleSnapshot.started_at < cutoff),
+            ),
+            ~active,
+        )
+    )
 
 
 def _period(scope: str) -> tuple[date, date] | None:
@@ -58,6 +72,8 @@ async def refresh_schedule_once() -> int:
         for first, last in periods:
             async with sessions() as session:
                 await sync_all_schedule_snapshot(reader, session, first, last)
+        async with sessions() as session, session.begin():
+            await delete_old_snapshots(session, datetime.now(UTC) - timedelta(days=7))
         return len(periods)
     finally:
         await client.close()

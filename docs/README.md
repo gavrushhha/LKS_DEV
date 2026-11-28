@@ -7,7 +7,6 @@
 * `schedule_snapshot_design.md` — проект локального снимка расписания и синхронизации
 * `api_inventory_snapshot.md` — перечень операций API этапа 1 и открытые вопросы
 * `coding_standards.md` — стандарты оформления кода и Git-процесса (backend, frontend)
-* `nsi_snapshot_integration.md` — входящий адаптер НСИ и открытые вопросы
 
 ## Как обновлять
 

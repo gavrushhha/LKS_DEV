@@ -11,12 +11,12 @@ JOIN studentstatus_t status ON status.id = h.statuslink_id
 WHERE eg.event_id = e.id
   AND (r.removaldate_p IS NULL OR r.removaldate_p >= e.date_p)
   AND h.grouplink_id IS NOT NULL
-  AND base.datefrom_p::date = (
-      SELECT previous.datefrom_p::date
+  AND base.id = (
+      SELECT previous.id
       FROM com_abs_history_element_t previous
       JOIN stud_prop_history_element_t previous_student ON previous_student.id = previous.id
-      WHERE previous.owner_id = r.student_id AND previous.datefrom_p < (e.date_p + 1)::timestamp
-      ORDER BY previous.datefrom_p DESC LIMIT 1
+      WHERE previous.owner_id = r.student_id AND previous.datefrom_p < (e.date_p::date + 1)::timestamp
+      ORDER BY previous.datefrom_p DESC, previous.id DESC LIMIT 1
   )
   AND status.shorttitle_p IN ('а', 'аоб')
   AND NOT EXISTS (

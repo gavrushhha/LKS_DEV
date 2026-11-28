@@ -12,6 +12,7 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    Text,
     UniqueConstraint,
     Uuid,
 )
@@ -56,10 +57,10 @@ class SnapshotScheduleEntry(Base):
     lesson_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
     start_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     end_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    activity: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    place: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    teachers: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    groups: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    activity: Mapped[str | None] = mapped_column(Text, nullable=True)
+    place: Mapped[str | None] = mapped_column(Text, nullable=True)
+    teachers: Mapped[str | None] = mapped_column(Text, nullable=True)
+    groups: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=False), nullable=True)
 
 
@@ -85,6 +86,7 @@ class SnapshotEntryTeacher(Base):
 
     __tablename__ = "snapshot_entry_teacher"
     __table_args__ = (
+        Index("ix_snapshot_entry_teacher_entity", "snapshot_id", "teacher_id"),
         ForeignKeyConstraint(
             ["snapshot_id", "entry_id"],
             ["snapshot_schedule_entry.snapshot_id", "snapshot_schedule_entry.source_id"],
@@ -101,6 +103,7 @@ class SnapshotEntryRoom(Base):
 
     __tablename__ = "snapshot_entry_room"
     __table_args__ = (
+        Index("ix_snapshot_entry_room_entity", "snapshot_id", "room_id"),
         ForeignKeyConstraint(
             ["snapshot_id", "entry_id"],
             ["snapshot_schedule_entry.snapshot_id", "snapshot_schedule_entry.source_id"],
@@ -117,6 +120,7 @@ class SnapshotEntryStudyGroup(Base):
 
     __tablename__ = "snapshot_entry_study_group"
     __table_args__ = (
+        Index("ix_snapshot_entry_study_group_entity", "snapshot_id", "study_group_id"),
         ForeignKeyConstraint(
             ["snapshot_id", "entry_id"],
             ["snapshot_schedule_entry.snapshot_id", "snapshot_schedule_entry.source_id"],
@@ -133,6 +137,7 @@ class SnapshotEntryDiscipline(Base):
 
     __tablename__ = "snapshot_entry_discipline"
     __table_args__ = (
+        Index("ix_snapshot_entry_discipline_entity", "snapshot_id", "discipline_id"),
         ForeignKeyConstraint(
             ["snapshot_id", "entry_id"],
             ["snapshot_schedule_entry.snapshot_id", "snapshot_schedule_entry.source_id"],
@@ -149,6 +154,7 @@ class SnapshotEntryAcademicGroup(Base):
 
     __tablename__ = "snapshot_entry_academic_group"
     __table_args__ = (
+        Index("ix_snapshot_entry_academic_group_entity", "snapshot_id", "group_id"),
         ForeignKeyConstraint(
             ["snapshot_id", "entry_id"],
             ["snapshot_schedule_entry.snapshot_id", "snapshot_schedule_entry.source_id"],

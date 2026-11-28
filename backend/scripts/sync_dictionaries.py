@@ -2,6 +2,7 @@
 
 import asyncio
 
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.config import settings
@@ -12,7 +13,10 @@ from app.source.tandem.dictionary_reader import TandemDictionaryReader
 
 async def _sync() -> None:
     """Сохранить группы, преподавателей, аудитории и дисциплины в БД ЛКС."""
-    engine = create_async_engine(settings.lks_db_dsn.get_secret_value())
+    local_dsn = settings.lks_db_dsn.get_secret_value()
+    if (make_url(local_dsn).database or "").lower() in {"unisirius", "nsisirius"}:
+        raise ValueError("Для записи нужна отдельная БД ЛКС")
+    engine = create_async_engine(local_dsn)
     client = TandemClient()
     try:
         await client.connect()

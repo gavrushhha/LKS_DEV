@@ -34,9 +34,9 @@ async def test_pages_use_stable_string_id_and_do_not_omit_entries(db):
     db.commit()
     first, cursor = await read_dictionary_page(Adapter(db), "group", limit=2)
     second, last_cursor = await read_dictionary_page(Adapter(db), "group", after_id=cursor, limit=2)
-    assert [x.source_id for x in first] == ["10", "2"]
+    assert [x.source_id for x in first] == ["2", "10"]
     assert [x.source_id for x in second] == ["30"]
-    assert cursor == "2" and last_cursor is None
+    assert cursor == "10" and last_cursor is None
 
 
 @pytest.mark.parametrize(

@@ -1,22 +1,20 @@
-"""Создать основу локальных снимков расписания.
+"""Создание таблиц и связей снимка расписания Т2.
 
 Revision ID: 20261127_01
-Revises:
+Revises: None (в main нет миграций)
 """
-
-from collections.abc import Sequence
 
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "20261127_01"
-down_revision: str | None = None
-branch_labels: str | Sequence[str] | None = None
-depends_on: str | Sequence[str] | None = None
+revision = "20261127_01"
+down_revision = None
+branch_labels = None
+depends_on = None
 
 
 def upgrade() -> None:
-    """Создать локальные таблицы снимков расписания."""
+    """Создать таблицы снимков и справочников."""
     op.create_table(
         "schedule_snapshot",
         sa.Column("id", sa.Uuid(), primary_key=True),
@@ -38,12 +36,14 @@ def upgrade() -> None:
         sa.Column("source_id", sa.String(64), primary_key=True),
         sa.Column("lesson_date", sa.Date(), nullable=False),
         sa.Column("pair_number", sa.Integer(), nullable=True),
+        sa.Column("week_parity", sa.String(8), nullable=True),
+        sa.Column("lesson_type", sa.String(32), nullable=True),
         sa.Column("start_minutes", sa.Integer(), nullable=True),
         sa.Column("end_minutes", sa.Integer(), nullable=True),
-        sa.Column("activity", sa.String(255), nullable=True),
-        sa.Column("place", sa.String(255), nullable=True),
-        sa.Column("teachers", sa.String(255), nullable=True),
-        sa.Column("groups", sa.String(255), nullable=True),
+        sa.Column("activity", sa.Text(), nullable=True),
+        sa.Column("place", sa.Text(), nullable=True),
+        sa.Column("teachers", sa.Text(), nullable=True),
+        sa.Column("groups", sa.Text(), nullable=True),
         sa.Column("source_updated_at", sa.DateTime(timezone=False), nullable=True),
         sa.CheckConstraint(
             "start_minutes IS NULL OR start_minutes BETWEEN 0 AND 1439", name="ck_entry_start"
@@ -64,11 +64,87 @@ def upgrade() -> None:
             ondelete="RESTRICT",
         ),
     )
+    op.create_table(
+        "schedule_group",
+        sa.Column("source_id", sa.String(64), primary_key=True),
+        sa.Column("title", sa.Text()),
+        sa.Column("short_title", sa.Text()),
+        sa.Column("archived", sa.Boolean()),
+    )
+    op.create_table(
+        "schedule_room",
+        sa.Column("source_id", sa.String(64), primary_key=True),
+        sa.Column("number", sa.Text()),
+        sa.Column("title", sa.Text()),
+        sa.Column("building_source_id", sa.String(64)),
+    )
+    op.create_table(
+        "schedule_teacher",
+        sa.Column("source_id", sa.String(64), primary_key=True),
+        sa.Column("role_guid", sa.String(64)),
+        sa.Column("last_name", sa.Text()),
+        sa.Column("first_name", sa.Text()),
+        sa.Column("middle_name", sa.Text()),
+        sa.Column("removal_date", sa.DateTime(timezone=False)),
+    )
+    op.create_table(
+        "schedule_discipline",
+        sa.Column("source_id", sa.String(64), primary_key=True),
+        sa.Column("title", sa.Text()),
+        sa.Column("number", sa.Text()),
+        sa.Column("user_code", sa.Text()),
+        sa.Column("source_guid", sa.String(64)),
+    )
+    for table, related_id in (
+        ("snapshot_entry_teacher", "teacher_id"),
+        ("snapshot_entry_room", "room_id"),
+        ("snapshot_entry_study_group", "study_group_id"),
+        ("snapshot_entry_discipline", "discipline_id"),
+    ):
+        op.create_table(
+            table,
+            sa.Column("snapshot_id", sa.Uuid(), primary_key=True),
+            sa.Column("entry_id", sa.String(64), primary_key=True),
+            sa.Column(related_id, sa.String(64), primary_key=True),
+            sa.ForeignKeyConstraint(
+                ["snapshot_id", "entry_id"],
+                ["snapshot_schedule_entry.snapshot_id", "snapshot_schedule_entry.source_id"],
+                ondelete="CASCADE",
+            ),
+        )
+    op.create_table(
+        "snapshot_entry_academic_group",
+        sa.Column("snapshot_id", sa.Uuid(), primary_key=True),
+        sa.Column("entry_id", sa.String(64), primary_key=True),
+        sa.Column("group_id", sa.String(64), primary_key=True),
+        sa.ForeignKeyConstraint(
+            ["snapshot_id", "entry_id"],
+            ["snapshot_schedule_entry.snapshot_id", "snapshot_schedule_entry.source_id"],
+            ondelete="CASCADE",
+        ),
+    )
+
+    for table, column in (
+        ("snapshot_entry_teacher", "teacher_id"),
+        ("snapshot_entry_room", "room_id"),
+        ("snapshot_entry_study_group", "study_group_id"),
+        ("snapshot_entry_discipline", "discipline_id"),
+        ("snapshot_entry_academic_group", "group_id"),
+    ):
+        op.create_index(f"ix_{table}_entity", table, ["snapshot_id", column])
 
 
 def downgrade() -> None:
-    """Удалить таблицы снимков и их индекс из БД ЛКС."""
+    """Удалить таблицы снимков и справочников."""
+    op.drop_table("snapshot_entry_academic_group")
+    op.drop_table("snapshot_entry_discipline")
+    op.drop_table("snapshot_entry_study_group")
+    op.drop_table("snapshot_entry_room")
+    op.drop_table("snapshot_entry_teacher")
+    op.drop_table("schedule_discipline")
+    op.drop_table("schedule_teacher")
+    op.drop_table("schedule_room")
+    op.drop_table("schedule_group")
     op.drop_table("active_schedule_snapshot")
-    op.drop_index("ix_snapshot_entry_date", table_name="snapshot_schedule_entry")
     op.drop_table("snapshot_schedule_entry")
     op.drop_table("schedule_snapshot")

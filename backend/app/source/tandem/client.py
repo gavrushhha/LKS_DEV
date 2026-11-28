@@ -11,7 +11,6 @@ from app.core.config import settings
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
-_requests: deque[float] = deque()
 
 
 class TandemClient:
@@ -26,6 +25,7 @@ class TandemClient:
     def __init__(self) -> None:
         self._pool: Any | None = None
         self._lifecycle_lock = asyncio.Lock()
+        self._requests: deque[float] = deque()
 
     async def connect(self) -> None:
         """Создать отдельный пул для чтения данных источника."""
@@ -59,11 +59,11 @@ class TandemClient:
         if self._pool is None:
             raise RuntimeError("Пул Тандема не подключён")
         now = monotonic()
-        while _requests and _requests[0] <= now - 60:
-            _requests.popleft()
-        _requests.append(now)
-        if len(_requests) > settings.tandem_budget_rpm:
-            logger.warning("tandem_query_budget_exceeded", count=len(_requests))
+        while self._requests and self._requests[0] <= now - 60:
+            self._requests.popleft()
+        self._requests.append(now)
+        if len(self._requests) > settings.tandem_budget_rpm:
+            logger.warning("tandem_query_budget_exceeded", count=len(self._requests))
         async with self._pool.acquire(timeout=2) as connection:
             async with connection.transaction(isolation="read_committed", readonly=True):
                 rows = await connection.fetch(

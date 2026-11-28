@@ -4,8 +4,6 @@
 
 ## Подключение
 
-В FastAPI зависимость `get_tandem_client(request)` получает общий клиент из состояния приложения и подключает его при первом вызове. При остановке приложения пул закрывается. Для самостоятельного использования:
-
 ```python
 from app.source.tandem.client import TandemClient
 from app.source.tandem.dictionary_reader import TandemDictionaryReader

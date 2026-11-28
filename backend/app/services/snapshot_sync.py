@@ -4,7 +4,8 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import insert, select
+from sqlalchemy import insert
+from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -77,13 +78,17 @@ def _write_snapshot(
     assert snapshot is not None
     snapshot.status = "ready"
     snapshot.completed_at = datetime.now(UTC)
-    active = session.scalar(
-        select(ActiveScheduleSnapshot).where(ActiveScheduleSnapshot.scope == scope).with_for_update()
-    )
-    if active is None:
-        session.add(ActiveScheduleSnapshot(scope=scope, snapshot_id=snapshot_id))
+    if session.get_bind().dialect.name == "postgresql":
+        stmt = postgres_insert(ActiveScheduleSnapshot).values(scope=scope, snapshot_id=snapshot_id)
+        session.execute(
+            stmt.on_conflict_do_update(index_elements=["scope"], set_={"snapshot_id": snapshot_id})
+        )
     else:
-        active.snapshot_id = snapshot_id
+        active = session.get(ActiveScheduleSnapshot, scope)
+        if active is None:
+            session.add(ActiveScheduleSnapshot(scope=scope, snapshot_id=snapshot_id))
+        else:
+            active.snapshot_id = snapshot_id
     session.flush()
     return str(snapshot_id)
 
@@ -92,7 +97,7 @@ def _entry(row: dict[str, Any], fetched_at: datetime) -> SnapshotScheduleEntry:
     """Проверить и перенести подтверждённые поля одной строки источника."""
     core = map_schedule_core(row, fetched_at)
     values = [row[name] for name in ("activity_p", "place_p", "pps_p", "students_p")]
-    if any(value is not None and (not isinstance(value, str) or len(value) > 255) for value in values):
+    if any(value is not None and not isinstance(value, str) for value in values):
         raise ValueError("Текстовое поле занятия не помещается в локальную таблицу")
     if core.updated_at is not None and core.updated_at.utcoffset() is not None:
         raise ValueError("Время источника должно быть без часового пояса")
@@ -249,17 +254,24 @@ async def sync_all_schedule_snapshot(
                 raise RuntimeError("Снимок не найден")
             snapshot.status = "ready"
             snapshot.completed_at = datetime.now(UTC)
-            active = await session.scalar(
-                select(ActiveScheduleSnapshot).where(ActiveScheduleSnapshot.scope == scope).with_for_update()
-            )
-            if active is None:
-                session.add(ActiveScheduleSnapshot(scope=scope, snapshot_id=snapshot_id))
+            if session.get_bind().dialect.name == "postgresql":
+                stmt = postgres_insert(ActiveScheduleSnapshot).values(scope=scope, snapshot_id=snapshot_id)
+                await session.execute(
+                    stmt.on_conflict_do_update(index_elements=["scope"], set_={"snapshot_id": snapshot_id})
+                )
             else:
-                active.snapshot_id = snapshot_id
+                active = await session.get(ActiveScheduleSnapshot, scope)
+                if active is None:
+                    session.add(ActiveScheduleSnapshot(scope=scope, snapshot_id=snapshot_id))
+                else:
+                    active.snapshot_id = snapshot_id
     except Exception:
-        async with session.begin():
-            snapshot = await session.get(ScheduleSnapshot, snapshot_id)
-            if snapshot is not None:
-                snapshot.status = "failed"
+        try:
+            async with session.begin():
+                snapshot = await session.get(ScheduleSnapshot, snapshot_id)
+                if snapshot is not None:
+                    snapshot.status = "failed"
+        except Exception as status_error:
+            logger.warning("snapshot_failure_status_unavailable", error_type=type(status_error).__name__)
         raise
     return str(snapshot_id)

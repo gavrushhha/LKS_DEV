@@ -56,7 +56,13 @@ class TandemScheduleReader:
         if not rows or rows[0]["first_date"] is None or rows[0]["last_date"] is None:
             return None
         first, last = rows[0]["first_date"], rows[0]["last_date"]
-        if not isinstance(first, date) or not isinstance(last, date) or first > last:
+        if (
+            not isinstance(first, date)
+            or isinstance(first, datetime)
+            or not isinstance(last, date)
+            or isinstance(last, datetime)
+            or first > last
+        ):
             raise ValueError("Источник вернул некорректные границы расписания")
         return first, last
 
