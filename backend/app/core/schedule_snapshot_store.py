@@ -36,10 +36,14 @@ class RedisScheduleSnapshotStore:
             payload = await self._redis.get(f"snapshot:{cache_key}")
             if payload is None:
                 return None
-            return ScheduleList.model_validate_json(payload)
+            snapshot = ScheduleList.model_validate_json(payload)
+            if "items" in snapshot.model_fields_set:
+                return snapshot
+            logger.warning("schedule_snapshot_invalid")
+            return None
         except RedisError:
             logger.warning("schedule_snapshot_read_failed")
             return None
-        except ValidationError:
+        except (ValidationError, UnicodeDecodeError):
             logger.warning("schedule_snapshot_invalid")
             return None

@@ -6,7 +6,7 @@ from typing import Protocol
 
 from app.core.errors import ApiError
 from app.schemas.schedule import ScheduleList
-from app.services.schedule_circuit_breaker import ScheduleCircuitBreaker
+from app.services.schedule_circuit_breaker import SOURCE_UNAVAILABLE_ERRORS, ScheduleCircuitBreaker
 
 
 @dataclass(frozen=True)
@@ -51,7 +51,7 @@ async def read_schedule_with_fallback(
     """Читает расписание из источника и возвращает снимок при сбое связи."""
     try:
         schedule = await breaker.read(read_source)
-    except (ConnectionError, TimeoutError):
+    except SOURCE_UNAVAILABLE_ERRORS:
         snapshot = await snapshots.load(cache_key) if cache_key is not None else None
         return from_snapshot_or_raise(snapshot)
 
