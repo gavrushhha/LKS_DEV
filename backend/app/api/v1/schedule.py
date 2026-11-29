@@ -1,4 +1,4 @@
-"""Расписание — только чтение из БД Тандема (ТЗ, раздел 5)."""
+"""Расписание — чтение снимков Т2 в БД ЛКС с кэшированием."""
 
 from datetime import date
 from typing import Annotated, Literal
@@ -33,7 +33,7 @@ async def get_schedule(
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     cursor: str | None = None,
 ) -> ScheduleList:
-    """Получить тестовое расписание с кэшированием в локальном режиме Т3.1."""
+    """Получить расписание из кэша либо подключённого источника Т2."""
     if date_from > date_to or (date_to - date_from).days + 1 > settings.allowed_period_days:
         raise ApiError(400, "validation_error", "Недопустимый период расписания")
     if not any((group_id, teacher_id, room_id, student_id)):
@@ -41,7 +41,9 @@ async def get_schedule(
     # TODO(T4.1): получить реальную область видимости студента, преподавателя и родителя.
     if not {"methodist", "admin"}.intersection(user.roles):
         raise ApiError(
-            403, "insufficient_scope", "Для тестового режима нужна роль методиста или администратора"
+            403,
+            "insufficient_scope",
+            "До подключения правил видимости нужна роль методиста или администратора",
         )
     if view != "flat":
         raise ApiError(501, "not_implemented", "Представление по дням ещё не реализовано")
@@ -51,7 +53,7 @@ async def get_schedule(
         return await service.get_schedule(
             user_id=user.id,
             roles=user.roles,
-            access_scope="dev:mock:all:v1",
+            access_scope=service.access_scope,
             date_from=date_from,
             date_to=date_to,
             group_id=group_id,

@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from redis.asyncio import Redis
 from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 
@@ -24,6 +24,8 @@ from app.core.config import settings
 from app.core.errors import problem_response, register_exception_handlers
 from app.core.logging import configure_logging, get_logger
 from app.core.schedule_cache import ScheduleCache
+from app.repositories.schedule_repository import ScheduleRepository
+from app.services.lks_schedule_source import LksScheduleSource
 from app.services.schedule_service import ScheduleService
 from app.source.mock.schedule import MockScheduleSource
 from app.source.tandem.client import TandemClient
@@ -51,6 +53,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.rabbitmq = None
     app.state.rabbitmq_lock = asyncio.Lock()
     app.state.db = create_async_engine(settings.lks_db_dsn.get_secret_value(), pool_pre_ping=True)
+    app.state.db_sessions = async_sessionmaker(app.state.db, expire_on_commit=False)
+    # Старые снимки Т2 развёрнуты в public; настройка действует только на чтение расписания.
+    app.state.schedule_db_sessions = async_sessionmaker(
+        app.state.db.execution_options(schema_translate_map={"education": settings.schedule_db_schema}),
+        expire_on_commit=False,
+    )
     app.state.redis = Redis.from_url(
         settings.redis_dsn.get_secret_value(),
         socket_connect_timeout=0.5,
@@ -63,6 +71,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if settings.app_env == "dev" and settings.schedule_mock_enabled:
         app.state.schedule_service = ScheduleService(
             MockScheduleSource(), ScheduleCache(app.state.redis), settings.schedule_cache_ttl_seconds
+        )
+    elif not settings.schedule_mock_enabled:
+        app.state.schedule_service = ScheduleService(
+            LksScheduleSource(ScheduleRepository(app.state.schedule_db_sessions)),
+            ScheduleCache(app.state.redis),
+            settings.schedule_cache_ttl_seconds,
+            access_scope="lks:snapshot:all:v1",
         )
     try:
         yield

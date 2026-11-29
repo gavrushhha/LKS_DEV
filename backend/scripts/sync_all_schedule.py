@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.config import settings
 from app.core.logging import configure_logging
+from app.core.schedule_cache import ScheduleCache, create_schedule_cache_redis
 from app.models.schedule_snapshot import ActiveScheduleSnapshot, ScheduleSnapshot
 from app.services.snapshot_sync import sync_all_schedule_snapshot
 from app.source.tandem.client import TandemClient
@@ -21,6 +22,8 @@ async def _sync(*, resume: bool = False) -> None:
     local_dsn = validate_lks_write_dsn(settings.lks_db_dsn.get_secret_value())
     engine = create_async_engine(local_dsn)
     client = TandemClient()
+    redis = create_schedule_cache_redis()
+    cache = ScheduleCache(redis)
     try:
         await client.connect()
         reader = TandemScheduleReader(client)
@@ -53,10 +56,11 @@ async def _sync(*, resume: bool = False) -> None:
                 if existing is not None:
                     print(f"Период {start} — {day}: уже загружен", flush=True)
                 else:
-                    snapshot = await sync_all_schedule_snapshot(reader, session, start, day)
+                    snapshot = await sync_all_schedule_snapshot(reader, session, start, day, cache=cache)
                     print(f"Период {start} — {day}: снимок {snapshot}", flush=True)
             day = start - timedelta(days=1)
     finally:
+        await redis.aclose()
         await client.close()
         await engine.dispose()
 

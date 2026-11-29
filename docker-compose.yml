@@ -59,6 +59,7 @@ services:
         required: false
     environment:
       LKS_DB_DSN: postgresql+asyncpg://lks:lks@postgres:5432/lks
+      REDIS_DSN: redis://redis:6379/0
     volumes:
       - ./backend/scripts:/app/scripts:ro
     depends_on:

@@ -32,13 +32,21 @@ class ScheduleSource(Protocol):
 class ScheduleService:
     """Сервис кэширования страниц расписания с явной областью доступа."""
 
-    def __init__(self, source: ScheduleSource, cache: ScheduleCache, ttl_seconds: int = 60) -> None:
+    def __init__(
+        self,
+        source: ScheduleSource,
+        cache: ScheduleCache,
+        ttl_seconds: int = 60,
+        *,
+        access_scope: str = "dev:mock:all:v1",
+    ) -> None:
         """Принять источник и кэш через зависимости приложения."""
         if not 1 <= ttl_seconds <= 60:
             raise ValueError("TTL расписания должен быть от 1 до 60 секунд")
         self._source = source
         self._cache = cache
         self._ttl_seconds = ttl_seconds
+        self.access_scope = access_scope
 
     async def get_schedule(
         self,
@@ -75,7 +83,8 @@ class ScheduleService:
             limit=limit,
             cursor=cursor,
         )
-        cached = await self._cache.get(key)
+        revision = await self._cache.get_revision()
+        cached = await self._cache.get(key, revision) if revision is not None else None
         if cached is not None:
             return cached
         result = await self._source.fetch(
@@ -90,5 +99,6 @@ class ScheduleService:
             limit=limit,
             cursor=cursor,
         )
-        await self._cache.set(key, result, self._ttl_seconds)
+        if revision is not None:
+            await self._cache.set(key, result, self._ttl_seconds, revision=revision)
         return result

@@ -3,9 +3,9 @@
 import asyncio
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
-from sqlalchemy import DateTime, Uuid, bindparam, insert, text
+from sqlalchemy import DateTime, Uuid, bindparam, insert, select, text
 from sqlalchemy.dialects.postgresql import Insert as PostgresInsert
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.logging import get_logger
+from app.core.schedule_cache import ScheduleCache
 from app.models.schedule_snapshot import (
     ActiveScheduleSnapshot,
     ScheduleSnapshot,
@@ -177,6 +178,8 @@ async def sync_schedule_snapshot(
     source_id: int,
     date_from: date,
     date_to: date,
+    *,
+    cache: ScheduleCache | None = None,
 ) -> str:
     """Загрузить полную ограниченную выборку и атомарно заменить снимок данной области."""
     logger.info("schedule_snapshot_started", filter_kind=kind)
@@ -197,12 +200,22 @@ async def sync_schedule_snapshot(
     scope = f"{kind}:{source_id}:{date_from.isoformat()}:{date_to.isoformat()}"
     async with session.begin():
         snapshot_id = await session.run_sync(_write_snapshot, scope, entries, links, started_at)
+        published = cache is not None and await session.scalar(
+            select(ActiveScheduleSnapshot.snapshot_id).where(ActiveScheduleSnapshot.scope == scope)
+        ) == UUID(snapshot_id)
+    if published and cache is not None:
+        await cache.invalidate_all()
     logger.info("schedule_snapshot_synced", filter_kind=kind, entries_count=len(entries))
     return snapshot_id
 
 
 async def sync_all_schedule_snapshot(
-    reader: TandemScheduleReader, session: AsyncSession, date_from: date, date_to: date
+    reader: TandemScheduleReader,
+    session: AsyncSession,
+    date_from: date,
+    date_to: date,
+    *,
+    cache: ScheduleCache | None = None,
 ) -> str:
     """Загрузить все занятия периода страницами и опубликовать полный снимок."""
     if date_to < date_from or (date_to - date_from).days >= settings.allowed_period_days:
@@ -309,6 +322,17 @@ async def sync_all_schedule_snapshot(
                     current = await session.get(ScheduleSnapshot, active.snapshot_id)
                     if _is_newer_snapshot(current, snapshot):
                         active.snapshot_id = snapshot_id
+            published = False
+            if cache is not None:
+                await session.flush()
+                published = (
+                    await session.scalar(
+                        select(ActiveScheduleSnapshot.snapshot_id).where(
+                            ActiveScheduleSnapshot.scope == scope
+                        )
+                    )
+                    == snapshot_id
+                )
     except BaseException:
 
         async def _mark_failed() -> None:
@@ -324,4 +348,7 @@ async def sync_all_schedule_snapshot(
         except BaseException as status_error:
             logger.warning("snapshot_failure_status_unavailable", error_type=type(status_error).__name__)
         raise
+    # Redis вызывается после commit и вне обработчика ошибки загрузки снимка.
+    if published and cache is not None:
+        await cache.invalidate_all()
     return str(snapshot_id)

@@ -30,6 +30,8 @@ class Settings(BaseSettings):
     rabbitmq_dsn: SecretStr = SecretStr("amqp://guest:guest@localhost:5672/")
     schedule_cache_ttl_seconds: int = Field(default=60, ge=1, le=60)
     schedule_mock_enabled: bool = False
+    schedule_source_timeout_seconds: float = Field(default=5.0, gt=0, le=60)
+    schedule_db_schema: Literal["education", "public"] = "education"
 
     identity_jwks_url: str = ""
     access_base_url: str = ""
