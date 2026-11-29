@@ -62,6 +62,7 @@ def _patch_client_and_engine(monkeypatch: pytest.MonkeyPatch, module: Any) -> tu
     monkeypatch.setattr(module, "TandemClient", MagicMock(return_value=client))
     if hasattr(module, "create_schedule_cache_redis"):
         redis = MagicMock()
+        redis.eval = AsyncMock()
         redis.aclose = AsyncMock()
         monkeypatch.setattr(module, "create_schedule_cache_redis", MagicMock(return_value=redis))
         engine.cache_redis = redis
@@ -174,7 +175,7 @@ async def test_sync_all_schedule_opens_session_per_period_and_supports_resume(
     assert len(resume_sessions) == 2
     assert all(session.closed for session in resume_sessions)
     sync_mock.assert_awaited_once_with(
-        reader, resume_sessions[1], date(2026, 9, 1), date(2026, 9, 9), cache=ANY
+        reader, resume_sessions[1], date(2026, 9, 1), date(2026, 9, 9), cache=ANY, status_store=ANY
     )
     assert isinstance(sync_mock.await_args.kwargs["cache"], ScheduleCache)
     assert engine.cache_redis.aclose.await_count == 2
@@ -195,6 +196,33 @@ async def test_sync_all_schedule_raises_when_no_bounds(monkeypatch: pytest.Monke
 
     client.close.assert_awaited_once()
     engine.dispose.assert_awaited_once()
+
+
+@pytest.mark.parametrize("module", [refresh_schedule, sync_all_schedule])
+async def test_sync_connect_failure_is_recorded(monkeypatch: pytest.MonkeyPatch, module: Any) -> None:
+    engine, client = _patch_client_and_engine(monkeypatch, module)
+    factory, created = _fake_session_factory()
+    monkeypatch.setattr(module, "async_sessionmaker", lambda *_args, **_kwargs: factory)
+    # Обновление читает список областей до подключения к источнику.
+    if module is refresh_schedule:
+        result = MagicMock()
+        result.scalars.return_value = []
+
+        def sessions() -> Any:
+            context = factory()
+            created[-1].execute.return_value = result
+            return context
+
+        monkeypatch.setattr(module, "async_sessionmaker", lambda *_a, **_kw: sessions)
+    client.connect.side_effect = ConnectionError("Секретные детали подключения")
+    with pytest.raises(ConnectionError):
+        if module is refresh_schedule:
+            await module.refresh_schedule_once()
+        else:
+            await module._sync()
+    events = engine.cache_redis.eval.await_args_list
+    assert [call.args[3] for call in events] == ["attempt", "failure"]
+    assert events[-1].args[5] == "Синхронизация общего расписания не завершена"
 
 
 async def test_sync_dictionaries_iterates_all_kinds_and_cursors(monkeypatch: pytest.MonkeyPatch) -> None:

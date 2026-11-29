@@ -10,10 +10,12 @@ from app.core.logging import get_logger
 
 logger = get_logger(__name__)
 SOURCE_STATUS_KEY = "schedule:source-status"
+SNAPSHOT_STATUS_KEY = "schedule:sync-source-status:v1:snapshot"
 
 # Redis применяет сравнение и запись атомарно, в том числе между инстансами.
 UPDATE_STATUS = """
 local key, kind, at, detail = KEYS[1], ARGV[1], ARGV[2], ARGV[3]
+local attempt = ARGV[4]
 local function is_newer(field)
     local previous = redis.call('HGET', key, field)
     return not previous or not previous:match('^%d%d%d%d%-%d%d%-%d%dT') or at > previous
@@ -25,6 +27,9 @@ if kind == 'attempt' then
     return
 end
 
+local previous_attempt = redis.call('HGET', key, 'last_result_attempt_at')
+if attempt ~= '' and previous_attempt and attempt < previous_attempt then return end
+
 if kind == 'success' and is_newer('last_success_at') then
     redis.call('HSET', key, 'last_success_at', at)
     if detail == '' then
@@ -35,8 +40,10 @@ if kind == 'success' and is_newer('last_success_at') then
 end
 
 local result_at = redis.call('HGET', key, 'last_result_at')
-if not result_at or at > result_at or (at == result_at and kind == 'success') then
+if (attempt ~= '' and (not previous_attempt or attempt > previous_attempt)) or not result_at
+    or at > result_at or (at == result_at and kind == 'success') then
     redis.call('HSET', key, 'last_result_at', at)
+    if attempt ~= '' then redis.call('HSET', key, 'last_result_attempt_at', attempt) end
     if kind == 'success' then
         redis.call('HDEL', key, 'last_error')
     else
@@ -47,9 +54,10 @@ end
 
 
 class RedisScheduleSourceStatusStore:
-    def __init__(self, redis: Redis, *, key: str | None = None) -> None:
+    def __init__(self, redis: Redis, *, key: str | None = None, attempted_at: datetime | None = None) -> None:
         self._redis = redis
         self._key = key
+        self._attempted_at = attempted_at
 
     async def record_attempt(self, attempted_at: datetime) -> None:
         """Сохраняет время начала чтения Тандема."""
@@ -65,8 +73,13 @@ class RedisScheduleSourceStatusStore:
 
     async def _record(self, kind: str, occurred_at: datetime, detail: str = "") -> None:
         timestamp = occurred_at.astimezone(UTC).isoformat(timespec="microseconds")
+        attempt = ""
+        if self._attempted_at is not None:
+            attempt = self._attempted_at.astimezone(UTC).isoformat(timespec="microseconds")
         try:
-            await self._redis.eval(UPDATE_STATUS, 1, self._key or SOURCE_STATUS_KEY, kind, timestamp, detail)
+            await self._redis.eval(
+                UPDATE_STATUS, 1, self._key or SOURCE_STATUS_KEY, kind, timestamp, detail, attempt
+            )
         except RedisError:
             logger.warning("schedule_source_status_write_failed")
 
