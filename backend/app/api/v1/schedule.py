@@ -1,10 +1,11 @@
 """Расписание — только чтение из БД Тандема (ТЗ, раздел 5)."""
 
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 
+from app.core.config import settings
 from app.core.deps import User, require_roles
 from app.core.errors import PROBLEM_CONTENT_TYPE
 from app.schemas.schedule import ScheduleEntry, ScheduleList, SourceStatus
@@ -99,9 +100,18 @@ async def list_bell_schedules() -> list[dict[str, object]]:
     raise NotImplementedError
 
 
-@router.get("/source-status", response_model=SourceStatus, summary="Состояние источника расписания")
-async def get_source_status(response: Response) -> SourceStatus:
-    """Диагностика источника: режим, лаг, признак устаревания (ТЗ, 5.5)."""
-    status = SourceStatus.from_settings()
+@router.get(
+    "/source-status",
+    response_model=SourceStatus,
+    response_model_exclude_unset=True,
+    summary="Состояние источника расписания",
+)
+async def get_source_status(request: Request, response: Response) -> SourceStatus:
+    """Возвращает последнее известное состояние источника расписания."""
     response.headers["Cache-Control"] = "no-store"
-    return status
+    fields: dict[str, str] | None = await request.app.state.schedule_source_status.load()
+
+    if fields is None:
+        return SourceStatus(mode=settings.tandem_mode)
+
+    return SourceStatus.from_stored_fields(fields, now=datetime.now(UTC))

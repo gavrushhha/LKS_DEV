@@ -33,13 +33,25 @@ class RedisScheduleSourceStatusStore:
         except RedisError:
             logger.warning("schedule_source_status_write_failed")
 
-    async def record_success(self, succeeded_at: datetime) -> None:
+    async def record_success(self, succeeded_at: datetime, *, data_as_of: datetime | None = None) -> None:
         """Сохраняет время успешного чтения и очищает прошлую ошибку."""
         try:
             async with self._redis.pipeline(transaction=True) as pipe:
                 pipe.hset(SOURCE_STATUS_KEY, "last_success_at", succeeded_at.isoformat())
+                if data_as_of is None:
+                    pipe.hdel(SOURCE_STATUS_KEY, "data_as_of")
+                else:
+                    pipe.hset(SOURCE_STATUS_KEY, "data_as_of", data_as_of.isoformat())
                 pipe.hdel(SOURCE_STATUS_KEY, "last_error")
                 await pipe.execute()
         except RedisError:
             logger.warning("schedule_source_status_write_failed")
-            
+
+    async def load(self) -> dict[str, str] | None:
+        """Читает сохранённые поля статуса источника."""
+        try:
+            fields: dict[str, str] = await self._redis.hgetall(SOURCE_STATUS_KEY)
+            return fields
+        except RedisError:
+            logger.warning("schedule_source_status_read_failed")
+            return None
