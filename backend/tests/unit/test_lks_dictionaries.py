@@ -1,0 +1,151 @@
+"""Проверки адаптера Т2: все страницы, исходные ID и ошибки данных."""
+
+import asyncio
+from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session
+
+from app.core.errors import ApiError
+from app.models.schedule_dictionary import ScheduleGroup, ScheduleRoom, ScheduleTeacher
+from app.source.lks_dictionaries import LksDictionarySource
+
+
+@pytest.fixture
+def database():
+    engine = create_engine(
+        "sqlite:///:memory:", execution_options={"schema_translate_map": {"education": None}}
+    )
+    for model in (ScheduleGroup, ScheduleRoom, ScheduleTeacher):
+        model.__table__.create(engine)
+    with Session(engine) as session:
+
+        class Reader:
+            async def scalars(self, statement):
+                return session.scalars(statement)
+
+        @asynccontextmanager
+        async def open_session():
+            yield Reader()
+
+        yield session, Mock(side_effect=open_session)
+    engine.dispose()
+
+
+async def test_complete_dictionary_is_not_truncated_to_first_page(database):
+    db, sessions = database
+    db.add_all(ScheduleGroup(source_id=str(i), title=f"Группа {i}") for i in range(1, 406))
+    db.commit()
+    result = await LksDictionarySource(sessions).fetch("groups")
+    assert [item.id for item in result] == [str(i) for i in range(1, 406)]
+    assert all(item.source_system == "tandem" for item in result)
+    assert all(item.code is None for item in result)
+    sessions.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "kind,record,name",
+    [
+        ("groups", ScheduleGroup(source_id="1806179651563067007", title="ИОП-ИТ-24/1"), "ИОП-ИТ-24/1"),
+        ("groups", ScheduleGroup(source_id="2", title=" ", short_title="ИОП-ИТ-24/2"), "ИОП-ИТ-24/2"),
+        (
+            "teachers",
+            ScheduleTeacher(source_id="3", last_name=" Иванова ", first_name="Анна"),
+            "Иванова Анна",
+        ),
+        ("rooms", ScheduleRoom(source_id="4", title="Аудитория 101", number="101"), "Аудитория 101"),
+        ("rooms", ScheduleRoom(source_id="5", title=None, number="102"), "102"),
+    ],
+)
+async def test_fields_and_ids_come_from_t2(database, kind, record, name):
+    db, sessions = database
+    db.add(record)
+    db.commit()
+    result = await LksDictionarySource(sessions).fetch(kind)
+    assert len(result) == 1
+    assert result[0].id == record.source_id
+    assert result[0].name == name
+
+
+@pytest.mark.parametrize("kind", ["groups", "teachers", "rooms"])
+async def test_empty_dictionary_is_successful(database, kind):
+    _, sessions = database
+    assert await LksDictionarySource(sessions).fetch(kind) == []
+
+
+@pytest.mark.parametrize(
+    "record,kind",
+    [
+        (ScheduleGroup(source_id="1"), "groups"),
+        (ScheduleTeacher(source_id="2"), "teachers"),
+        (ScheduleRoom(source_id="3"), "rooms"),
+    ],
+)
+async def test_missing_name_is_not_replaced_by_invented_data(database, record, kind):
+    db, sessions = database
+    db.add(record)
+    db.commit()
+    with pytest.raises(ApiError) as exc:
+        await LksDictionarySource(sessions).fetch(kind)
+    assert exc.value.status_code == 503
+    assert exc.value.code == "dictionary_data_invalid"
+
+
+async def test_partial_dictionary_is_not_returned_on_later_page_failure(database, monkeypatch):
+    _, sessions = database
+    page = AsyncMock(
+        side_effect=[
+            ([ScheduleGroup(source_id="1", title="ИОП-ИТ-24/1")], "1"),
+            OperationalError("read", {}, Exception("test")),
+        ]
+    )
+    monkeypatch.setattr("app.source.lks_dictionaries.read_dictionary_page", page)
+    with pytest.raises(ApiError) as exc:
+        await LksDictionarySource(sessions).fetch("groups")
+    assert exc.value.code == "dictionary_source_unavailable"
+    assert page.await_count == 2
+
+
+async def test_repeated_cursor_does_not_loop_forever(database, monkeypatch):
+    _, sessions = database
+    page = AsyncMock(return_value=([ScheduleGroup(source_id="1", title="ИОП-ИТ-24/1")], "1"))
+    monkeypatch.setattr("app.source.lks_dictionaries.read_dictionary_page", page)
+    with pytest.raises(ApiError) as exc:
+        await LksDictionarySource(sessions).fetch("groups")
+    assert exc.value.code == "dictionary_data_invalid"
+    assert page.await_count == 2
+
+
+async def test_wrong_dictionary_record_is_not_returned(database, monkeypatch):
+    _, sessions = database
+    page = AsyncMock(return_value=([ScheduleTeacher(source_id="1", last_name="Тест")], None))
+    monkeypatch.setattr("app.source.lks_dictionaries.read_dictionary_page", page)
+    with pytest.raises(ApiError) as exc:
+        await LksDictionarySource(sessions).fetch("groups")
+    assert exc.value.code == "dictionary_data_invalid"
+
+
+async def test_dictionary_size_limit_never_returns_truncated_success(database):
+    db, sessions = database
+    db.add_all(
+        [ScheduleGroup(source_id="1", title="ИОП-ИТ-24/1"), ScheduleGroup(source_id="2", title="ИОП-ИТ-24/2")]
+    )
+    db.commit()
+    with pytest.raises(ApiError) as exc:
+        await LksDictionarySource(sessions, max_records=1).fetch("groups")
+    assert exc.value.code == "dictionary_data_invalid"
+
+
+async def test_slow_database_returns_controlled_timeout(database, monkeypatch):
+    _, sessions = database
+
+    async def slow_page(*args, **kwargs):
+        await asyncio.sleep(1)
+
+    monkeypatch.setattr("app.source.lks_dictionaries.read_dictionary_page", slow_page)
+    with pytest.raises(ApiError) as exc:
+        await LksDictionarySource(sessions, timeout_seconds=0.01).fetch("groups")
+    assert exc.value.code == "dictionary_source_unavailable"

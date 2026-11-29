@@ -1,18 +1,35 @@
+"""Сессии БД ЛКС из общего пула приложения."""
+
 from collections.abc import AsyncIterator
-from typing import Annotated
+from typing import Annotated, cast
 
-from fastapi import Depends
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from fastapi import Depends, Request
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.config import settings
-
-lks_engine = create_async_engine(settings.lks_db_dsn)
-_session_factory = async_sessionmaker(lks_engine)
+from app.core.errors import ApiError
 
 
-async def get_lks_session() -> AsyncIterator[AsyncSession]:
-    async with _session_factory() as session:
+async def get_lks_session(request: Request) -> AsyncIterator[AsyncSession]:
+    """Открыть сессию общего пула и закрыть её после запроса."""
+    factory = getattr(request.app.state, "db_sessions", None)
+    if factory is None:
+        raise ApiError(503, "lks_db_unavailable", "База данных ЛКС не подключена")
+    sessions = cast(async_sessionmaker[AsyncSession], factory)
+    async with sessions() as session:
         yield session
 
 
 LksSessionDep = Annotated[AsyncSession, Depends(get_lks_session)]
+
+
+async def get_dictionary_session(request: Request) -> AsyncIterator[AsyncSession]:
+    """Открыть read-only сессию справочников Т2 с настроенной схемой."""
+    factory = getattr(request.app.state, "dictionary_sessions", None)
+    if factory is None:
+        raise ApiError(503, "dictionary_source_unavailable", "Источник справочников не подключён")
+    sessions = cast(async_sessionmaker[AsyncSession], factory)
+    async with sessions() as session:
+        yield session
+
+
+DictionarySessionDep = Annotated[AsyncSession, Depends(get_dictionary_session)]

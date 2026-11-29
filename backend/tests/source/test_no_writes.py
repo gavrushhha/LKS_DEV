@@ -1,8 +1,4 @@
-"""Страж: в слое источника нет операций записи (ТЗ, 2.2 и 5.6).
-
-Тест ломается, если в app/source/ появится INSERT/UPDATE/DELETE.
-Это блокирующее требование: ЛКС не пишет в БД Тандема.
-"""
+"""Проверки запрета записи в источник Тандема."""
 
 import ast
 import re
@@ -16,10 +12,10 @@ def _docstring_lines(tree: ast.AST) -> set[int]:
     """Строки, занятые докстрингами: их не проверяем (там текст, а не SQL)."""
     lines: set[int] = set()
     for node in ast.walk(tree):
-        if not isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+        if not isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
             continue
         body = getattr(node, "body", [])
-        value = body[0].value if body else None
+        value = body[0].value if body and isinstance(body[0], ast.Expr) else None
         if isinstance(value, ast.Constant) and isinstance(value.value, str):
             start = body[0].lineno
             end = body[0].end_lineno or start
@@ -28,6 +24,7 @@ def _docstring_lines(tree: ast.AST) -> set[int]:
 
 
 def test_source_layer_has_no_write_statements() -> None:
+    """Проверить отсутствие команд записи в слое источника."""
     offenders: list[str] = []
     for path in SOURCE_DIR.rglob("*.py"):
         source = path.read_text(encoding="utf-8")
@@ -43,3 +40,9 @@ def test_source_layer_has_no_write_statements() -> None:
 def test_guard_catches_real_write() -> None:
     """Самопроверка стража: строка записи действительно детектируется."""
     assert FORBIDDEN.search("INSERT INTO schedule_entry VALUES (1)")
+
+
+def test_docstrings_skip_non_expression_statements() -> None:
+    """Проверить обработку функций без докстринга."""
+    tree = ast.parse("def f():\n    if True:\n        pass\n")
+    assert _docstring_lines(tree) == set()

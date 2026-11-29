@@ -1,11 +1,14 @@
 """Зависимости FastAPI: текущий пользователь и проверка ролей."""
 
 from dataclasses import dataclass
-from typing import Annotated
+from typing import Annotated, cast
 
-from fastapi import Depends, Header
+from fastapi import Depends, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from app.core.config import settings
 from app.core.errors import ApiError
+from app.source.tandem.client import TandemClient
 
 
 @dataclass(frozen=True)
@@ -15,13 +18,20 @@ class User:
     roles: tuple[str, ...]
 
 
-async def get_current_user(authorization: Annotated[str | None, Header()] = None) -> User:
+_bearer = HTTPBearer(auto_error=False, scheme_name="bearerAuth")
+
+
+async def get_current_user(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+) -> User:
     """TODO(T10.1): проверка JWT через identity (JWKS) и кэш ролей.
 
-    Пока — заглушка для локальной разработки: пользователь берётся из заголовка
-    X-Dev-User, иначе подставляется methodist. В prod-окружении заглушка запрещена.
+    Пока — заглушка для локальной разработки: при наличии заголовка Authorization
+    возвращается тестовый пользователь. В stage и prod заглушка запрещена.
     """
-    if not authorization:
+    if settings.app_env in {"stage", "prod"}:
+        raise ApiError(503, "authentication_unavailable", "Аутентификация не настроена")
+    if credentials is None:
         raise ApiError(401, "unauthorized", "Требуется аутентификация")
     # TODO: разбор и валидация токена
     return User(id="dev", login="dev", roles=("methodist",))
@@ -42,3 +52,10 @@ def require_roles(*allowed: str):  # type: ignore[no-untyped-def]
         return user
 
     return _dep
+
+
+async def get_tandem_client(request: Request) -> TandemClient:
+    """Получить общий клиент Тандема, подключив пул при первом обращении."""
+    client = cast(TandemClient, request.app.state.tandem_client)
+    await client.connect()
+    return client
