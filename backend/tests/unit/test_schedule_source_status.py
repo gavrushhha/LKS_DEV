@@ -12,9 +12,7 @@ from app.schemas.schedule import SourceStatus
     ("extra_microseconds", "expected_stale"),
     [(0, False), (1, True)],
 )
-def test_source_status_stale_after_24_hours(
-    extra_microseconds: int, expected_stale: bool
-) -> None:
+def test_source_status_stale_after_24_hours(extra_microseconds: int, expected_stale: bool) -> None:
     data_as_of = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
     now = data_as_of + timedelta(days=1, microseconds=extra_microseconds)
     fields = {
@@ -29,9 +27,7 @@ def test_source_status_stale_after_24_hours(
     assert payload["is_stale"] is expected_stale
 
 
-async def test_source_status_before_first_read(
-    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_source_status_before_first_read(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
     store = AsyncMock()
     store.load.return_value = {}
     monkeypatch.setattr(app.state, "schedule_source_status", store, raising=False)
