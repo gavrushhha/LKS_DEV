@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     schedule_mock_enabled: bool = False
     schedule_source_timeout_seconds: float = Field(default=5.0, gt=0, le=60)
     schedule_db_schema: Literal["education", "public"] = "education"
+    schedule_snapshot_ttl_seconds: int = Field(default=48 * 60 * 60, gt=0)
 
     identity_jwks_url: str = ""
     access_base_url: str = ""

@@ -14,6 +14,8 @@ from app.core.deps import User, get_current_user
 from app.core.schedule_cache import SCHEDULE_CACHE_REVISION_KEY, ScheduleCache
 from app.core.schedule_deps import get_schedule_service
 from app.main import app, lifespan
+from app.services.schedule_circuit_breaker import ScheduleCircuitBreaker
+from app.services.schedule_fallback import ScheduleSnapshotStore
 from app.services.schedule_service import ScheduleService
 from app.source.mock.schedule import GROUP_101_ID, MockScheduleSource
 
@@ -31,6 +33,10 @@ def schedule_service(monkeypatch: pytest.MonkeyPatch):
     source = Mock(spec=MockScheduleSource)
     source.fetch = AsyncMock(wraps=MockScheduleSource().fetch)
     service = ScheduleService(source, ScheduleCache(redis))
+    snapshots = AsyncMock(spec=ScheduleSnapshotStore)
+    snapshots.load.return_value = None
+    monkeypatch.setattr(app.state, "schedule_snapshots", snapshots, raising=False)
+    monkeypatch.setattr(app.state, "schedule_breaker", ScheduleCircuitBreaker(), raising=False)
     monkeypatch.setattr(settings, "app_env", "dev")
     previous = app.dependency_overrides.copy()
     app.dependency_overrides[get_schedule_service] = lambda: service

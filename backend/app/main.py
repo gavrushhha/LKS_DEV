@@ -24,8 +24,10 @@ from app.core.config import settings
 from app.core.errors import problem_response, register_exception_handlers
 from app.core.logging import configure_logging, get_logger
 from app.core.schedule_cache import ScheduleCache
+from app.core.schedule_snapshot_store import RedisScheduleSnapshotStore
 from app.repositories.schedule_repository import ScheduleRepository
 from app.services.lks_schedule_source import LksScheduleSource
+from app.services.schedule_circuit_breaker import ScheduleCircuitBreaker
 from app.services.schedule_service import ScheduleService
 from app.source.mock.schedule import MockScheduleSource
 from app.source.tandem.client import TandemClient
@@ -49,6 +51,7 @@ class LKSApp(FastAPI):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Открывает общие ресурсы приложения и освобождает их при остановке."""
     logger.info("app_started", env=settings.app_env, tandem_mode=settings.tandem_mode)
     app.state.rabbitmq = None
     app.state.rabbitmq_lock = asyncio.Lock()
@@ -65,7 +68,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         socket_timeout=0.5,
         retry=Retry(NoBackoff(), 0),
     )
-    # Клиент Тандема создаётся сразу, но пул подключается лениво при первом обращении.
+    # Клиент Тандема создаётся сразу, но пул подключается лениво при первом обращении
+    app.state.schedule_snapshots = RedisScheduleSnapshotStore(app.state.redis)
+    app.state.schedule_breaker = ScheduleCircuitBreaker()
     app.state.tandem_client = TandemClient()
     app.state.schedule_service = None
     if settings.app_env == "dev" and settings.schedule_mock_enabled:

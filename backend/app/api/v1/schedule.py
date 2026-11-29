@@ -3,11 +3,11 @@
 from datetime import date
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 
 from app.core.config import settings
 from app.core.deps import User, require_roles
-from app.core.errors import ApiError
+from app.core.errors import PROBLEM_CONTENT_TYPE, ApiError
 from app.core.schedule_deps import get_schedule_service
 from app.schemas.schedule import ScheduleEntry, ScheduleList, SourceStatus
 from app.services.schedule_service import ScheduleService
@@ -15,8 +15,36 @@ from app.services.schedule_service import ScheduleService
 router = APIRouter(prefix="/schedule", tags=["Schedule"])
 
 
-@router.get("", response_model=ScheduleList, summary="Расписание за период")
+@router.get(
+    "",
+    response_model=ScheduleList,
+    summary="Расписание за период",
+    responses={
+        200: {"headers": {"X-Data-Stale": {"schema": {"type": "string", "enum": ["true", "false"]}}}},
+        503: {
+            "description": "Источник расписания недоступен и снимок отсутствует",
+            "content": {
+                PROBLEM_CONTENT_TYPE: {
+                    "schema": {
+                        "type": "object",
+                        "required": ["type", "title", "status", "code"],
+                        "properties": {
+                            "type": {"type": "string"},
+                            "title": {"type": "string"},
+                            "status": {"type": "integer", "const": 503},
+                            "code": {"type": "string", "const": "schedule_source_unavailable"},
+                            "detail": {"type": "string"},
+                            "trace_id": {"type": "string"},
+                        },
+                    }
+                }
+            },
+        },
+    },
+)
 async def get_schedule(
+    request: Request,
+    response: Response,
     date_from: Annotated[date, Query()],
     date_to: Annotated[date, Query()],
     user: Annotated[
@@ -33,24 +61,37 @@ async def get_schedule(
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     cursor: str | None = None,
 ) -> ScheduleList:
-    """Получить расписание из кэша либо подключённого источника Т2."""
+    """Получить расписание из свежего кэша, Т2 или резервной копии."""
     if date_from > date_to or (date_to - date_from).days + 1 > settings.allowed_period_days:
         raise ApiError(400, "validation_error", "Недопустимый период расписания")
+
     if not any((group_id, teacher_id, room_id, student_id)):
-        raise ApiError(400, "validation_error", "Нужен фильтр группы, преподавателя, аудитории или студента")
-    # TODO(T4.1): получить реальную область видимости студента, преподавателя и родителя.
+        raise ApiError(
+            400,
+            "validation_error",
+            "Нужен фильтр группы, преподавателя, аудитории или студента",
+        )
+
+    # TODO(T4.1): получить реальную область видимости пользователя.
     if not {"methodist", "admin"}.intersection(user.roles):
         raise ApiError(
             403,
             "insufficient_scope",
             "До подключения правил видимости нужна роль методиста или администратора",
         )
+
     if view != "flat":
         raise ApiError(501, "not_implemented", "Представление по дням ещё не реализовано")
+
     if service is None:
-        raise ApiError(503, "schedule_source_unavailable", "Источник расписания ещё не подключён")
+        raise ApiError(
+            503,
+            "schedule_source_unavailable",
+            "Источник расписания ещё не подключён",
+        )
+
     try:
-        return await service.get_schedule(
+        result = await service.read_schedule(
             user_id=user.id,
             roles=user.roles,
             access_scope=service.access_scope,
@@ -65,11 +106,25 @@ async def get_schedule(
             view=view,
             limit=limit,
             cursor=cursor,
+            snapshots=request.app.state.schedule_snapshots,
+            breaker=request.app.state.schedule_breaker,
         )
     except ValueError as exc:
-        raise ApiError(400, "validation_error", "Неверные параметры расписания", detail=str(exc)) from exc
+        raise ApiError(
+            400,
+            "validation_error",
+            "Неверные параметры расписания",
+            detail=str(exc),
+        ) from exc
     except ConnectionError as exc:
-        raise ApiError(503, "schedule_source_unavailable", "Источник расписания недоступен") from exc
+        raise ApiError(
+            503,
+            "schedule_source_unavailable",
+            "Источник расписания недоступен",
+        ) from exc
+
+    response.headers["X-Data-Stale"] = "true" if result.is_stale else "false"
+    return result.schedule
 
 
 @router.get("/entries/{entry_id}", response_model=ScheduleEntry, summary="Карточка занятия")
