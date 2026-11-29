@@ -1,6 +1,7 @@
 """Хранение состояния источника расписания в Redis."""
 
 from datetime import datetime
+from typing import cast
 
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
@@ -50,8 +51,8 @@ class RedisScheduleSourceStatusStore:
     async def load(self) -> dict[str, str] | None:
         """Читает сохранённые поля статуса источника."""
         try:
-            fields: dict[str, str] = await self._redis.hgetall(SOURCE_STATUS_KEY)
-            return fields
+            fields = await self._redis.hgetall(SOURCE_STATUS_KEY)
+            return cast(dict[str, str], fields)
         except RedisError:
             logger.warning("schedule_source_status_read_failed")
             return None
