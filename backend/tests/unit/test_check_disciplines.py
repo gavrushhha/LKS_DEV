@@ -66,6 +66,26 @@ async def test_measurement_preserves_precision_at_slo_boundary(monkeypatch):
     assert result.p95_ms > 200
 
 
+@pytest.mark.parametrize("found", [True, False])
+async def test_expected_record_beyond_first_page(found):
+    """Проверить частые совпадения, скрывающие искомую запись за первой страницей."""
+    client = AsyncMock()
+    first = Response(200, json=[{"id": "1", "name": "42", "source_system": "tandem"}])
+    verification = Response(
+        200,
+        json=[{"id": "100", "name": "42", "source_system": "tandem"}] if found else [],
+    )
+    client.get.side_effect = [first] * 20 + [verification]
+    case = SearchCase("code", "42", "100")
+    if found:
+        result = await measure_case(client, case, requests=20, warmup=0, limit=1)
+        assert result.requests == 20
+    else:
+        with pytest.raises(CheckError, match="Поиск не нашёл"):
+            await measure_case(client, case, requests=20, warmup=0, limit=1)
+    assert client.get.await_args.kwargs["params"] == {"q": "42", "limit": 1, "after_id": "99"}
+
+
 async def test_check_uses_literal_bounded_queries_and_unrounded_threshold(monkeypatch, capsys):
     """Проверить длинный код, Unicode и строгий порог без настоящих сетевых запросов."""
     payload = [{"id": "1", "name": "Straße", "code": "ß" + "X" * 210, "source_system": "tandem"}]
