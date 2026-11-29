@@ -3,9 +3,10 @@
 from datetime import date
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 
 from app.core.deps import User, require_roles
+from app.core.errors import PROBLEM_CONTENT_TYPE
 from app.schemas.schedule import ScheduleEntry, ScheduleList, SourceStatus
 from app.services.schedule_service import ScheduleService
 
@@ -14,13 +15,48 @@ router = APIRouter(prefix="/schedule", tags=["Schedule"])
 PERIOD_LIMIT_DAYS = 92
 
 
-@router.get("", response_model=ScheduleList, summary="Расписание за период")
+async def get_schedule_snapshot_key() -> str | None:
+    """До подключения общего ключа Т3.1 выборка обслуживается без снимка."""
+    # TODO(T3.1): подключить build_schedule_cache_key с областью доступа, фильтрами и страницей.
+    return None
+
+
+@router.get(
+    "",
+    response_model=ScheduleList,
+    summary="Расписание за период",
+    responses={
+        200: {"headers": {"X-Data-Stale": {"schema": {"type": "string", "enum": ["true", "false"]}}}},
+        503: {
+            "description": "Источник расписания недоступен и снимок отсутствует",
+            "content": {
+                PROBLEM_CONTENT_TYPE: {
+                    "schema": {
+                        "type": "object",
+                        "required": ["type", "title", "status", "code"],
+                        "properties": {
+                            "type": {"type": "string"},
+                            "title": {"type": "string"},
+                            "status": {"type": "integer", "const": 503},
+                            "code": {"type": "string", "const": "schedule_source_unavailable"},
+                            "detail": {"type": "string"},
+                            "trace_id": {"type": "string"},
+                        },
+                    }
+                }
+            },
+        },
+    },
+)
 async def get_schedule(
+    request: Request,
+    response: Response,
     date_from: Annotated[date, Query()],
     date_to: Annotated[date, Query()],
     user: Annotated[
         User, Depends(require_roles("student", "teacher", "methodist", "curator", "admin", "parent"))
     ],
+    cache_key: Annotated[str | None, Depends(get_schedule_snapshot_key)],
     group_id: str | None = None,
     teacher_id: str | None = None,
     room_id: str | None = None,
@@ -33,7 +69,16 @@ async def get_schedule(
 ) -> ScheduleList:
     """TODO(T4.1): валидация фильтров, кэш Redis, выборка из source/tandem."""
     _ = (group_id, teacher_id, room_id, student_id, lesson_type, include_cancelled, view, limit, cursor)
-    return await ScheduleService().get_schedule(user=user, date_from=date_from, date_to=date_to)
+    result = await ScheduleService().get_schedule(
+        user=user,
+        date_from=date_from,
+        date_to=date_to,
+        cache_key=cache_key,
+        snapshots=request.app.state.schedule_snapshots,
+        breaker=request.app.state.schedule_breaker,
+    )
+    response.headers["X-Data-Stale"] = "true" if result.is_stale else "false"
+    return result.schedule
 
 
 @router.get("/entries/{entry_id}", response_model=ScheduleEntry, summary="Карточка занятия")
