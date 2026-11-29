@@ -68,7 +68,10 @@ async def list_groups(service: DictionaryServiceDep) -> list[DictionaryItem]:
 async def list_disciplines(
     response: Response,
     service: DisciplineServiceDep,
-    q: Annotated[str | None, Query(max_length=200)] = None,
+    q: Annotated[
+        str | None,
+        Query(max_length=200, description="Подстрока кода или названия; нулевой символ недопустим"),
+    ] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     after_id: Annotated[str | None, Query(pattern=r"^[1-9][0-9]{0,18}$", max_length=19)] = None,
 ) -> list[DictionaryItem]:
