@@ -82,5 +82,15 @@ async def test_read_status_and_ignore_delayed_failure(
             assert recovered["last_error"] is None
             assert "lag_seconds" not in recovered
             assert "is_stale" not in recovered
+            older = RedisScheduleSourceStatusStore(redis, key=key, attempted_at=now + timedelta(seconds=3))
+            newer = RedisScheduleSourceStatusStore(redis, key=key, attempted_at=now + timedelta(seconds=4))
+            await newer.record_attempt(now + timedelta(seconds=4))
+            await newer.record_success(now + timedelta(seconds=6))
+            await older.record_failure(now + timedelta(seconds=7), "Поздний сбой старого запуска")
+            await older.record_success(now + timedelta(seconds=8))
+            fields = await store.load()
+            assert fields is not None
+            assert "last_error" not in fields
+            assert datetime.fromisoformat(fields["last_success_at"]) == now + timedelta(seconds=6)
         finally:
             await redis.delete(key)

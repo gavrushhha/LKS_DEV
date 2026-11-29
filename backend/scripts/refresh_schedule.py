@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from app.core.config import settings
 from app.core.logging import configure_logging, get_logger
 from app.core.schedule_cache import ScheduleCache, create_schedule_cache_redis
+from app.core.schedule_source_status_store import SNAPSHOT_STATUS_KEY, RedisScheduleSourceStatusStore
 from app.models.schedule_snapshot import ActiveScheduleSnapshot, ScheduleSnapshot
 from app.services.snapshot_sync import sync_all_schedule_snapshot
 from app.source.tandem.client import TandemClient
@@ -67,7 +68,10 @@ async def refresh_schedule_once() -> int:
     client = TandemClient()
     redis = create_schedule_cache_redis()
     cache = ScheduleCache(redis)
+    attempted_at = datetime.now(UTC)
+    status = RedisScheduleSourceStatusStore(redis, key=SNAPSHOT_STATUS_KEY, attempted_at=attempted_at)
     try:
+        await status.record_attempt(attempted_at)
         sessions = async_sessionmaker(engine, expire_on_commit=False)
         async with sessions() as session:
             result = await session.execute(
@@ -102,10 +106,17 @@ async def refresh_schedule_once() -> int:
             return 0
         for first, last in periods:
             async with sessions() as session:
-                await sync_all_schedule_snapshot(reader, session, first, last, cache=cache)
+                await sync_all_schedule_snapshot(
+                    reader, session, first, last, cache=cache, status_store=status
+                )
         async with sessions() as session, session.begin():
             await delete_old_snapshots(session, datetime.now(UTC) - timedelta(days=7))
         return len(periods)
+    except BaseException:
+        await asyncio.shield(
+            status.record_failure(datetime.now(UTC), "Синхронизация общего расписания не завершена")
+        )
+        raise
     finally:
         await redis.aclose()
         await client.close()

@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.core.schedule_cache import ScheduleCache
+from app.core.schedule_source_status_store import RedisScheduleSourceStatusStore
 from app.models.schedule_snapshot import (
     ActiveScheduleSnapshot,
     ScheduleSnapshot,
@@ -216,6 +217,7 @@ async def sync_all_schedule_snapshot(
     date_to: date,
     *,
     cache: ScheduleCache | None = None,
+    status_store: RedisScheduleSourceStatusStore | None = None,
 ) -> str:
     """Загрузить все занятия периода страницами и опубликовать полный снимок."""
     if date_to < date_from or (date_to - date_from).days >= settings.allowed_period_days:
@@ -312,6 +314,7 @@ async def sync_all_schedule_snapshot(
                 raise RuntimeError("Снимок не найден")
             snapshot.status = "ready"
             snapshot.completed_at = datetime.now(UTC)
+            published_at = snapshot.completed_at
             if session.get_bind().dialect.name == "postgresql":
                 await session.execute(_build_pg_active_upsert(scope, snapshot))
             else:
@@ -323,7 +326,7 @@ async def sync_all_schedule_snapshot(
                     if _is_newer_snapshot(current, snapshot):
                         active.snapshot_id = snapshot_id
             published = False
-            if cache is not None:
+            if cache is not None or status_store is not None:
                 await session.flush()
                 published = (
                     await session.scalar(
@@ -349,6 +352,8 @@ async def sync_all_schedule_snapshot(
             logger.warning("snapshot_failure_status_unavailable", error_type=type(status_error).__name__)
         raise
     # Redis вызывается после commit и вне обработчика ошибки загрузки снимка.
+    if published and status_store is not None:
+        await status_store.record_success(published_at, data_as_of=published_at)
     if published and cache is not None:
         await cache.invalidate_all()
     return str(snapshot_id)
