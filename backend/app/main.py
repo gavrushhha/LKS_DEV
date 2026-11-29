@@ -24,6 +24,7 @@ from app.core.config import settings
 from app.core.errors import problem_response, register_exception_handlers
 from app.core.logging import configure_logging, get_logger
 from app.core.schedule_snapshot_store import RedisScheduleSnapshotStore
+from app.core.schedule_source_status_store import RedisScheduleSourceStatusStore
 from app.services.schedule_circuit_breaker import ScheduleCircuitBreaker
 
 configure_logging(settings.log_level)
@@ -59,7 +60,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     ) as redis:
         app.state.redis = redis
         app.state.schedule_snapshots = RedisScheduleSnapshotStore(redis)
-        app.state.schedule_breaker = ScheduleCircuitBreaker()
+        app.state.schedule_source_status = RedisScheduleSourceStatusStore(redis)
+        app.state.schedule_breaker = ScheduleCircuitBreaker(status_store=app.state.schedule_source_status)
 
         app.state.db = create_async_engine(settings.lks_db_dsn.get_secret_value(), pool_pre_ping=True)
         tandem_dsn = settings.tandem_db_dsn.get_secret_value()
