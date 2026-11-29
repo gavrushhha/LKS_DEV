@@ -1,34 +1,87 @@
-"""Расписание — только чтение из БД Тандема (ТЗ, раздел 5)."""
+"""Расписание — чтение снимков Т2 в БД ЛКС с кэшированием."""
 
-from datetime import UTC, date, datetime
+import asyncio
+import hashlib
+import re
+from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.core.config import settings
 from app.core.deps import User, require_roles
-from app.core.errors import PROBLEM_CONTENT_TYPE
+from app.core.errors import PROBLEM_CONTENT_TYPE, ApiError, Problem
+from app.core.schedule_deps import get_schedule_service
 from app.schemas.schedule import ScheduleEntry, ScheduleList, SourceStatus
 from app.services.schedule_service import ScheduleService
+from app.services.snapshot_source_status import read_snapshot_source_status
 
 router = APIRouter(prefix="/schedule", tags=["Schedule"])
 source_status_router = APIRouter(prefix="/schedule", tags=["System"])
+_optional_bearer = HTTPBearer(auto_error=False, scheme_name="bearerAuth")
 
-PERIOD_LIMIT_DAYS = 92
+_ENTITY_TAG = r'(?:W/)?"[\x21\x23-\x7e\x80-\xff]*"'
+_ENTITY_TAG_LIST = re.compile(rf"(?:{_ENTITY_TAG}[ \t]*)?(?:,[ \t]*(?:{_ENTITY_TAG}[ \t]*)?)*")
 
 
-async def get_schedule_snapshot_key() -> str | None:
-    """До подключения общего ключа Т3.1 выборка обслуживается без снимка."""
-    # TODO(T3.1): подключить build_schedule_cache_key с областью доступа, фильтрами и страницей.
-    return None
+def _schedule_etag(schedule: ScheduleList) -> str:
+    """Получить слабый валидатор публичного представления страницы."""
+    # Время чтения меняется при каждом промахе кэша, даже для того же снимка.
+    payload = schedule.model_dump_json(exclude={"items": {"__all__": {"source": {"fetched_at"}}}})
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    return f'W/"{digest}"'
+
+
+def _etag_matches(if_none_match: str | None, etag: str) -> bool:
+    """Сравнить валидаторы GET по правилам слабого сравнения."""
+    if if_none_match is None:
+        return False
+    value = if_none_match.strip(" \t")
+    if value == "*":
+        return True
+    if _ENTITY_TAG_LIST.fullmatch(value) is None:
+        return False
+    opaque_tag = etag.removeprefix("W/")
+    return any(tag.removeprefix("W/") == opaque_tag for tag in re.findall(_ENTITY_TAG, value))
 
 
 @router.get(
     "",
     response_model=ScheduleList,
+    operation_id="getSchedule",
     summary="Расписание за период",
     responses={
-        200: {"headers": {"X-Data-Stale": {"schema": {"type": "string", "enum": ["true", "false"]}}}},
+        200: {
+            "headers": {
+                "ETag": {"schema": {"type": "string"}},
+                "Cache-Control": {"schema": {"type": "string"}},
+                "X-Data-Stale": {"schema": {"type": "string", "enum": ["true", "false"]}},
+            }
+        },
+        304: {
+            "description": "Расписание не изменилось",
+            "headers": {
+                "ETag": {"schema": {"type": "string"}},
+                "Cache-Control": {"schema": {"type": "string"}},
+                "X-Data-Stale": {"schema": {"type": "string", "enum": ["true", "false"]}},
+            },
+        },
+        400: {
+            "model": Problem,
+            "description": "Некорректный запрос",
+            "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
+        },
+        401: {
+            "model": Problem,
+            "description": "Требуется аутентификация",
+            "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
+        },
+        403: {
+            "model": Problem,
+            "description": "Недостаточно прав",
+            "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
+        },
         503: {
             "description": "Источник расписания недоступен и снимок отсутствует",
             "content": {
@@ -58,7 +111,7 @@ async def get_schedule(
     user: Annotated[
         User, Depends(require_roles("student", "teacher", "methodist", "curator", "admin", "parent"))
     ],
-    cache_key: Annotated[str | None, Depends(get_schedule_snapshot_key)],
+    service: Annotated[ScheduleService | None, Depends(get_schedule_service)],
     group_id: str | None = None,
     teacher_id: str | None = None,
     room_id: str | None = None,
@@ -68,18 +121,109 @@ async def get_schedule(
     view: Literal["flat", "by_day"] = "flat",
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     cursor: str | None = None,
-) -> ScheduleList:
-    """TODO(T4.1): валидация фильтров, кэш Redis, выборка из source/tandem."""
-    _ = (group_id, teacher_id, room_id, student_id, lesson_type, include_cancelled, view, limit, cursor)
-    result = await ScheduleService().get_schedule(
-        user=user,
-        date_from=date_from,
-        date_to=date_to,
-        cache_key=cache_key,
-        snapshots=request.app.state.schedule_snapshots,
-        breaker=request.app.state.schedule_breaker,
-    )
-    response.headers["X-Data-Stale"] = "true" if result.is_stale else "false"
+    if_none_match: Annotated[str | None, Header()] = None,
+) -> ScheduleList | Response:
+    """Получить расписание из свежего кэша, Т2 или резервной копии."""
+    if date_from > date_to:
+        raise ApiError(400, "validation_error", "Недопустимый период расписания")
+    if (date_to - date_from).days + 1 > settings.allowed_period_days:
+        raise ApiError(400, "period_too_long", "Период выборки превышает допустимый лимит")
+
+    if not any((group_id, teacher_id, room_id, student_id)):
+        raise ApiError(
+            400,
+            "missing_filter",
+            "Нужен фильтр группы, преподавателя, аудитории или студента",
+        )
+
+    # TODO(T4.1): получить реальную область видимости пользователя.
+    if not {"methodist", "admin"}.intersection(user.roles):
+        raise ApiError(
+            403,
+            "insufficient_scope",
+            "До подключения правил видимости нужна роль методиста или администратора",
+        )
+
+    if view != "flat":
+        raise ApiError(501, "not_implemented", "Представление по дням ещё не реализовано")
+
+    if service is None:
+        raise ApiError(
+            503,
+            "schedule_source_unavailable",
+            "Источник расписания ещё не подключён",
+        )
+
+    try:
+        result = await service.read_schedule(
+            user_id=user.id,
+            roles=user.roles,
+            access_scope=service.access_scope,
+            date_from=date_from,
+            date_to=date_to,
+            group_id=group_id,
+            teacher_id=teacher_id,
+            room_id=room_id,
+            student_id=student_id,
+            lesson_type=lesson_type,
+            include_cancelled=include_cancelled,
+            view=view,
+            limit=limit,
+            cursor=cursor,
+            snapshots=request.app.state.schedule_snapshots,
+            breaker=request.app.state.schedule_breaker,
+        )
+    except ValueError as exc:
+        raise ApiError(
+            400,
+            "validation_error",
+            "Неверные параметры расписания",
+            detail=str(exc),
+        ) from exc
+    except ConnectionError as exc:
+        raise ApiError(
+            503,
+            "schedule_source_unavailable",
+            "Источник расписания недоступен",
+        ) from exc
+
+    is_stale = result.is_stale
+    if settings.tandem_mode == "snapshot":
+        # Известный сбой синхронизации или устаревание снимка > 24 часов переводит ответ в stale.
+        sync_status_store = getattr(request.app.state, "schedule_source_status", None)
+        sync_status = await sync_status_store.load() if sync_status_store is not None else None
+        is_stale = is_stale or bool(sync_status and sync_status.get("last_error"))
+        if not is_stale:
+            data_as_of = result.schedule.data_as_of
+            if data_as_of is None and sync_status is not None:
+                raw_as_of = sync_status.get("data_as_of") or sync_status.get("last_success_at")
+                if raw_as_of:
+                    try:
+                        parsed = datetime.fromisoformat(raw_as_of)
+                        if parsed.utcoffset() is not None:
+                            data_as_of = parsed
+                    except ValueError:
+                        data_as_of = None
+            if data_as_of is None:
+                status_repo = getattr(request.app.state, "schedule_status_repository", None)
+                if status_repo is not None:
+                    try:
+                        async with asyncio.timeout(settings.schedule_source_timeout_seconds):
+                            data_as_of = await status_repo.read_publication_time()
+                    except Exception:
+                        data_as_of = None
+            if data_as_of is not None:
+                if data_as_of.tzinfo is None:
+                    data_as_of = data_as_of.replace(tzinfo=UTC)
+                is_stale = is_stale or (datetime.now(UTC) - data_as_of > timedelta(hours=24))
+    response.headers["X-Data-Stale"] = "true" if is_stale else "false"
+    etag = _schedule_etag(result.schedule)
+    response.headers["ETag"] = etag
+    response.headers["Cache-Control"] = "private, no-cache"
+    # HTTP допускает несколько строк одного заголовка со списком валидаторов.
+    validators = ",".join(request.headers.getlist("if-none-match")) if if_none_match is not None else None
+    if _etag_matches(validators, etag):
+        return Response(status_code=304, headers=dict(response.headers))
     return result.schedule
 
 
@@ -113,12 +257,22 @@ async def list_bell_schedules() -> list[dict[str, object]]:
     ),
     response_description="Состояние источника",
 )
-async def get_source_status(request: Request, response: Response) -> SourceStatus:
-    """Возвращает последнее известное состояние источника расписания."""
+async def get_source_status(
+    request: Request,
+    response: Response,
+    _credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_optional_bearer)] = None,
+) -> SourceStatus:
+    """Получить последнее известное состояние источника расписания."""
     response.headers["Cache-Control"] = "no-store"
-    fields: dict[str, str] | None = await request.app.state.schedule_source_status.load()
+    status_store = getattr(request.app.state, "schedule_source_status", None)
+    fields: dict[str, str] | None = await status_store.load() if status_store is not None else None
+    now = datetime.now(UTC)
+
+    status_repo = getattr(request.app.state, "schedule_status_repository", None)
+    if settings.tandem_mode == "snapshot" and status_repo is not None:
+        return await read_snapshot_source_status(status_repo, fields, now=now)
 
     if fields is None:
-        return SourceStatus(mode=settings.tandem_mode)
+        return SourceStatus.from_stored_fields({}, now=now)
 
-    return SourceStatus.from_stored_fields(fields, now=datetime.now(UTC))
+    return SourceStatus.from_stored_fields(fields, now=now)
