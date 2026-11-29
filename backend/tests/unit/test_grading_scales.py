@@ -96,3 +96,26 @@ async def test_missing_required_database_fields_are_controlled(missing):
         await GradingScaleRepository(session).list_all()
     assert exc.value.status_code == 503
     assert exc.value.code == "grading_scale_data_invalid"
+
+
+@pytest.mark.parametrize("points", ["NaN", "Infinity", "-Infinity", "1e400"])
+async def test_nonfinite_brs_threshold_returns_controlled_error(client, monkeypatch, points):
+    """Не отдавать нечисловой JSON-порог из строкового значения JSONB."""
+    record = {
+        "id": "9167180b-d48f-4a43-8c7d-34f1ff25c7ee",
+        "name": "Шкала",
+        "values": ["4"],
+        "brs_thresholds": [{"min_points": points, "grade": "4"}],
+    }
+    result = Mock()
+    result.mappings.return_value = [record]
+    session = AsyncMock(spec=AsyncSession)
+    session.execute.return_value = result
+    service = GradingScaleService(GradingScaleRepository(session))
+    monkeypatch.setitem(app.dependency_overrides, get_grading_scale_service, lambda: service)
+    response = await client.get(
+        "/api/v1/dictionaries/grading-scales", headers={"Authorization": "Bearer test"}
+    )
+    assert response.status_code == 503
+    assert response.json()["code"] == "grading_scale_data_invalid"
+    assert response.json()["trace_id"]
