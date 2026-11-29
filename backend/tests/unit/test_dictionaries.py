@@ -63,7 +63,7 @@ class MemoryCache:
 async def test_dictionary_api_cache(client: AsyncClient, kind: DictionaryKind, scenario: str) -> None:
     source = CountingSource()
     cache = MemoryCache()
-    key = f"dictionaries:{kind}"
+    key = f"dictionaries:v2:tandem:{kind}"
     expected = await MockDictionarySource().fetch(kind)
     if scenario == "hit":
         # Другое корректное имя доказывает, что вернулся именно кэш.
@@ -84,7 +84,7 @@ async def test_dictionary_api_cache(client: AsyncClient, kind: DictionaryKind, s
     service = DictionaryService(DictionaryRepository(source), cache, ttl=60)
     app.dependency_overrides[get_dictionary_service] = lambda: service
     try:
-        response = await client.get(f"/api/v1/dictionaries/{kind}")
+        response = await client.get(f"/api/v1/dictionaries/{kind}", headers={"Authorization": "Bearer test"})
     finally:
         app.dependency_overrides.pop(get_dictionary_service, None)
 
@@ -117,7 +117,7 @@ async def test_dictionary_omits_missing_code(
     monkeypatch.setitem(app.dependency_overrides, get_dictionary_service, lambda: service)
 
     for _ in range(2):
-        response = await client.get(f"/api/v1/dictionaries/{kind}")
+        response = await client.get(f"/api/v1/dictionaries/{kind}", headers={"Authorization": "Bearer test"})
         assert response.status_code == 200
         assert response.json() == [without_code, without_code, record]
     fetch.assert_awaited_once_with(kind)
@@ -129,7 +129,7 @@ async def test_cache_keys_and_expiration() -> None:
     service = DictionaryService(DictionaryRepository(source), cache, ttl=60)
     for kind in KINDS:
         assert await service.list_items(kind)
-    assert set(cache.values) == {f"dictionaries:{kind}" for kind in KINDS}
+    assert set(cache.values) == {f"dictionaries:v2:tandem:{kind}" for kind in KINDS}
     assert source.calls == list(KINDS)
 
     cache.now = 59
@@ -161,7 +161,9 @@ def test_dictionary_openapi() -> None:
         response_schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
         assert response_schema["items"]["$ref"] == "#/components/schemas/DictionaryItem"
     item = schema["components"]["schemas"]["DictionaryItem"]
-    assert item["properties"]["id"]["format"] == "uuid"
+    assert item["properties"]["id"]["type"] == "string"
+    assert "format" not in item["properties"]["id"]
+    assert "pattern" in item["properties"]["id"]
     assert item["properties"]["name"]["type"] == "string"
     code = item["properties"]["code"]
     assert code["type"] == "string"

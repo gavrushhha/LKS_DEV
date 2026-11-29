@@ -1,0 +1,363 @@
+"""Тесты модуля snapshot_sync."""
+
+import asyncio
+from contextlib import asynccontextmanager
+from datetime import UTC, date, datetime, timedelta
+from unittest.mock import AsyncMock
+
+import pytest
+from sqlalchemy import create_engine, event
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.models.schedule_snapshot import (
+    ActiveScheduleSnapshot,
+    ScheduleSnapshot,
+    SnapshotEntryAcademicGroup,
+    SnapshotEntryDiscipline,
+    SnapshotEntryRoom,
+    SnapshotEntryStudyGroup,
+    SnapshotEntryTeacher,
+    SnapshotScheduleEntry,
+)
+from app.services.snapshot_sync import (
+    IncompleteSnapshotError,
+    _entry,
+    _fetch_complete_range,
+    _write_snapshot,
+    sync_all_schedule_snapshot,
+    sync_schedule_snapshot,
+)
+from app.source.tandem.schedule_reader import TandemScheduleReader
+
+
+@pytest.fixture
+def db():
+    engine = create_engine(
+        "sqlite:///:memory:", execution_options={"schema_translate_map": {"education": None}}
+    )
+
+    @event.listens_for(engine, "connect")
+    def enable_foreign_keys(connection, _record):
+        connection.execute("PRAGMA foreign_keys=ON")
+
+    for table in (
+        ScheduleSnapshot.__table__,
+        SnapshotScheduleEntry.__table__,
+        SnapshotEntryTeacher.__table__,
+        SnapshotEntryRoom.__table__,
+        SnapshotEntryStudyGroup.__table__,
+        SnapshotEntryDiscipline.__table__,
+        SnapshotEntryAcademicGroup.__table__,
+        ActiveScheduleSnapshot.__table__,
+    ):
+        table.create(engine)
+    with Session(engine) as session:
+        yield session
+    engine.dispose()
+
+
+def row():
+    return {
+        "id": 123,
+        "date_p": date(2026, 12, 7),
+        "bellentrynumber_p": 1,
+        "starttime_p": 525,
+        "endtime_p": 605,
+        "sysupdatedate_p": None,
+        "activity_p": "Математика",
+        "place_p": "101",
+        "pps_p": "Преподаватель",
+        "students_p": "Группа",
+        "teacher_ids": [501],
+        "room_ids": [601, 602],
+        "study_group_ids": [701],
+        "discipline_ids": [801],
+        "academic_group_ids": [901],
+        "week_alternation_codes": ["2"],
+        "lesson_type_codes": ["alt.practice"],
+    }
+
+
+def test_publish_replaces_pointer_and_retains_previous_data(db):
+    scope = "group:1:2026-12-07:2026-12-07"
+    with db.begin():
+        first = _write_snapshot(db, scope, [_entry(row(), datetime.now(UTC))])
+    with db.begin():
+        second = _write_snapshot(db, scope, [_entry(row(), datetime.now(UTC))])
+    active = db.get(ActiveScheduleSnapshot, scope)
+    assert str(active.snapshot_id) == second != first
+    assert db.query(SnapshotScheduleEntry).count() == 2
+    assert db.query(ScheduleSnapshot).filter_by(status="ready").count() == 2
+
+
+def test_error_rolls_back_new_snapshot_and_preserves_active(db):
+    scope = "group:1:2026-12-07:2026-12-07"
+    with db.begin():
+        first = _write_snapshot(db, scope, [_entry(row(), datetime.now(UTC))])
+    with pytest.raises(IntegrityError), db.begin():
+        _write_snapshot(db, scope, [_entry(row(), datetime.now(UTC)), _entry(row(), datetime.now(UTC))])
+    assert str(db.get(ActiveScheduleSnapshot, scope).snapshot_id) == first
+    assert db.query(ScheduleSnapshot).count() == 1
+
+
+async def test_limit_never_publishes_incomplete_snapshot():
+    reader = AsyncMock(spec=TandemScheduleReader)
+    reader.fetch.return_value = [row()] * 200
+    session = AsyncMock()
+    with pytest.raises(IncompleteSnapshotError):
+        await sync_schedule_snapshot(reader, session, "group", 1, date(2026, 12, 7), date(2026, 12, 7))
+    session.begin.assert_not_called()
+
+
+@pytest.mark.parametrize("invalid_rows", [[row(), row()], [{**row(), "date_p": date(2026, 12, 8)}]])
+async def test_invalid_data_never_starts_publication(invalid_rows):
+    reader = AsyncMock(spec=TandemScheduleReader)
+    reader.fetch.return_value = invalid_rows
+    session = AsyncMock()
+    with pytest.raises(ValueError):
+        await sync_schedule_snapshot(reader, session, "group", 1, date(2026, 12, 7), date(2026, 12, 7))
+    session.begin.assert_not_called()
+
+
+async def test_invalid_teacher_links_do_not_publish():
+    reader, session = AsyncMock(), AsyncMock()
+    reader.fetch.return_value = [{**row(), "teacher_ids": [1, 1]}]
+    with pytest.raises(ValueError):
+        await sync_schedule_snapshot(reader, session, "group", 1, date(2026, 12, 7), date(2026, 12, 7))
+    session.begin.assert_not_called()
+
+
+def test_null_text_fields_from_tandem_are_preserved():
+    source = {**row(), "activity_p": None, "pps_p": None, "students_p": None}
+    entry = _entry(source, datetime.now(UTC))
+    assert (entry.activity, entry.teachers, entry.groups, entry.place) == (None, None, None, "101")
+
+
+def test_event_without_bell_keeps_missing_pair():
+    """Сохранить отсутствие номера пары у события без звонка."""
+    source = {**row(), "bellentrynumber_p": None, "discipline_ids": []}
+    assert _entry(source, datetime.now(UTC)).pair_number is None
+
+
+async def test_sync_reads_source_and_publishes_in_one_transaction(db):
+    class AsyncSessionAdapter:
+        @asynccontextmanager
+        async def begin(self):
+            with db.begin():
+                yield
+
+        async def run_sync(self, function, *args):
+            return function(db, *args)
+
+    reader = AsyncMock(spec=TandemScheduleReader)
+    reader.fetch.return_value = [row()]
+    result = await sync_schedule_snapshot(
+        reader, AsyncSessionAdapter(), "group", 1, date(2026, 12, 7), date(2026, 12, 7)
+    )
+    assert str(db.get(ActiveScheduleSnapshot, "group:1:2026-12-07:2026-12-07").snapshot_id) == result
+    assert db.query(SnapshotEntryTeacher).one().teacher_id == "501"
+    assert {room.room_id for room in db.query(SnapshotEntryRoom).all()} == {"601", "602"}
+    assert db.query(SnapshotEntryStudyGroup).one().study_group_id == "701"
+    assert db.query(SnapshotEntryDiscipline).one().discipline_id == "801"
+    assert db.query(SnapshotEntryAcademicGroup).one().group_id == "901"
+    entry = db.query(SnapshotScheduleEntry).one()
+    assert (entry.week_parity, entry.lesson_type) == ("odd", "practice")
+    reader.fetch.assert_awaited_once_with("group", 1, date(2026, 12, 7), date(2026, 12, 7), limit=200)
+
+
+async def test_complete_range_splits_only_when_source_limit_is_reached():
+    """Считать обе части периода при достижении предела в источнике."""
+    reader = AsyncMock(spec=TandemScheduleReader)
+    reader.fetch.side_effect = [[row()] * 200, [row()], [{**row(), "id": 124}]]
+    rows = await _fetch_complete_range(reader, "group", 1, date(2026, 12, 7), date(2026, 12, 8))
+    assert [item["id"] for item in rows] == [123, 124]
+    assert reader.fetch.await_count == 3
+
+
+async def test_all_schedule_pages_publish_only_after_last_page(db, monkeypatch):
+    """Сохранить все страницы до публикации полного снимка."""
+
+    class AsyncSessionAdapter:
+        def get_bind(self):
+            return db.get_bind()
+
+        def add(self, value):
+            db.add(value)
+
+        @asynccontextmanager
+        async def begin(self):
+            with db.begin():
+                yield
+
+        async def execute(self, statement, values):
+            return db.execute(statement, values)
+
+        async def get(self, model, key):
+            return db.get(model, key)
+
+        async def scalar(self, statement):
+            return db.scalar(statement)
+
+    monkeypatch.setattr("app.services.snapshot_sync._LIMIT", 2)
+    reader = AsyncMock(spec=TandemScheduleReader)
+    reader.fetch_all_consistent_page.side_effect = [
+        ([row(), {**row(), "id": 124}], "1:2:"),
+        ([{**row(), "id": 125}], "1:2:"),
+    ]
+    result = await sync_all_schedule_snapshot(
+        reader, AsyncSessionAdapter(), date(2026, 12, 7), date(2026, 12, 7)
+    )
+    active = db.get(ActiveScheduleSnapshot, "all:2026-12-07:2026-12-07")
+    assert str(active.snapshot_id) == result
+    assert db.query(SnapshotScheduleEntry).count() == 3
+    assert db.query(SnapshotEntryAcademicGroup).count() == 3
+    assert reader.fetch_all_consistent_page.await_args_list[1].kwargs["after_id"] == 124
+
+
+async def test_all_schedule_failure_keeps_previous_snapshot(db, monkeypatch):
+    """Не подменять предыдущий снимок при ошибке на следующей странице."""
+
+    class AsyncSessionAdapter:
+        def add(self, value):
+            db.add(value)
+
+        @asynccontextmanager
+        async def begin(self):
+            with db.begin():
+                yield
+
+        async def execute(self, statement, values):
+            return db.execute(statement, values)
+
+        async def get(self, model, key):
+            return db.get(model, key)
+
+        async def scalar(self, statement):
+            return db.scalar(statement)
+
+    scope = "all:2026-12-07:2026-12-07"
+    with db.begin():
+        previous_id = _write_snapshot(db, scope, [_entry(row(), datetime.now(UTC))])
+    monkeypatch.setattr("app.services.snapshot_sync._LIMIT", 2)
+    reader = AsyncMock(spec=TandemScheduleReader)
+    reader.fetch_all_consistent_page.side_effect = [
+        ([row(), {**row(), "id": 124}], "1:2:"),
+        RuntimeError("source unavailable"),
+    ]
+    with pytest.raises(RuntimeError, match="source unavailable"):
+        await sync_all_schedule_snapshot(reader, AsyncSessionAdapter(), date(2026, 12, 7), date(2026, 12, 7))
+    assert str(db.get(ActiveScheduleSnapshot, scope).snapshot_id) == previous_id
+    assert db.query(ScheduleSnapshot).filter_by(status="failed").count() == 1
+    db.rollback()
+    reader.fetch_all_consistent_page.side_effect = [
+        ([row(), {**row(), "id": 124}], "1:2:"),
+        ([{**row(), "id": 125}], "1:3:"),
+    ]
+    with pytest.raises(ValueError, match="Источник изменился"):
+        await sync_all_schedule_snapshot(reader, AsyncSessionAdapter(), date(2026, 12, 7), date(2026, 12, 7))
+    assert str(db.get(ActiveScheduleSnapshot, scope).snapshot_id) == previous_id
+
+
+async def test_cancelled_all_schedule_sync_marks_snapshot_failed_and_reraises(db, monkeypatch):
+    """Переводить отменённый снимок в failed и пробрасывать CancelledError."""
+
+    class AsyncSessionAdapter:
+        def get_bind(self):
+            return db.get_bind()
+
+        def add(self, value):
+            db.add(value)
+
+        @asynccontextmanager
+        async def begin(self):
+            with db.begin():
+                yield
+
+        async def execute(self, statement, values=None):
+            return db.execute(statement) if values is None else db.execute(statement, values)
+
+        async def get(self, model, key):
+            return db.get(model, key)
+
+        def in_transaction(self):
+            return db.in_transaction()
+
+        async def rollback(self):
+            db.rollback()
+
+    monkeypatch.setattr("app.services.snapshot_sync._LIMIT", 2)
+    reader = AsyncMock(spec=TandemScheduleReader)
+    reader.fetch_all_consistent_page.side_effect = [
+        ([row(), {**row(), "id": 124}], "1:2:"),
+        asyncio.CancelledError(),
+    ]
+    with pytest.raises(asyncio.CancelledError):
+        await sync_all_schedule_snapshot(reader, AsyncSessionAdapter(), date(2026, 12, 7), date(2026, 12, 7))
+    assert db.query(ScheduleSnapshot).filter_by(status="failed").count() == 1
+    assert db.query(ScheduleSnapshot).filter_by(status="loading").count() == 0
+    assert db.get(ActiveScheduleSnapshot, "all:2026-12-07:2026-12-07") is None
+
+
+def test_older_started_write_snapshot_does_not_overwrite_newer_active(db):
+    """Не позволять более старому _write_snapshot перезаписать активный снимок нового запуска."""
+    scope = "group:1:2026-12-07:2026-12-07"
+    t1 = datetime.now(UTC)
+    t2 = t1 + timedelta(seconds=5)
+    with db.begin():
+        newer_id = _write_snapshot(db, scope, [_entry(row(), t2)], started_at=t2)
+    with db.begin():
+        older_id = _write_snapshot(db, scope, [_entry(row(), t1)], started_at=t1)
+    assert older_id != newer_id
+    assert str(db.get(ActiveScheduleSnapshot, scope).snapshot_id) == newer_id
+
+
+async def test_older_all_schedule_sync_does_not_overwrite_newer_active_snapshot(db, monkeypatch):
+    """Не позволять более раннему sync_all_schedule_snapshot откатить указатель после более нового."""
+
+    class AsyncSessionAdapter:
+        def get_bind(self):
+            return db.get_bind()
+
+        def add(self, value):
+            db.add(value)
+
+        @asynccontextmanager
+        async def begin(self):
+            with db.begin():
+                yield
+
+        async def execute(self, statement, values=None):
+            return db.execute(statement) if values is None else db.execute(statement, values)
+
+        async def get(self, model, key):
+            return db.get(model, key)
+
+    day = date(2026, 12, 7)
+    scope = f"all:{day.isoformat()}:{day.isoformat()}"
+    monkeypatch.setattr("app.services.snapshot_sync._LIMIT", 2)
+
+    older_started = asyncio.Event()
+    release_older = asyncio.Event()
+
+    async def older_fetch_all(*_args, **_kwargs):
+        older_started.set()
+        await release_older.wait()
+        return [row()], "1:2:"
+
+    older_reader = AsyncMock(spec=TandemScheduleReader)
+    older_reader.fetch_all_consistent_page.side_effect = older_fetch_all
+    newer_reader = AsyncMock(spec=TandemScheduleReader)
+    newer_reader.fetch_all_consistent_page.return_value = ([{**row(), "id": 124}], "1:2:")
+
+    older_task = asyncio.create_task(
+        sync_all_schedule_snapshot(older_reader, AsyncSessionAdapter(), day, day)
+    )
+    await older_started.wait()
+    await asyncio.sleep(0.01)
+    newer_id = await sync_all_schedule_snapshot(newer_reader, AsyncSessionAdapter(), day, day)
+    release_older.set()
+    older_id = await older_task
+
+    assert older_id != newer_id
+    assert str(db.get(ActiveScheduleSnapshot, scope).snapshot_id) == newer_id

@@ -5,6 +5,7 @@ from typing import Protocol
 from pydantic import TypeAdapter, ValidationError
 from redis.exceptions import RedisError
 
+from app.core.errors import ApiError
 from app.core.logging import get_logger
 from app.repositories.dictionary_repository import DictionaryRepository
 from app.schemas.dictionaries import DictionaryItem, DictionaryKind
@@ -14,31 +15,68 @@ _adapter = TypeAdapter(list[DictionaryItem])
 
 
 class DictionaryCache(Protocol):
-    async def read(self, key: str) -> str | None: ...
+    """Контракт хранилища JSON справочников."""
 
-    async def write(self, key: str, payload: str, ttl: int) -> None: ...
+    async def read(self, key: str) -> str | None:
+        """Прочитать сохранённое значение."""
+        ...
+
+    async def write(self, key: str, payload: str, ttl: int) -> None:
+        """Сохранить значение на заданное число секунд."""
+        ...
 
 
 class DictionaryService:
-    def __init__(self, repository: DictionaryRepository, cache: DictionaryCache, ttl: int) -> None:
+    """Получение проверенных справочников с восстановлением после сбоев кэша."""
+
+    def __init__(
+        self,
+        repository: DictionaryRepository,
+        cache: DictionaryCache,
+        ttl: int,
+        *,
+        cache_prefix: str = "dictionaries:v2:tandem",
+        source_system: str | None = None,
+    ) -> None:
+        """Принять источник, кэш и область ключей без открытия подключений."""
+        if not 1 <= ttl <= 60:
+            raise ValueError("TTL справочников должен быть от 1 до 60 секунд")
         self._repository = repository
         self._cache = cache
         self._ttl = ttl
+        self._cache_prefix = cache_prefix
+        self._source_system = source_system
+
+    def _validate(self, items: list[DictionaryItem]) -> list[DictionaryItem]:
+        if self._source_system is not None and any(
+            item.source_system != self._source_system for item in items
+        ):
+            raise ValueError("Справочник получен из другого источника")
+        return items
 
     async def list_items(self, kind: DictionaryKind) -> list[DictionaryItem]:
-        key = f"dictionaries:{kind}"
+        """Прочитать кэш либо источник и не продлевать TTL при попадании."""
+        key = f"{self._cache_prefix}:{kind}"
         try:
             cached = await self._cache.read(key)
             if cached is not None:
-                return _adapter.validate_json(cached)
-        except (RedisError, ValidationError, UnicodeDecodeError) as exc:
+                items = self._validate(_adapter.validate_json(cached))
+                logger.info("dictionary_cache_hit", dictionary=kind, records=len(items))
+                return items
+        except (RedisError, ValueError) as exc:
             logger.warning("dictionary_cache_read_failed", dictionary=kind, error_type=type(exc).__name__)
 
         # Ошибка источника не является ошибкой кэша и должна дойти до вызывающего кода.
-        items = await self._repository.list_items(kind)
+        logger.info("dictionary_cache_miss", dictionary=kind)
+        try:
+            items = self._validate(_adapter.validate_python(await self._repository.list_items(kind)))
+        except (ValidationError, ValueError) as exc:
+            logger.warning("dictionary_source_data_invalid", dictionary=kind, error_type=type(exc).__name__)
+            raise ApiError(503, "dictionary_data_invalid", "Некорректные данные справочника") from exc
         payload = _adapter.dump_json(items).decode("utf-8")
         try:
             await self._cache.write(key, payload, self._ttl)
         except RedisError as exc:
             logger.warning("dictionary_cache_write_failed", dictionary=kind, error_type=type(exc).__name__)
+        logger.info("dictionary_source_read", dictionary=kind, records=len(items))
         return items

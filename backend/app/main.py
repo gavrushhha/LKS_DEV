@@ -1,43 +1,140 @@
 """Точка входа FastAPI-приложения."""
 
+import asyncio
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
+from uuid import uuid4
 
-from fastapi import FastAPI
+import structlog
+from fastapi import FastAPI, Request
+from pydantic import BaseModel
+from redis.asyncio import Redis
+from redis.asyncio.retry import Retry
+from redis.backoff import NoBackoff
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from starlette.middleware.base import RequestResponseEndpoint
+from starlette.responses import Response
 
 from app import __version__
+from app.api.v1 import system
 from app.api.v1.router import api_router
 from app.core.config import settings
-from app.core.errors import register_exception_handlers
-from app.core.lks_db import lks_engine
+from app.core.dictionary_cache import RedisDictionaryCache, dictionary_cache_prefix
+from app.core.errors import problem_response, register_exception_handlers
 from app.core.logging import configure_logging, get_logger
+from app.repositories.dictionary_repository import DictionaryRepository
+from app.services.dictionary_service import DictionaryService
+from app.source.lks_dictionaries import LksDictionarySource
+from app.source.tandem.client import TandemClient
 
+configure_logging(settings.log_level)
 logger = get_logger(__name__)
+
+
+class HealthResponse(BaseModel):
+    status: str
+    version: str
+
+
+class LKSApp(FastAPI):
+    def openapi(self) -> dict[str, Any]:
+        schema = super().openapi()
+        # Успешный ответ /ready возвращается как JSONResponse, несмотря на класс ошибки маршрута.
+        schema["paths"]["/ready"]["get"]["responses"]["200"]["content"].pop("application/problem+json", None)
+        return schema
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    configure_logging()
+    """Открыть общие ресурсы приложения и закрыть их при остановке."""
     logger.info("app_started", env=settings.app_env, tandem_mode=settings.tandem_mode)
-    # TODO(T3.3): инициализация пула Redis и подключения к источнику расписания
+    app.state.rabbitmq = None
+    app.state.rabbitmq_lock = asyncio.Lock()
+    app.state.db = create_async_engine(settings.lks_db_dsn.get_secret_value(), pool_pre_ping=True)
+    app.state.db_sessions = async_sessionmaker(app.state.db, expire_on_commit=False)
+    dictionary_sessions = async_sessionmaker(
+        app.state.db.execution_options(
+            schema_translate_map={"education": settings.dictionary_db_schema},
+            isolation_level="REPEATABLE READ",
+            postgresql_readonly=True,
+        ),
+        expire_on_commit=False,
+    )
+    app.state.dictionary_sessions = dictionary_sessions
+    app.state.redis = Redis.from_url(
+        settings.redis_dsn.get_secret_value(),
+        socket_connect_timeout=0.5,
+        socket_timeout=0.5,
+        retry=Retry(NoBackoff(), 0),
+    )
+    app.state.dictionary_service = DictionaryService(
+        DictionaryRepository(
+            LksDictionarySource(
+                dictionary_sessions,
+                timeout_seconds=settings.dictionary_source_timeout_seconds,
+                max_records=settings.dictionary_max_records,
+            )
+        ),
+        RedisDictionaryCache(app.state.redis),
+        settings.dictionary_cache_ttl_seconds,
+        cache_prefix=dictionary_cache_prefix(
+            settings.lks_db_dsn.get_secret_value(), settings.dictionary_db_schema
+        ),
+        source_system="tandem",
+    )
+    # Клиент Тандема создаётся сразу, но пул подключается лениво при первом обращении.
+    app.state.tandem_client = TandemClient()
     try:
         yield
     finally:
-        await lks_engine.dispose()
+        if app.state.rabbitmq is not None:
+            await app.state.rabbitmq.close()
+        await app.state.redis.aclose()
+        await app.state.db.dispose()
+        await app.state.tandem_client.close()
         logger.info("app_stopped")
 
 
-app = FastAPI(
+app = LKSApp(
     title="ЛКС — Расписание и Журнал",
     version=__version__,
     description=("Витрина расписания над БД «Тандем.Университет» (только чтение) и журнал успеваемости ЛКС."),
     lifespan=lifespan,
+    docs_url=None if settings.app_env == "prod" else "/docs",
+    openapi_url=None if settings.app_env == "prod" else "/openapi.json",
 )
+
+
+@app.middleware("http")
+async def request_id_middleware(request: Request, call_next: RequestResponseEndpoint) -> Response:
+    incoming = request.headers.get("X-Request-ID", "")
+    request_id = incoming if re.fullmatch(r"[A-Za-z0-9._-]{1,128}", incoming) else str(uuid4())
+    request.state.trace_id = request_id
+    structlog.contextvars.clear_contextvars()
+    structlog.contextvars.bind_contextvars(trace_id=request_id)
+    try:
+        try:
+            response = await call_next(request)
+        except Exception:
+            logger.exception("unhandled_exception")
+            response = problem_response(
+                500, "internal_error", "Внутренняя ошибка сервера", trace_id=request_id
+            )
+        response.headers["X-Request-ID"] = request_id
+        return response
+    finally:
+        structlog.contextvars.clear_contextvars()
+
 
 register_exception_handlers(app)
 app.include_router(api_router, prefix="/api/v1")
 
 
-@app.get("/health", tags=["System"], summary="Живость процесса")
+@app.get("/health", tags=["System"], summary="Живость процесса", response_model=HealthResponse)
 async def health() -> dict[str, str]:
     return {"status": "ok", "version": __version__}
+
+
+app.include_router(system.router)
