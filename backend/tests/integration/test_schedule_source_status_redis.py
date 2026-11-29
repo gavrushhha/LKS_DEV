@@ -12,6 +12,8 @@ from redis.asyncio import Redis
 from app.api.v1 import schedule as schedule_api
 from app.core import schedule_source_status_store
 from app.core.config import settings
+from app.core.schedule_cache import ScheduleCache
+from app.core.schedule_deps import get_schedule_service
 from app.core.schedule_source_status_store import RedisScheduleSourceStatusStore
 from app.main import app
 from app.schemas.schedule import ScheduleList
@@ -32,8 +34,12 @@ async def test_read_status_and_ignore_delayed_failure(
     monkeypatch.setattr(schedule_source_status_store, "SOURCE_STATUS_KEY", key)
     now = datetime.now(UTC)
     data_as_of = now - timedelta(minutes=10)
-    source = AsyncMock(return_value=ScheduleList(data_as_of=data_as_of))
-    monkeypatch.setattr(ScheduleService, "_read_source", source)
+    source = Mock()
+    source.fetch = AsyncMock(return_value=ScheduleList(data_as_of=data_as_of))
+    cache = AsyncMock(spec=ScheduleCache)
+    cache.get_revision.return_value = None
+    service = ScheduleService(source, cache, access_scope="test:status")
+    monkeypatch.setitem(app.dependency_overrides, get_schedule_service, lambda: service)
 
     async with Redis.from_url(settings.redis_dsn.get_secret_value(), decode_responses=True) as redis:
         store = RedisScheduleSourceStatusStore(redis)
