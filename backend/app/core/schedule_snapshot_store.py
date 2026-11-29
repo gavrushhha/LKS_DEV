@@ -16,7 +16,7 @@ logger = get_logger(__name__)
 class RedisScheduleSnapshotStore:
     """Сохраняет и читает резервные копии расписания."""
 
-    def __init__(self, redis: Redis[str]) -> None:
+    def __init__(self, redis: Redis) -> None:
         self._redis = redis
 
     async def save(self, cache_key: str, schedule: ScheduleList) -> None:
