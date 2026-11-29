@@ -1,19 +1,94 @@
-"""Чтение расписания: кэш → источник (ТЗ, 5.5)."""
+"""Чтение расписания: свежий кэш → источник → заполнение кэша."""
 
 from datetime import date
+from typing import Literal, Protocol
 
-from app.core.config import settings
-from app.core.deps import User
+from app.core.schedule_cache import ScheduleCache
+from app.core.schedule_cache_keys import build_schedule_cache_key
 from app.schemas.schedule import ScheduleList
 
 
-class ScheduleService:
-    """Слой чтения расписания. Реальная реализация — задачи T2/T3/T4."""
+class ScheduleSource(Protocol):
+    """Контракт источника отфильтрованной страницы расписания."""
 
-    async def get_schedule(self, user: User, date_from: date, date_to: date) -> ScheduleList:
-        # TODO(T4.1): проверить обязательные фильтры и период (<=92 дней)
-        # TODO(T3.1): попытаться отдать из Redis по ключу (фильтры, период, роль)
-        # TODO(T2.3): SELECT к реплике Тандема через app/source/tandem/queries.py
-        # TODO(T3.3): при недоступности источника — снимок + заголовок X-Data-Stale
-        _ = (user, date_from, date_to, settings.schedule_cache_ttl_seconds)
-        return ScheduleList()
+    async def fetch(
+        self,
+        *,
+        date_from: date,
+        date_to: date,
+        group_id: str | None = None,
+        teacher_id: str | None = None,
+        room_id: str | None = None,
+        student_id: str | None = None,
+        lesson_type: str | None = None,
+        include_cancelled: bool = False,
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> ScheduleList:
+        """Получить страницу занятий из источника."""
+        ...
+
+
+class ScheduleService:
+    """Сервис кэширования страниц расписания с явной областью доступа."""
+
+    def __init__(self, source: ScheduleSource, cache: ScheduleCache, ttl_seconds: int = 60) -> None:
+        """Принять источник и кэш через зависимости приложения."""
+        if not 1 <= ttl_seconds <= 60:
+            raise ValueError("TTL расписания должен быть от 1 до 60 секунд")
+        self._source = source
+        self._cache = cache
+        self._ttl_seconds = ttl_seconds
+
+    async def get_schedule(
+        self,
+        *,
+        user_id: str,
+        roles: tuple[str, ...],
+        access_scope: str,
+        date_from: date,
+        date_to: date,
+        group_id: str | None = None,
+        teacher_id: str | None = None,
+        room_id: str | None = None,
+        student_id: str | None = None,
+        lesson_type: str | None = None,
+        include_cancelled: bool = False,
+        view: Literal["flat", "by_day"] = "flat",
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> ScheduleList:
+        """Получить разрешённую вызывающим кодом выборку из кэша либо источника."""
+        key = build_schedule_cache_key(
+            user_id=user_id,
+            roles=roles,
+            access_scope=access_scope,
+            date_from=date_from,
+            date_to=date_to,
+            group_id=group_id,
+            teacher_id=teacher_id,
+            room_id=room_id,
+            student_id=student_id,
+            lesson_type=lesson_type,
+            include_cancelled=include_cancelled,
+            view=view,
+            limit=limit,
+            cursor=cursor,
+        )
+        cached = await self._cache.get(key)
+        if cached is not None:
+            return cached
+        result = await self._source.fetch(
+            date_from=date_from,
+            date_to=date_to,
+            group_id=group_id,
+            teacher_id=teacher_id,
+            room_id=room_id,
+            student_id=student_id,
+            lesson_type=lesson_type,
+            include_cancelled=include_cancelled,
+            limit=limit,
+            cursor=cursor,
+        )
+        await self._cache.set(key, result, self._ttl_seconds)
+        return result

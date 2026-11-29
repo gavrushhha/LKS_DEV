@@ -5,13 +5,14 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Response
 
+from app.core.config import settings
 from app.core.deps import User, require_roles
+from app.core.errors import ApiError
+from app.core.schedule_deps import get_schedule_service
 from app.schemas.schedule import ScheduleEntry, ScheduleList, SourceStatus
 from app.services.schedule_service import ScheduleService
 
 router = APIRouter(prefix="/schedule", tags=["Schedule"])
-
-PERIOD_LIMIT_DAYS = 92
 
 
 @router.get("", response_model=ScheduleList, summary="Расписание за период")
@@ -21,6 +22,7 @@ async def get_schedule(
     user: Annotated[
         User, Depends(require_roles("student", "teacher", "methodist", "curator", "admin", "parent"))
     ],
+    service: Annotated[ScheduleService | None, Depends(get_schedule_service)],
     group_id: str | None = None,
     teacher_id: str | None = None,
     room_id: str | None = None,
@@ -31,9 +33,41 @@ async def get_schedule(
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     cursor: str | None = None,
 ) -> ScheduleList:
-    """TODO(T4.1): валидация фильтров, кэш Redis, выборка из source/tandem."""
-    _ = (group_id, teacher_id, room_id, student_id, lesson_type, include_cancelled, view, limit, cursor)
-    return await ScheduleService().get_schedule(user=user, date_from=date_from, date_to=date_to)
+    """Получить тестовое расписание с кэшированием в локальном режиме Т3.1."""
+    if date_from > date_to or (date_to - date_from).days + 1 > settings.allowed_period_days:
+        raise ApiError(400, "validation_error", "Недопустимый период расписания")
+    if not any((group_id, teacher_id, room_id, student_id)):
+        raise ApiError(400, "validation_error", "Нужен фильтр группы, преподавателя, аудитории или студента")
+    # TODO(T4.1): получить реальную область видимости студента, преподавателя и родителя.
+    if not {"methodist", "admin"}.intersection(user.roles):
+        raise ApiError(
+            403, "insufficient_scope", "Для тестового режима нужна роль методиста или администратора"
+        )
+    if view != "flat":
+        raise ApiError(501, "not_implemented", "Представление по дням ещё не реализовано")
+    if service is None:
+        raise ApiError(503, "schedule_source_unavailable", "Источник расписания ещё не подключён")
+    try:
+        return await service.get_schedule(
+            user_id=user.id,
+            roles=user.roles,
+            access_scope="dev:mock:all:v1",
+            date_from=date_from,
+            date_to=date_to,
+            group_id=group_id,
+            teacher_id=teacher_id,
+            room_id=room_id,
+            student_id=student_id,
+            lesson_type=lesson_type,
+            include_cancelled=include_cancelled,
+            view=view,
+            limit=limit,
+            cursor=cursor,
+        )
+    except ValueError as exc:
+        raise ApiError(400, "validation_error", "Неверные параметры расписания", detail=str(exc)) from exc
+    except ConnectionError as exc:
+        raise ApiError(503, "schedule_source_unavailable", "Источник расписания недоступен") from exc
 
 
 @router.get("/entries/{entry_id}", response_model=ScheduleEntry, summary="Карточка занятия")
