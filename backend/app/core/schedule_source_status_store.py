@@ -47,8 +47,9 @@ end
 
 
 class RedisScheduleSourceStatusStore:
-    def __init__(self, redis: Redis) -> None:
+    def __init__(self, redis: Redis, *, key: str | None = None) -> None:
         self._redis = redis
+        self._key = key
 
     async def record_attempt(self, attempted_at: datetime) -> None:
         """Сохраняет время начала чтения Тандема."""
@@ -65,14 +66,14 @@ class RedisScheduleSourceStatusStore:
     async def _record(self, kind: str, occurred_at: datetime, detail: str = "") -> None:
         timestamp = occurred_at.astimezone(UTC).isoformat(timespec="microseconds")
         try:
-            await self._redis.eval(UPDATE_STATUS, 1, SOURCE_STATUS_KEY, kind, timestamp, detail)
+            await self._redis.eval(UPDATE_STATUS, 1, self._key or SOURCE_STATUS_KEY, kind, timestamp, detail)
         except RedisError:
             logger.warning("schedule_source_status_write_failed")
 
     async def load(self) -> dict[str, str] | None:
         """Читает сохранённые поля статуса источника."""
         try:
-            fields = await self._redis.hgetall(SOURCE_STATUS_KEY)
+            fields = await self._redis.hgetall(self._key or SOURCE_STATUS_KEY)
             return cast(dict[str, str], fields)
         except (RedisError, UnicodeDecodeError):
             logger.warning("schedule_source_status_read_failed")
