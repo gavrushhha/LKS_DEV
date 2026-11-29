@@ -20,6 +20,7 @@ class Settings(BaseSettings):
 
     # Источник расписания: только чтение (ТЗ, 2.2)
     tandem_mode: Literal["replica", "snapshot"] = "replica"
+    tandem_schema_version: str | None = None
     tandem_db_dsn: SecretStr = SecretStr("")
     tandem_pool_min: int = 1
     tandem_pool_max: int = 10

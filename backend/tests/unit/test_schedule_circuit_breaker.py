@@ -1,7 +1,7 @@
 """Тесты паузы и восстановления чтения расписания."""
 
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock
 
 import pytest
 
@@ -32,7 +32,7 @@ async def test_source_timeout_opens_circuit_until_recovery(monkeypatch: pytest.M
             await breaker.read(read_source)
 
     status_store.record_attempt.assert_awaited_once()
-    status_store.record_failure.assert_awaited_once_with("Тайм-аут чтения Тандема")
+    status_store.record_failure.assert_awaited_once_with(ANY, "Тайм-аут чтения Тандема")
     status_store.record_success.assert_not_awaited()
 
     available.set()
@@ -41,7 +41,7 @@ async def test_source_timeout_opens_circuit_until_recovery(monkeypatch: pytest.M
         await breaker.read(read_source)
     assert calls == 1
     status_store.record_attempt.assert_awaited_once()
-    status_store.record_failure.assert_awaited_once_with("Тайм-аут чтения Тандема")
+    status_store.record_failure.assert_awaited_once_with(ANY, "Тайм-аут чтения Тандема")
     status_store.record_success.assert_not_awaited()
 
     now += 1
@@ -52,4 +52,4 @@ async def test_source_timeout_opens_circuit_until_recovery(monkeypatch: pytest.M
     assert calls == 3
     assert status_store.record_attempt.await_count == 3
     assert status_store.record_success.await_count == 2
-    status_store.record_failure.assert_awaited_once_with("Тайм-аут чтения Тандема")
+    status_store.record_failure.assert_awaited_once_with(ANY, "Тайм-аут чтения Тандема")

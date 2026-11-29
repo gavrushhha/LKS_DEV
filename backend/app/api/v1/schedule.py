@@ -12,6 +12,7 @@ from app.schemas.schedule import ScheduleEntry, ScheduleList, SourceStatus
 from app.services.schedule_service import ScheduleService
 
 router = APIRouter(prefix="/schedule", tags=["Schedule"])
+source_status_router = APIRouter(prefix="/schedule", tags=["System"])
 
 PERIOD_LIMIT_DAYS = 92
 
@@ -100,11 +101,17 @@ async def list_bell_schedules() -> list[dict[str, object]]:
     raise NotImplementedError
 
 
-@router.get(
+@source_status_router.get(
     "/source-status",
     response_model=SourceStatus,
     response_model_exclude_unset=True,
+    operation_id="getScheduleSourceStatus",
     summary="Состояние источника расписания",
+    description=(
+        "Диагностика для фронтенда и мониторинга: режим доступа к источнику, время последнего\n"
+        "успешного чтения, отставание, признак устаревания данных."
+    ),
+    response_description="Состояние источника",
 )
 async def get_source_status(request: Request, response: Response) -> SourceStatus:
     """Возвращает последнее известное состояние источника расписания."""

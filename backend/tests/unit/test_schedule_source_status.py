@@ -1,11 +1,16 @@
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+import yaml
 from httpx import AsyncClient
 
+from app.core.config import settings
 from app.main import app
 from app.schemas.schedule import SourceStatus
+
+STATUS_URL = "/api/v1/schedule/source-status"
 
 
 @pytest.mark.parametrize(
@@ -32,7 +37,7 @@ async def test_source_status_before_first_read(client: AsyncClient, monkeypatch:
     store.load.return_value = {}
     monkeypatch.setattr(app.state, "schedule_source_status", store, raising=False)
 
-    response = await client.get("/api/v1/schedule/source-status")
+    response = await client.get(STATUS_URL)
 
     assert response.status_code == 200
     assert response.headers["Cache-Control"] == "no-store"
@@ -44,3 +49,47 @@ async def test_source_status_before_first_read(client: AsyncClient, monkeypatch:
     assert "last_success_at" not in payload
     assert "lag_seconds" not in payload
     store.load.assert_awaited_once_with()
+
+
+async def test_source_status_with_bad_date(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = AsyncMock()
+    store.load.return_value = {
+        "last_attempt_at": "2026-11-28T12:00:00+00:00",
+        "last_success_at": "invalid",
+        "data_as_of": "2026-11-28T12:00:00+00:00",
+    }
+    monkeypatch.setattr(app.state, "schedule_source_status", store, raising=False)
+    monkeypatch.setattr(settings, "tandem_schema_version", "test-v1")
+
+    response = await client.get(STATUS_URL)
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert datetime.fromisoformat(payload["last_attempt_at"]) == datetime(2026, 11, 28, 12, tzinfo=UTC)
+    assert payload["is_stale"] is True
+    assert payload["source_schema_version"] == "test-v1"
+    assert "last_success_at" not in payload
+    assert "lag_seconds" not in payload
+
+
+def test_source_status_openapi_matches_reference() -> None:
+    path = Path(__file__).resolve().parents[2] / "openapi" / "openapi.yaml"
+    reference = yaml.safe_load(path.read_text(encoding="utf-8"))
+    generated = app.openapi()
+    expected_operation = reference["paths"][STATUS_URL]["get"]
+    operation = generated["paths"][STATUS_URL]["get"]
+    for key in ("operationId", "tags", "summary"):
+        assert operation[key] == expected_operation[key]
+    assert operation["description"].strip() == expected_operation["description"].strip()
+    assert operation["responses"] == expected_operation["responses"]
+    expected_schema = reference["components"]["schemas"]["SourceStatus"]
+    schema = generated["components"]["schemas"]["SourceStatus"]
+    assert schema.get("required", []) == expected_schema.get("required", [])
+    assert set(schema["properties"]) == set(expected_schema["properties"])
+    for name, expected_field in expected_schema["properties"].items():
+        field = schema["properties"][name]
+        if expected_field.get("nullable"):
+            assert {"type": "null"} in field["anyOf"]
+            field = next(item for item in field["anyOf"] if item.get("type") != "null")
+        for key in ("type", "format", "enum"):
+            assert field.get(key) == expected_field.get(key)

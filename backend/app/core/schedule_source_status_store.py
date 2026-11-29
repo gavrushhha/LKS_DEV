@@ -1,6 +1,6 @@
 """Хранение состояния источника расписания в Redis."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import cast
 
 from redis.asyncio import Redis
@@ -11,6 +11,40 @@ from app.core.logging import get_logger
 logger = get_logger(__name__)
 SOURCE_STATUS_KEY = "schedule:source-status"
 
+# Redis применяет сравнение и запись атомарно, в том числе между инстансами.
+UPDATE_STATUS = """
+local key, kind, at, detail = KEYS[1], ARGV[1], ARGV[2], ARGV[3]
+local function is_newer(field)
+    local previous = redis.call('HGET', key, field)
+    return not previous or not previous:match('^%d%d%d%d%-%d%d%-%d%dT') or at > previous
+end
+if kind == 'attempt' then
+    if is_newer('last_attempt_at') then
+        redis.call('HSET', key, 'last_attempt_at', at)
+    end
+    return
+end
+
+if kind == 'success' and is_newer('last_success_at') then
+    redis.call('HSET', key, 'last_success_at', at)
+    if detail == '' then
+        redis.call('HDEL', key, 'data_as_of')
+    else
+        redis.call('HSET', key, 'data_as_of', detail)
+    end
+end
+
+local result_at = redis.call('HGET', key, 'last_result_at')
+if not result_at or at > result_at or (at == result_at and kind == 'success') then
+    redis.call('HSET', key, 'last_result_at', at)
+    if kind == 'success' then
+        redis.call('HDEL', key, 'last_error')
+    else
+        redis.call('HSET', key, 'last_error', detail)
+    end
+end
+"""
+
 
 class RedisScheduleSourceStatusStore:
     def __init__(self, redis: Redis) -> None:
@@ -18,33 +52,20 @@ class RedisScheduleSourceStatusStore:
 
     async def record_attempt(self, attempted_at: datetime) -> None:
         """Сохраняет время начала чтения Тандема."""
-        try:
-            await self._redis.hset(
-                SOURCE_STATUS_KEY,
-                "last_attempt_at",
-                attempted_at.isoformat(),
-            )
-        except RedisError:
-            logger.warning("schedule_source_status_write_failed")
+        await self._record("attempt", attempted_at)
 
-    async def record_failure(self, message: str) -> None:
+    async def record_failure(self, failed_at: datetime, message: str) -> None:
         """Сохраняет описание последнего сбоя чтения Тандема."""
-        try:
-            await self._redis.hset(SOURCE_STATUS_KEY, "last_error", message)
-        except RedisError:
-            logger.warning("schedule_source_status_write_failed")
+        await self._record("failure", failed_at, message)
 
     async def record_success(self, succeeded_at: datetime, *, data_as_of: datetime | None = None) -> None:
-        """Сохраняет время успешного чтения и очищает прошлую ошибку."""
+        """Сохраняет время успешного чтения и подтверждённую актуальность данных."""
+        await self._record("success", succeeded_at, data_as_of.isoformat() if data_as_of is not None else "")
+
+    async def _record(self, kind: str, occurred_at: datetime, detail: str = "") -> None:
+        timestamp = occurred_at.astimezone(UTC).isoformat(timespec="microseconds")
         try:
-            async with self._redis.pipeline(transaction=True) as pipe:
-                pipe.hset(SOURCE_STATUS_KEY, "last_success_at", succeeded_at.isoformat())
-                if data_as_of is None:
-                    pipe.hdel(SOURCE_STATUS_KEY, "data_as_of")
-                else:
-                    pipe.hset(SOURCE_STATUS_KEY, "data_as_of", data_as_of.isoformat())
-                pipe.hdel(SOURCE_STATUS_KEY, "last_error")
-                await pipe.execute()
+            await self._redis.eval(UPDATE_STATUS, 1, SOURCE_STATUS_KEY, kind, timestamp, detail)
         except RedisError:
             logger.warning("schedule_source_status_write_failed")
 
@@ -53,6 +74,6 @@ class RedisScheduleSourceStatusStore:
         try:
             fields = await self._redis.hgetall(SOURCE_STATUS_KEY)
             return cast(dict[str, str], fields)
-        except RedisError:
+        except (RedisError, UnicodeDecodeError):
             logger.warning("schedule_source_status_read_failed")
             return None

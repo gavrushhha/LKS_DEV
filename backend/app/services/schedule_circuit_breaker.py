@@ -54,6 +54,7 @@ class ScheduleCircuitBreaker:
             async with asyncio.timeout(timeout_seconds):
                 schedule = await read_source()
         except SOURCE_UNAVAILABLE_ERRORS as exc:
+            failed_at = datetime.now(UTC)
             if is_probe or self._retry_at is None:
                 self._retry_at = monotonic() + RECOVERY_DELAY_SECONDS
 
@@ -61,14 +62,14 @@ class ScheduleCircuitBreaker:
                 message = "Источник расписания недоступен"
                 if isinstance(exc, TimeoutError):
                     message = "Тайм-аут чтения Тандема"
-                await self._status_store.record_failure(message)
+                await self._status_store.record_failure(failed_at, message)
 
             raise
         else:
             if is_probe:
                 self._retry_at = None
             if self._status_store is not None:
-                await self._status_store.record_success(datetime.now(UTC))
+                await self._status_store.record_success(datetime.now(UTC), data_as_of=schedule.data_as_of)
             return schedule
         finally:
             if is_probe:
