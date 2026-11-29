@@ -48,7 +48,7 @@ class DictionaryItem(BaseModel):
 class BrsThreshold(BaseModel):
     """Соответствие минимального числа баллов оценке."""
 
-    min_points: float
+    min_points: float = Field(allow_inf_nan=False)
     grade: str
 
 
