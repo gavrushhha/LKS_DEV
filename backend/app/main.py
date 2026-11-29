@@ -21,6 +21,7 @@ from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.errors import problem_response, register_exception_handlers
 from app.core.logging import configure_logging, get_logger
+from app.source.tandem.client import TandemClient
 
 configure_logging(settings.log_level)
 logger = get_logger(__name__)
@@ -46,8 +47,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.rabbitmq_lock = asyncio.Lock()
     app.state.db = create_async_engine(settings.lks_db_dsn.get_secret_value(), pool_pre_ping=True)
     app.state.redis = Redis.from_url(settings.redis_dsn.get_secret_value())
-    tandem_dsn = settings.tandem_db_dsn.get_secret_value()
-    app.state.tandem = create_async_engine(tandem_dsn, pool_pre_ping=True) if tandem_dsn else None
+    # Клиент Тандема создаётся сразу, но пул подключается лениво при первом обращении.
+    app.state.tandem_client = TandemClient()
     try:
         yield
     finally:
@@ -55,8 +56,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await app.state.rabbitmq.close()
         await app.state.redis.aclose()
         await app.state.db.dispose()
-        if app.state.tandem is not None:
-            await app.state.tandem.dispose()
+        await app.state.tandem_client.close()
         logger.info("app_stopped")
 
 

@@ -51,5 +51,22 @@ services:
     stop_grace_period: 20s
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --timeout-graceful-shutdown 15
 
+  schedule-refresh:
+    build: ./backend
+    profiles: ["schedule-refresh"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      LKS_DB_DSN: postgresql+asyncpg://lks:lks@postgres:5432/lks
+    volumes:
+      - ./backend/scripts:/app/scripts:ro
+    depends_on:
+      postgres: {condition: service_healthy}
+    command: sh -c "alembic upgrade head && python -m scripts.refresh_schedule"
+    restart: unless-stopped
+    healthcheck:
+      disable: true
+
 volumes:
   pgdata:

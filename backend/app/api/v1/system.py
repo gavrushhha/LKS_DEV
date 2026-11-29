@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from typing import cast
 
 import aio_pika
 from fastapi import APIRouter, Request
@@ -12,6 +13,7 @@ from sqlalchemy import text
 from app.core.config import settings
 from app.core.errors import Problem, problem_response
 from app.core.logging import get_logger
+from app.source.tandem.client import TandemClient
 
 router = APIRouter(tags=["System"])
 logger = get_logger(__name__)
@@ -36,11 +38,15 @@ async def check_redis(request: Request) -> None:
 
 
 async def check_tandem(request: Request) -> None:
-    engine = request.app.state.tandem
-    if engine is None:
-        raise RuntimeError("Источник расписания не настроен")
-    async with engine.connect() as connection:
-        await connection.execute(text("SELECT 1"))
+    """Проверить доступность источника расписания Тандема."""
+    # В режиме snapshot и в dev без настроенного DSN источник не требуется для /ready.
+    if settings.tandem_mode == "snapshot" or (
+        settings.app_env == "dev" and not settings.tandem_db_dsn.get_secret_value()
+    ):
+        return
+    client = cast(TandemClient, request.app.state.tandem_client)
+    await client.connect()
+    await client.fetch("SELECT 1")
 
 
 async def check_rabbitmq(request: Request) -> None:

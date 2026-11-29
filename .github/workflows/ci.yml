@@ -29,11 +29,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
       - name: Lint
-        run: ruff check app tests
+        run: ruff check app tests scripts
       - name: Format check
-        run: ruff format --check app tests
+        run: ruff format --check app tests scripts
       - name: Types
-        run: mypy app
+        run: mypy app scripts
       - name: Tests
         run: pytest -q -m "not integration and not e2e"
       - name: OpenAPI export
