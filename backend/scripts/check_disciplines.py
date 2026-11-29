@@ -91,10 +91,21 @@ async def measure_case(
         records = len(items)
         if records > limit or (case.empty and items):
             raise CheckError("Поиск вернул неверное число результатов")
-        if case.expected_id is not None and not any(item.id == case.expected_id for item in items):
+        if case.expected_id is not None and not items:
             raise CheckError("Поиск не нашёл проверяемую запись из БД")
         if index >= warmup:
             samples.append(elapsed)
+    if case.expected_id is not None and not any(item.id == case.expected_id for item in items):
+        # Совпадений может быть больше limit. Проверить запись отдельным запросом
+        # после замеров, начиная непосредственно перед её числовым ID.
+        verification_params = dict(params)
+        verification_params["limit"] = 1
+        preceding_id = int(case.expected_id) - 1
+        if preceding_id > 0:
+            verification_params["after_id"] = str(preceding_id)
+        response = await client.get("/api/v1/dictionaries/disciplines", params=verification_params)
+        if not any(item.id == case.expected_id for item in checked_items(response)):
+            raise CheckError("Поиск не нашёл проверяемую запись из БД")
     return SearchTiming(
         case=case.name,
         requests=requests,
@@ -131,7 +142,7 @@ async def run_check(*, requests: int, warmup: int, limit: int, max_p95_ms: float
                 SearchCase("first_page", expected_id=first[0].id),
                 SearchCase("by_name", first[0].name[:12], first[0].id),
                 SearchCase("by_code", coded.code[:200], coded.id),
-                SearchCase("no_matches", "__lks_t52_missing_discipline_7f9d1__", empty=True),
+                SearchCase("no_matches", f"__lks_t52_missing_{uuid4().hex}__", empty=True),
             ]
             passed = True
             for case in cases:

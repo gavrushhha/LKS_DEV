@@ -1,6 +1,7 @@
 """Настройки приложения (pydantic-settings)."""
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, SecretStr, model_validator
@@ -9,7 +10,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env", env_file_encoding="utf-8", secrets_dir="/run/secrets", extra="ignore"
+        env_file=".env",
+        env_file_encoding="utf-8",
+        secrets_dir="/run/secrets" if Path("/run/secrets").is_dir() else None,
+        extra="ignore",
     )
 
     app_env: Literal["dev", "stage", "prod"] = "dev"
