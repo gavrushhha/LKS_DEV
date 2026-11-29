@@ -1,6 +1,6 @@
 """Схемы расписания (ТЗ, 4.3)."""
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Literal
 
 from pydantic import BaseModel
@@ -52,5 +52,25 @@ class SourceStatus(BaseModel):
     last_error: str | None = None
 
     @classmethod
-    def from_settings(cls) -> "SourceStatus":
-        return cls(mode=settings.tandem_mode, is_stale=True, last_error="источник ещё не опрашивался")
+    def from_stored_fields(cls, fields: dict[str, str], *, now: datetime) -> "SourceStatus":
+        data: dict[str, object] = {
+            "mode": settings.tandem_mode,
+            "last_error": fields.get("last_error"),
+        }
+        if "last_success_at" not in fields:
+            data["is_stale"] = True
+        elif "data_as_of" in fields:
+            try:
+                data_as_of = datetime.fromisoformat(fields["data_as_of"])
+            except ValueError:
+                data_as_of = None
+
+            if data_as_of is not None and data_as_of.tzinfo is not None:
+                age = now - data_as_of
+                if age >= timedelta(0):
+                    data["lag_seconds"] = int(age.total_seconds())
+                    data["is_stale"] = age > timedelta(hours=24)
+        for name in ("last_attempt_at", "last_success_at"):
+            if name in fields:
+                data[name] = fields[name]
+        return cls.model_validate(data)
