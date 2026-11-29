@@ -42,3 +42,4 @@ class RedisScheduleSourceStatusStore:
                 await pipe.execute()
         except RedisError:
             logger.warning("schedule_source_status_write_failed")
+            

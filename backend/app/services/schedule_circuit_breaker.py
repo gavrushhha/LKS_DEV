@@ -2,11 +2,13 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from time import monotonic
 
 import asyncpg  # type: ignore[import-untyped]
 
 from app.core.config import settings
+from app.core.schedule_source_status_store import RedisScheduleSourceStatusStore
 from app.schemas.schedule import ScheduleList
 
 RECOVERY_DELAY_SECONDS = 30
@@ -28,7 +30,8 @@ class ScheduleCircuitOpen(ConnectionError):
 class ScheduleCircuitBreaker:
     """Управляет паузой и пробным чтением после сбоя Тандема."""
 
-    def __init__(self) -> None:
+    def __init__(self, status_store: RedisScheduleSourceStatusStore | None = None) -> None:
+        self._status_store = status_store
         self._retry_at: float | None = None
         self._probe_in_progress = False
 
@@ -45,16 +48,27 @@ class ScheduleCircuitBreaker:
             self._probe_in_progress = True
 
         try:
+            if self._status_store is not None:
+                await self._status_store.record_attempt(datetime.now(UTC))
             timeout_seconds = settings.tandem_statement_timeout_ms / 1000
             async with asyncio.timeout(timeout_seconds):
                 schedule = await read_source()
-        except SOURCE_UNAVAILABLE_ERRORS:
+        except SOURCE_UNAVAILABLE_ERRORS as exc:
             if is_probe or self._retry_at is None:
                 self._retry_at = monotonic() + RECOVERY_DELAY_SECONDS
+
+            if self._status_store is not None:
+                message = "Источник расписания недоступен"
+                if isinstance(exc, TimeoutError):
+                    message = "Тайм-аут чтения Тандема"
+                await self._status_store.record_failure(message)
+
             raise
         else:
             if is_probe:
                 self._retry_at = None
+            if self._status_store is not None:
+                await self._status_store.record_success(datetime.now(UTC))
             return schedule
         finally:
             if is_probe:
