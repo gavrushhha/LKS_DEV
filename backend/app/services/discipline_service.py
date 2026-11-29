@@ -25,12 +25,16 @@ class DisciplineService:
         """Проверить запрос и передать поиск с пагинацией в БД."""
         if q is not None and (not isinstance(q, str) or len(q) > 200):
             raise ApiError(400, "validation_error", "Длина поисковой строки — до 200 символов")
-        if isinstance(limit, bool) or not 1 <= limit <= 200:
+        if q is not None and "\x00" in q:
+            raise ApiError(400, "validation_error", "Поисковая строка содержит недопустимый нулевой символ")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
             raise ApiError(400, "validation_error", "Размер страницы должен быть от 1 до 200")
         if after_id is not None and (
-            len(after_id) > 19
+            not isinstance(after_id, str)
+            or len(after_id) > 19
             or not after_id.isascii()
             or not after_id.isdecimal()
+            or after_id.startswith("0")
             or not 0 < int(after_id) < 2**63
         ):
             raise ApiError(400, "validation_error", "Некорректный курсор дисциплин")

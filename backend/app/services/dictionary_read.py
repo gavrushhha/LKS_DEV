@@ -2,7 +2,7 @@
 
 from typing import Literal, cast
 
-from sqlalchemy import BigInteger, or_, select
+from sqlalchemy import BigInteger, func, or_, select
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,6 +10,11 @@ from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, Sc
 
 DictionaryKind = Literal["group", "room", "teacher", "discipline"]
 DictionaryRecord = ScheduleGroup | ScheduleRoom | ScheduleTeacher | ScheduleDiscipline
+# Одинаковое удаление пробельных символов Unicode в SQL и в JSON-ответе (как str.strip).
+DICTIONARY_CODE_WHITESPACE = (
+    " \t\n\r\f\v\x1c\x1d\x1e\x1f\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005"
+    "\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+)
 
 
 async def read_dictionary_item(
@@ -48,6 +53,8 @@ async def read_dictionary_page(
         raise ValueError("Неизвестный справочник")
     if query is not None and (kind != "discipline" or not isinstance(query, str) or len(query) > 200):
         raise ValueError("Поиск доступен для дисциплин, длина строки — до 200 символов")
+    if query is not None and "\x00" in query:
+        raise ValueError("Поисковая строка содержит недопустимый нулевой символ")
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
         raise ValueError("Размер страницы должен быть от 1 до 200")
     if after_id is not None and (
@@ -62,10 +69,15 @@ async def read_dictionary_page(
     numeric_id = sql_cast(model.source_id, BigInteger)
     statement = select(model).order_by(numeric_id, model.source_id).limit(limit + 1)
     if query:
+        # Код ответа и код в поиске должны совпадать, включая пустой user_code.
+        code = func.coalesce(
+            func.nullif(func.trim(ScheduleDiscipline.user_code, DICTIONARY_CODE_WHITESPACE), ""),
+            func.nullif(func.trim(ScheduleDiscipline.number, DICTIONARY_CODE_WHITESPACE), ""),
+        )
         statement = statement.where(
             or_(
                 ScheduleDiscipline.title.icontains(query, autoescape=True),
-                ScheduleDiscipline.user_code.icontains(query, autoescape=True),
+                code.icontains(query, autoescape=True),
             )
         )
     if after_id is not None:
