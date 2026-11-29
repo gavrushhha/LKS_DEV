@@ -18,7 +18,13 @@ class DictionaryItem(BaseModel):
 
     id: StrictStr = Field(pattern=DICTIONARY_ID_PATTERN)
     # Старый кэш может содержать null, но HTTP-ответ опускает это поле.
-    code: StrictStr | SkipJsonSchema[None] = Field(default_factory=lambda: None)
+    code: StrictStr | SkipJsonSchema[None] = Field(
+        default_factory=lambda: None,
+        description=(
+            "Код источника; для дисциплин — user_code или number при пустом user_code. "
+            "Без значения поле опускается."
+        ),
+    )
     name: StrictStr = Field(min_length=1)
     source_system: StrictStr = Field(min_length=1)
     extra: dict[str, object] = Field(default_factory=dict)

@@ -105,6 +105,8 @@ def test_all_five_routes_match_reference_contract():
             item["name"]: item
             for item in contract["paths"]["/api/v1/dictionaries/disciplines"]["get"]["parameters"]
         }
+        search_responses = actual["paths"]["/api/v1/dictionaries/disciplines"]["get"]["responses"]
+        assert "400" in search_responses and "422" not in search_responses
         for name in ("q", "limit", "after_id"):
             assert name in parameters and name in expected_parameters
         assert any(item.get("maxLength") == 200 for item in parameters["q"]["schema"]["anyOf"])

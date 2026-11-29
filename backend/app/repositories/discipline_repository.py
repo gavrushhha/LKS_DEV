@@ -11,9 +11,17 @@ from app.core.errors import ApiError
 from app.core.logging import get_logger
 from app.models.schedule_dictionary import ScheduleDiscipline
 from app.schemas.dictionaries import DictionaryItem, DictionaryPage
-from app.services.dictionary_read import read_dictionary_page
+from app.services.dictionary_read import DICTIONARY_CODE_WHITESPACE, read_dictionary_page
 
 logger = get_logger(__name__)
+
+
+def _code(record: ScheduleDiscipline) -> str | None:
+    """Выбрать заполненный код Т2 без создания искусственных значений."""
+    for value in (record.user_code, record.number):
+        if value and (cleaned := value.strip(DICTIONARY_CODE_WHITESPACE)):
+            return cleaned
+    return None
 
 
 class DisciplineRepository:
@@ -42,7 +50,7 @@ class DisciplineRepository:
                         DictionaryItem(
                             id=record.source_id,
                             name=record.title.strip(),
-                            code=(record.user_code.strip() or None) if record.user_code else None,
+                            code=_code(record),
                             source_system="tandem",
                             extra={"number": record.number} if record.number is not None else {},
                         )

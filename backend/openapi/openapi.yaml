@@ -583,10 +583,11 @@ paths:
       tags: [Dictionaries]
       operationId: listDisciplines
       summary: "Дисциплины"
-      description: "Поиск по коду и названию в локальной копии Т2. Страница упорядочена по числовому ID."
+      description: "Поиск по коду и названию в локальной копии Т2. Код — user_code, а при его отсутствии number. Страница упорядочена по числовому ID."
       parameters:
         - name: q
           in: query
+          description: "Подстрока кода или названия; нулевой символ недопустим"
           schema: {type: string, maxLength: 200}
         - name: limit
           in: query
@@ -1067,7 +1068,9 @@ components:
           type: string
           description: "Исходный положительный bigint Тандема строкой; UUID допустим для демо-источника."
           pattern: '^(?:[1-9][0-9]{0,18}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$'
-        code: {type: string}
+        code:
+          type: string
+          description: "Код источника; для дисциплин — user_code или number при пустом user_code. Без значения поле опускается."
         name: {type: string}
         source_system: {type: string, example: tandem}
         extra:
