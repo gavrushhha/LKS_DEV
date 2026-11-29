@@ -1,4 +1,4 @@
-"""Расписание — только чтение из БД Тандема (ТЗ, раздел 5)."""
+"""Расписание — чтение снимков Т2 в БД ЛКС с кэшированием."""
 
 from datetime import UTC, date, datetime
 from typing import Annotated, Literal
@@ -7,20 +7,13 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 
 from app.core.config import settings
 from app.core.deps import User, require_roles
-from app.core.errors import PROBLEM_CONTENT_TYPE
+from app.core.errors import PROBLEM_CONTENT_TYPE, ApiError
+from app.core.schedule_deps import get_schedule_service
 from app.schemas.schedule import ScheduleEntry, ScheduleList, SourceStatus
 from app.services.schedule_service import ScheduleService
 
 router = APIRouter(prefix="/schedule", tags=["Schedule"])
 source_status_router = APIRouter(prefix="/schedule", tags=["System"])
-
-PERIOD_LIMIT_DAYS = 92
-
-
-async def get_schedule_snapshot_key() -> str | None:
-    """До подключения общего ключа Т3.1 выборка обслуживается без снимка."""
-    # TODO(T3.1): подключить build_schedule_cache_key с областью доступа, фильтрами и страницей.
-    return None
 
 
 @router.get(
@@ -58,7 +51,7 @@ async def get_schedule(
     user: Annotated[
         User, Depends(require_roles("student", "teacher", "methodist", "curator", "admin", "parent"))
     ],
-    cache_key: Annotated[str | None, Depends(get_schedule_snapshot_key)],
+    service: Annotated[ScheduleService | None, Depends(get_schedule_service)],
     group_id: str | None = None,
     teacher_id: str | None = None,
     room_id: str | None = None,
@@ -69,16 +62,68 @@ async def get_schedule(
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     cursor: str | None = None,
 ) -> ScheduleList:
-    """TODO(T4.1): валидация фильтров, кэш Redis, выборка из source/tandem."""
-    _ = (group_id, teacher_id, room_id, student_id, lesson_type, include_cancelled, view, limit, cursor)
-    result = await ScheduleService().get_schedule(
-        user=user,
-        date_from=date_from,
-        date_to=date_to,
-        cache_key=cache_key,
-        snapshots=request.app.state.schedule_snapshots,
-        breaker=request.app.state.schedule_breaker,
-    )
+    """Получить расписание из свежего кэша, Т2 или резервной копии."""
+    if date_from > date_to or (date_to - date_from).days + 1 > settings.allowed_period_days:
+        raise ApiError(400, "validation_error", "Недопустимый период расписания")
+
+    if not any((group_id, teacher_id, room_id, student_id)):
+        raise ApiError(
+            400,
+            "validation_error",
+            "Нужен фильтр группы, преподавателя, аудитории или студента",
+        )
+
+    # TODO(T4.1): получить реальную область видимости пользователя.
+    if not {"methodist", "admin"}.intersection(user.roles):
+        raise ApiError(
+            403,
+            "insufficient_scope",
+            "До подключения правил видимости нужна роль методиста или администратора",
+        )
+
+    if view != "flat":
+        raise ApiError(501, "not_implemented", "Представление по дням ещё не реализовано")
+
+    if service is None:
+        raise ApiError(
+            503,
+            "schedule_source_unavailable",
+            "Источник расписания ещё не подключён",
+        )
+
+    try:
+        result = await service.read_schedule(
+            user_id=user.id,
+            roles=user.roles,
+            access_scope=service.access_scope,
+            date_from=date_from,
+            date_to=date_to,
+            group_id=group_id,
+            teacher_id=teacher_id,
+            room_id=room_id,
+            student_id=student_id,
+            lesson_type=lesson_type,
+            include_cancelled=include_cancelled,
+            view=view,
+            limit=limit,
+            cursor=cursor,
+            snapshots=request.app.state.schedule_snapshots,
+            breaker=request.app.state.schedule_breaker,
+        )
+    except ValueError as exc:
+        raise ApiError(
+            400,
+            "validation_error",
+            "Неверные параметры расписания",
+            detail=str(exc),
+        ) from exc
+    except ConnectionError as exc:
+        raise ApiError(
+            503,
+            "schedule_source_unavailable",
+            "Источник расписания недоступен",
+        ) from exc
+
     response.headers["X-Data-Stale"] = "true" if result.is_stale else "false"
     return result.schedule
 

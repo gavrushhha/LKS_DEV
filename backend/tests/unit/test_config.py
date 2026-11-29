@@ -26,6 +26,19 @@ def test_secret_is_masked() -> None:
     assert "password" not in repr(settings)
 
 
+@pytest.mark.parametrize("schema", ["education", "public"])
+def test_schedule_schema_supports_current_and_legacy_database(schema: str) -> None:
+    """Разрешить текущую и ранее развёрнутую схему снимков Т2."""
+    configured = Settings(schedule_db_schema=schema, _env_file=None)
+    assert configured.schedule_db_schema == schema
+
+
+def test_schedule_schema_rejects_arbitrary_value() -> None:
+    """Отклонить произвольное имя схемы до подключения к БД."""
+    with pytest.raises(ValidationError, match="schedule_db_schema"):
+        Settings(schedule_db_schema="unknown", _env_file=None)
+
+
 def test_prod_requires_identity_url() -> None:
     with pytest.raises(ValidationError, match="IDENTITY_JWKS_URL"):
         Settings(
