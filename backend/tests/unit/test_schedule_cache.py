@@ -8,7 +8,7 @@ import pytest
 from redis.asyncio import Redis
 from redis.exceptions import ConnectionError as RedisConnectionError
 
-from app.core.schedule_cache import ScheduleCache
+from app.core.schedule_cache import SCHEDULE_CACHE_REVISION_KEY, ScheduleCache
 from app.core.schedule_cache_keys import build_schedule_cache_key
 from app.services.schedule_service import ScheduleService
 from app.source.mock.schedule import GROUP_101_ID, MockScheduleSource
@@ -31,7 +31,8 @@ def setup_service() -> tuple[ScheduleService, Mock, Mock]:
     """Создать сервис с настоящей заглушкой источника и подставным Redis."""
     redis = Mock(spec=Redis)
     redis.get = AsyncMock(return_value=None)
-    redis.set = AsyncMock(return_value=True)
+    redis.get.side_effect = lambda key: b"0" if key == SCHEDULE_CACHE_REVISION_KEY else redis.get.return_value
+    redis.eval = AsyncMock(return_value=1)
     source = Mock(spec=MockScheduleSource)
     source.fetch = AsyncMock(wraps=MockScheduleSource().fetch)
     return ScheduleService(source, ScheduleCache(redis)), redis, source
@@ -78,17 +79,19 @@ async def test_miss_hit_and_expiry_refetch() -> None:
     first = await service.get_schedule(**query())
     assert first.items
     key = build_schedule_cache_key(**query())
-    redis.set.assert_awaited_once_with(key, first.model_dump_json(), ex=60)
-    redis.get.return_value = first.model_dump_json().encode()
+    assert redis.eval.await_count == 1
+    assert redis.eval.await_args.args[2] == key
+    assert redis.eval.await_args.args[-1] == "60"
+    redis.get.return_value = redis.eval.await_args.args[5].encode()
     for _ in range(9):
         assert await service.get_schedule(**query()) == first
     assert source.fetch.await_count == 1
-    assert redis.set.await_count == 1
+    assert redis.eval.await_count == 1
     # После удаления ключа Redis возвращает None: TTL не обновляется при чтении.
     redis.get.return_value = None
     await service.get_schedule(**query())
     assert source.fetch.await_count == 2
-    assert redis.set.await_count == 2
+    assert redis.eval.await_count == 2
 
 
 async def test_empty_selection_is_cached() -> None:
@@ -96,12 +99,20 @@ async def test_empty_selection_is_cached() -> None:
     service, redis, source = setup_service()
     first = await service.get_schedule(**query(group_id="unknown"))
     assert first.items == []
-    redis.get.return_value = first.model_dump_json()
+    redis.get.return_value = redis.eval.await_args.args[5]
     assert await service.get_schedule(**query(group_id="unknown")) == first
     assert source.fetch.await_count == 1
 
 
-@pytest.mark.parametrize("payload", ["invalid-json", "{}", "[]", '{"items":[{"id":1}],"meta":{}}'])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "invalid-json",
+        "{}",
+        "[]",
+        '{"items":[{"id":1}],"meta":{},"_schedule_cache_revision":"0"}',
+    ],
+)
 async def test_corrupt_cache_is_replaced(payload: str) -> None:
     """Перечитать источник и заменить непригодные данные кэша."""
     service, redis, source = setup_service()
@@ -109,10 +120,31 @@ async def test_corrupt_cache_is_replaced(payload: str) -> None:
     result = await service.get_schedule(**query())
     assert result.items[0].id == "mock-001"
     assert source.fetch.await_count == 1
-    assert redis.set.await_count == 1
+    assert redis.eval.await_count == 1
 
 
-@pytest.mark.parametrize("operation", ["get", "set"])
+async def test_previous_revision_is_a_cache_miss() -> None:
+    """Не выдавать старый ответ после смены поколения, даже если ключ ещё существует."""
+    service, redis, source = setup_service()
+    await service.get_schedule(**query())
+    redis.get.return_value = redis.eval.await_args.args[5]
+    redis.get.side_effect = lambda key: b"1" if key == SCHEDULE_CACHE_REVISION_KEY else redis.get.return_value
+    await service.get_schedule(**query())
+    assert source.fetch.await_count == 2
+
+
+@pytest.mark.parametrize("value", [b"bad", b"\xff", 123])
+async def test_corrupt_revision_bypasses_cache(value) -> None:
+    """Перейти к источнику при повреждении служебной записи Redis."""
+    service, redis, source = setup_service()
+    redis.get.side_effect = None
+    redis.get.return_value = value
+    assert (await service.get_schedule(**query())).items
+    assert source.fetch.await_count == 1
+    redis.eval.assert_not_awaited()
+
+
+@pytest.mark.parametrize("operation", ["get", "eval"])
 async def test_redis_failure_does_not_hide_source_result(operation: str) -> None:
     """Вернуть расписание при ошибке чтения либо записи Redis."""
     service, redis, source = setup_service()
@@ -127,7 +159,7 @@ async def test_failed_source_is_not_cached() -> None:
     source.fetch.side_effect = ConnectionError("Тестовый отказ")
     with pytest.raises(ConnectionError):
         await service.get_schedule(**query())
-    redis.set.assert_not_awaited()
+    redis.eval.assert_not_awaited()
 
 
 async def test_pagination_keeps_separate_pages() -> None:
@@ -137,7 +169,7 @@ async def test_pagination_keeps_separate_pages() -> None:
     second = await service.get_schedule(**query(limit=1, cursor=first.meta.next_cursor))
     assert [item.id for item in first.items] == ["mock-001"]
     assert [item.id for item in second.items] == ["mock-003"]
-    assert redis.set.await_args_list[0].args[0] != redis.set.await_args_list[1].args[0]
+    assert redis.eval.await_args_list[0].args[2] != redis.eval.await_args_list[1].args[2]
     assert source.fetch.await_count == 2
 
 

@@ -11,7 +11,7 @@ from starlette.requests import Request
 
 from app.core.config import settings
 from app.core.deps import User, get_current_user
-from app.core.schedule_cache import ScheduleCache
+from app.core.schedule_cache import SCHEDULE_CACHE_REVISION_KEY, ScheduleCache
 from app.core.schedule_deps import get_schedule_service
 from app.main import app, lifespan
 from app.services.schedule_service import ScheduleService
@@ -26,7 +26,8 @@ def schedule_service(monkeypatch: pytest.MonkeyPatch):
     """Подставить сервис с настоящим тестовым источником без внешнего Redis."""
     redis = Mock(spec=Redis)
     redis.get = AsyncMock(return_value=None)
-    redis.set = AsyncMock(return_value=True)
+    redis.get.side_effect = lambda key: b"0" if key == SCHEDULE_CACHE_REVISION_KEY else redis.get.return_value
+    redis.eval = AsyncMock(return_value=1)
     source = Mock(spec=MockScheduleSource)
     source.fetch = AsyncMock(wraps=MockScheduleSource().fetch)
     service = ScheduleService(source, ScheduleCache(redis))
@@ -46,7 +47,7 @@ async def test_api_reads_cache_on_repeat(client: AsyncClient, schedule_service) 
     first = await client.get("/api/v1/schedule", params=PARAMS, headers=HEADERS)
     assert first.status_code == 200
     assert first.json()["items"][0]["group"]["name"] == "ИОП-ИТ-24/1"
-    redis.get.return_value = first.content
+    redis.get.return_value = redis.eval.await_args.args[5]
     second = await client.get("/api/v1/schedule", params=PARAMS, headers=HEADERS)
     assert second.status_code == 200
     assert second.json() == first.json()
@@ -81,6 +82,27 @@ async def test_missing_auth_does_not_read_cache(client: AsyncClient, schedule_se
     source.fetch.assert_not_awaited()
 
 
+def test_swagger_uses_bearer_security_instead_of_reserved_header() -> None:
+    """Объявить Bearer так, чтобы Swagger действительно отправлял заголовок."""
+    schema = app.openapi()
+    operation = schema["paths"]["/api/v1/schedule"]["get"]
+    assert {"bearerAuth": []} in operation["security"]
+    assert schema["components"]["securitySchemes"]["bearerAuth"]["scheme"] == "bearer"
+    assert not any(parameter["name"].lower() == "authorization" for parameter in operation["parameters"])
+
+
+@pytest.mark.parametrize("authorization", ["local-test", "Basic dGVzdA==", "Bearer "])
+async def test_invalid_bearer_does_not_read_cache(
+    client: AsyncClient, schedule_service, authorization
+) -> None:
+    """Отклонить отсутствующую схему Bearer или пустой токен до чтения кэша."""
+    _, redis, source = schedule_service
+    response = await client.get("/api/v1/schedule", params=PARAMS, headers={"Authorization": authorization})
+    assert response.status_code == 401
+    redis.get.assert_not_awaited()
+    source.fetch.assert_not_awaited()
+
+
 async def test_unmapped_student_does_not_read_cache(client: AsyncClient, schedule_service) -> None:
     """Не разрешать все группы студенту без настроенных правил видимости."""
     _, redis, _ = schedule_service
@@ -98,7 +120,7 @@ async def test_source_outage_returns_problem_503(client: AsyncClient, schedule_s
     assert response.status_code == 503
     assert response.json()["code"] == "schedule_source_unavailable"
     assert response.headers["content-type"].startswith("application/problem+json")
-    redis.set.assert_not_awaited()
+    redis.eval.assert_not_awaited()
 
 
 @pytest.mark.parametrize("environment", ["stage", "prod"])
@@ -131,11 +153,12 @@ async def test_lifespan_initializes_and_closes_schedule_pool(monkeypatch) -> Non
     redis.aclose.assert_awaited_once()
 
 
-async def test_disabled_mock_does_not_initialize_service(monkeypatch) -> None:
-    """Сохранить выключенный по умолчанию режим заглушек."""
+async def test_disabled_mock_initializes_lks_service(monkeypatch) -> None:
+    """Подключить Т2 при выключенных заглушках без немедленного соединения с БД."""
     monkeypatch.setattr(settings, "schedule_mock_enabled", False)
     async with lifespan(app):
-        assert app.state.schedule_service is None
+        assert app.state.schedule_service is not None
+        assert app.state.schedule_service.access_scope == "lks:snapshot:all:v1"
 
 
 async def test_filters_reach_source(client: AsyncClient, schedule_service) -> None:

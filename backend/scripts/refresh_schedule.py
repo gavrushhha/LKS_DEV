@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from app.core.config import settings
 from app.core.logging import configure_logging, get_logger
+from app.core.schedule_cache import ScheduleCache, create_schedule_cache_redis
 from app.models.schedule_snapshot import ActiveScheduleSnapshot, ScheduleSnapshot
 from app.services.snapshot_sync import sync_all_schedule_snapshot
 from app.source.tandem.client import TandemClient
@@ -64,6 +65,8 @@ async def refresh_schedule_once() -> int:
     local_dsn = validate_lks_write_dsn(settings.lks_db_dsn.get_secret_value())
     engine = create_async_engine(local_dsn)
     client = TandemClient()
+    redis = create_schedule_cache_redis()
+    cache = ScheduleCache(redis)
     try:
         sessions = async_sessionmaker(engine, expire_on_commit=False)
         async with sessions() as session:
@@ -99,11 +102,12 @@ async def refresh_schedule_once() -> int:
             return 0
         for first, last in periods:
             async with sessions() as session:
-                await sync_all_schedule_snapshot(reader, session, first, last)
+                await sync_all_schedule_snapshot(reader, session, first, last, cache=cache)
         async with sessions() as session, session.begin():
             await delete_old_snapshots(session, datetime.now(UTC) - timedelta(days=7))
         return len(periods)
     finally:
+        await redis.aclose()
         await client.close()
         await engine.dispose()
 
