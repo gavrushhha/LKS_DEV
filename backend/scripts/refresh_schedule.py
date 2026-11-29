@@ -5,27 +5,28 @@ import asyncio
 from datetime import UTC, date, datetime, timedelta
 
 from sqlalchemy import and_, delete, exists, or_, select
-from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.config import settings
-from app.core.logging import get_logger
+from app.core.logging import configure_logging, get_logger
 from app.models.schedule_snapshot import ActiveScheduleSnapshot, ScheduleSnapshot
 from app.services.snapshot_sync import sync_all_schedule_snapshot
 from app.source.tandem.client import TandemClient
 from app.source.tandem.schedule_reader import TandemScheduleReader
+from scripts._common import validate_lks_write_dsn
 
 logger = get_logger(__name__)
 
 
 async def delete_old_snapshots(session: AsyncSession, cutoff: datetime) -> None:
-    """Удаляет только неактивные успешные снимки, завершённые до cutoff."""
+    """Удалить неактивные устаревшие снимки со статусом ready, failed и зависшие loading до cutoff."""
     active = exists(select(1).where(ActiveScheduleSnapshot.snapshot_id == ScheduleSnapshot.id))
     await session.execute(
         delete(ScheduleSnapshot).where(
             or_(
                 and_(ScheduleSnapshot.status == "ready", ScheduleSnapshot.completed_at < cutoff),
                 and_(ScheduleSnapshot.status == "failed", ScheduleSnapshot.started_at < cutoff),
+                and_(ScheduleSnapshot.status == "loading", ScheduleSnapshot.started_at < cutoff),
             ),
             ~active,
         )
@@ -46,11 +47,20 @@ def _period(scope: str) -> tuple[date, date] | None:
     return first, last
 
 
+def _split_periods(start_day: date, end_day: date, max_days: int) -> list[tuple[date, date]]:
+    """Разбить диапазон дат на последовательные периоды допустимой длины."""
+    periods: list[tuple[date, date]] = []
+    day = start_day
+    while day <= end_day:
+        period_end = min(day + timedelta(days=max_days - 1), end_day)
+        periods.append((day, period_end))
+        day = period_end + timedelta(days=1)
+    return periods
+
+
 async def refresh_schedule_once() -> int:
     """Обновить текущие и будущие опубликованные снимки в локальной БД."""
-    local_dsn = settings.lks_db_dsn.get_secret_value()
-    if (make_url(local_dsn).database or "").lower() in {"unisirius", "nsisirius"}:
-        raise ValueError("Для записи должна быть настроена отдельная БД ЛКС")
+    local_dsn = validate_lks_write_dsn(settings.lks_db_dsn.get_secret_value())
     engine = create_async_engine(local_dsn)
     client = TandemClient()
     try:
@@ -65,10 +75,17 @@ async def refresh_schedule_once() -> int:
         # Один день запаса учитывает различие часовых поясов приложения и Тандема.
         cutoff = datetime.now(UTC).date() - timedelta(days=1)
         periods = sorted({period for scope in scopes if (period := _period(scope)) and period[1] >= cutoff})
-        if not periods:
-            raise ValueError("Нет активных снимков для обновления")
         await client.connect()
         reader = TandemScheduleReader(client)
+        if not periods:
+            # При чистом старте без готовых снимков инициализируем текущие и будущие периоды из Тандема.
+            bounds = await reader.fetch_bounds()
+            if bounds is None or bounds[1] < cutoff:
+                logger.info("schedule_refresh_no_bounds")
+                return 0
+            first_day, last_day = bounds
+            periods = _split_periods(max(first_day, cutoff), last_day, settings.allowed_period_days)
+            logger.info("schedule_refresh_bootstrap", periods_count=len(periods))
         for first, last in periods:
             async with sessions() as session:
                 await sync_all_schedule_snapshot(reader, session, first, last)
@@ -95,6 +112,7 @@ async def run_forever(interval: int) -> None:
 
 def main() -> None:
     """Запустить периодическое обновление расписания."""
+    configure_logging(settings.log_level)
     parser = argparse.ArgumentParser(description="Обновлять локальные снимки расписания")
     parser.add_argument("--interval", type=int, default=3600, help="интервал после обновления, секунды")
     args = parser.parse_args()

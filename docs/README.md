@@ -4,9 +4,11 @@
 * `ЛКС_этап1_расписание_журнал.openapi.yaml` — контракт API
 * `backlog/ЛКС_этап1_бэклог.xlsx` — задачи и подзадачи с оценками
 * `adr/` — архитектурные решения
-* `schedule_snapshot_design.md` — проект локального снимка расписания и синхронизации
-* `api_inventory_snapshot.md` — перечень операций API этапа 1 и открытые вопросы
-* `coding_standards.md` — стандарты оформления кода и Git-процесса (backend, frontend)
+* [coding_standards.md](coding_standards.md) — стандарты оформления кода и Git-процесса (backend, frontend)
+* [schedule_snapshot_design.md](schedule_snapshot_design.md) — проект и реализация локальных снимков расписания
+* [schedule_local_db.md](schedule_local_db.md) — схема локальной БД расписания и справочников
+* [tandem_read_interface.md](tandem_read_interface.md) — интерфейс чтения данных Тандема (справочники, расписание, открытые расхождения с OpenAPI)
+* [tandem_explain_analyze.md](tandem_explain_analyze.md) — планы выполнения (`EXPLAIN ANALYZE`) SQL-запросов Т2 на БД Тандема
 
 ## Как обновлять
 

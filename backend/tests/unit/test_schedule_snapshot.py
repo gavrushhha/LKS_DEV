@@ -13,7 +13,9 @@ from app.models.schedule_snapshot import ActiveScheduleSnapshot, ScheduleSnapsho
 
 @pytest.fixture
 def session():
-    engine = create_engine("sqlite:///:memory:")
+    engine = create_engine(
+        "sqlite:///:memory:", execution_options={"schema_translate_map": {"education": None}}
+    )
 
     @event.listens_for(engine, "connect")
     def enable_foreign_keys(dbapi_connection, _record):

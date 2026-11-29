@@ -2,6 +2,27 @@
 # Все имена таблиц и колонок собраны здесь, чтобы изменение схемы источника
 # правилось в одном файле. Значения помечены «уточнить» до получения схемы
 # от владельца Тандема (открытые вопросы 1–5 в ТЗ).
+#
+# Открытые расхождения с backend/openapi/openapi.yaml (решить в T4):
+# 1) Ref.id в openapi.yaml имеет format: uuid, тогда как Тандем возвращает числовые
+#    bigint ID как строки (str(source_id)); наличие и уникальность Teacher.role_guid
+#    и RegistryElement.guid на всех данных не подтверждены.
+# 2) ScheduleEntry в openapi.yaml ожидает одиночные discipline, group, teacher, room
+#    (Ref | None), а связи M:N в Тандеме (ttevent2pps_t, ttevent2place_t,
+#    ttevent2realedugroup_t, academic_group_ids, discipline_ids) допускают
+#    множественные значения — в T4 нужно выбрать сворачивание или изменение схемы.
+# 3) ScheduleEntry.pair_number в openapi.yaml — обязательный integer (1..10), тогда как
+#    sc_bell_entry.number_p может быть None (события без звонка) -> pair_number: int | None.
+# 4) ScheduleEntry.week_parity в openapi.yaml по умолчанию "every" ([odd, even, every]),
+#    тогда как epp_c_week_alternation_t даёт только чётность календарной недели
+#    ("1" -> even, "2" -> odd), без признака повторения каждую неделю -> str | None.
+# 5) ScheduleEntry.subgroup: int | None — в Тандеме есть название учебной группы
+#    epp_real_edu_group_t.title_p, но отдельный числовой номер подгруппы не подтверждён.
+# 6) include_cancelled / is_cancelled / cancellation_reason — отменённые занятия
+#    удаляются из актуальной версии расписания Тандема; отдельный флаг/причина отмены
+#    не подтверждены.
+# 7) Часовой пояс ttevent_t.sysupdatedate_p: в БД хранится timestamp without time zone,
+#    тогда как source.updated_at в openapi.yaml имеет формат date-time (ISO 8601 с TZ).
 
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -233,17 +254,22 @@ class ScheduleProjection:
 
 
 def map_schedule_projection(
-    row: Mapping[str, Any], fetched_at: datetime, names: Mapping[tuple[str, str], str | None]
+    row: Mapping[str, Any],
+    fetched_at: datetime,
+    names: Mapping[tuple[str, str], str | None],
+    *,
+    links: tuple[tuple[str, str], ...] | None = None,
 ) -> ScheduleProjection:
     """Сопоставить поля занятия и все подтверждённые ссылки источника."""
     texts = [row[key] for key in ("activity_p", "pps_p", "students_p", "place_p")]
     if any(text is not None and not isinstance(text, str) for text in texts):
         raise ValueError("Некорректное текстовое поле занятия")
+    resolved_links = (*map_schedule_links(row), *map_academic_group_links(row)) if links is None else links
     return ScheduleProjection(
         core=map_schedule_core(row, fetched_at),
         references=tuple(
             ScheduleReference(kind=kind, source_id=source_id, name=names.get((kind, source_id)))
-            for kind, source_id in (*map_schedule_links(row), *map_academic_group_links(row))
+            for kind, source_id in resolved_links
         ),
         activity_text=texts[0],
         teachers_text=texts[1],
@@ -260,7 +286,7 @@ def map_schedule_core(row: Mapping[str, Any], fetched_at: datetime) -> ScheduleC
     lesson_date = row["date_p"]
     pair = row["bellentrynumber_p"]
     updated_at = row["sysupdatedate_p"]
-    if isinstance(source_id, bool) or not isinstance(source_id, int):
+    if isinstance(source_id, bool) or not isinstance(source_id, int) or not 0 < source_id < 2**63:
         raise ValueError("Некорректный идентификатор занятия")
     if not isinstance(lesson_date, date) or isinstance(lesson_date, datetime):
         raise ValueError("Некорректная дата занятия")

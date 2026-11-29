@@ -116,8 +116,11 @@ class TandemScheduleReader:
         groups: dict[str, set[int]] = {
             name: set() for name in ("teacher", "room", "study_group", "discipline", "academic_group")
         }
+        row_links: list[tuple[tuple[str, str], ...]] = []
         for row in rows:
-            for link_kind, link_id in (*map_schedule_links(row), *map_academic_group_links(row)):
+            links = (*map_schedule_links(row), *map_academic_group_links(row))
+            row_links.append(links)
+            for link_kind, link_id in links:
                 groups[link_kind].add(int(link_id))
         names: dict[tuple[str, str], str | None] = {}
         if any(groups.values()):
@@ -141,4 +144,7 @@ class TandemScheduleReader:
                     raise ValueError("Источник вернул повторяющуюся запись справочника")
                 names[key] = name
         fetched_at = datetime.now(UTC)
-        return [map_schedule_projection(row, fetched_at, names) for row in rows]
+        return [
+            map_schedule_projection(row, fetched_at, names, links=links)
+            for row, links in zip(rows, row_links, strict=True)
+        ]

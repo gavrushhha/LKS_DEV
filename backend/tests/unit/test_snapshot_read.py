@@ -4,7 +4,7 @@ from datetime import UTC, date, datetime
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleRoom, ScheduleTeacher
@@ -18,12 +18,25 @@ from app.models.schedule_snapshot import (
     SnapshotEntryTeacher,
     SnapshotScheduleEntry,
 )
-from app.services.snapshot_read import read_schedule_snapshot, read_snapshot_links
+from app.services.snapshot_read import (
+    read_all_schedule_snapshot,
+    read_schedule_snapshot,
+    read_snapshot_links,
+)
 
 
 @pytest.fixture
 def db():
-    engine = create_engine("sqlite:///:memory:")
+    engine = create_engine(
+        "sqlite:///:memory:", execution_options={"schema_translate_map": {"education": None}}
+    )
+
+    @event.listens_for(engine, "connect")
+    def register_functions(dbapi_connection, _record):
+        dbapi_connection.create_function(
+            "concat_ws", -1, lambda sep, *args: sep.join(str(a) for a in args if a is not None)
+        )
+
     for table in (
         ScheduleSnapshot.__table__,
         SnapshotScheduleEntry.__table__,
@@ -123,3 +136,138 @@ async def test_read_links_returns_only_selected_snapshot(db):
         "discipline": "Математика",
         "academic_group": "Группа",
     }
+
+
+async def test_teacher_name_skips_missing_or_blank_parts_without_double_spaces(db):
+    """Пропускать пустые части ФИО преподавателя без двойных пробелов."""
+    snapshot_id = uuid4()
+    db.add_all(
+        [
+            ScheduleTeacher(source_id="10", last_name="Иванов", first_name=None, middle_name="Иванович"),
+            ScheduleTeacher(source_id="11", last_name="  ", first_name="", middle_name=None),
+            SnapshotEntryTeacher(snapshot_id=snapshot_id, entry_id="1", teacher_id="10"),
+            SnapshotEntryTeacher(snapshot_id=snapshot_id, entry_id="2", teacher_id="11"),
+        ]
+    )
+    db.commit()
+    links = await read_snapshot_links(SessionAdapter(db), snapshot_id)
+    assert {link.source_id: link.name for link in links} == {
+        "10": "Иванов Иванович",
+        "11": None,
+    }
+
+
+async def test_empty_dictionary_strings_fall_back_or_become_none(db):
+    """Трактовать пустые строки в справочниках как отсутствующие значения."""
+    snapshot_id = uuid4()
+    db.add_all(
+        [
+            ScheduleRoom(source_id="20", title="", number="101"),
+            ScheduleRoom(source_id="21", title="", number=""),
+            ScheduleGroup(source_id="60", title="", short_title="ИТ-1"),
+            ScheduleGroup(source_id="61", title="", short_title=""),
+            ScheduleDiscipline(source_id="50", title=""),
+            SnapshotEntryRoom(snapshot_id=snapshot_id, entry_id="1", room_id="20"),
+            SnapshotEntryRoom(snapshot_id=snapshot_id, entry_id="2", room_id="21"),
+            SnapshotEntryAcademicGroup(snapshot_id=snapshot_id, entry_id="1", group_id="60"),
+            SnapshotEntryAcademicGroup(snapshot_id=snapshot_id, entry_id="2", group_id="61"),
+            SnapshotEntryDiscipline(snapshot_id=snapshot_id, entry_id="1", discipline_id="50"),
+        ]
+    )
+    db.commit()
+    links = await read_snapshot_links(SessionAdapter(db), snapshot_id)
+    by_key = {(link.kind, link.source_id): link.name for link in links}
+    assert by_key == {
+        ("room", "20"): "101",
+        ("room", "21"): None,
+        ("academic_group", "60"): "ИТ-1",
+        ("academic_group", "61"): None,
+        ("discipline", "50"): None,
+    }
+
+
+async def test_snapshot_pagination_and_entry_id_filtered_links(db):
+    """Читать снимок страницами по курсору и загружать связи только для выбранных занятий."""
+    snapshot_id = uuid4()
+    day1, day2 = date(2026, 12, 7), date(2026, 12, 8)
+    all_scope = f"all:{day1.isoformat()}:{day2.isoformat()}"
+    group_scope = f"group:1:{day1.isoformat()}:{day2.isoformat()}"
+    db.add_all(
+        [
+            ScheduleSnapshot(
+                id=snapshot_id,
+                scope=group_scope,
+                status="ready",
+                started_at=datetime.now(UTC),
+                completed_at=datetime.now(UTC),
+            ),
+            ActiveScheduleSnapshot(scope=group_scope, snapshot_id=snapshot_id),
+            SnapshotScheduleEntry(snapshot_id=snapshot_id, source_id="1", lesson_date=day1),
+            SnapshotScheduleEntry(snapshot_id=snapshot_id, source_id="2", lesson_date=day1),
+            SnapshotScheduleEntry(snapshot_id=snapshot_id, source_id="3", lesson_date=day2),
+            SnapshotEntryRoom(snapshot_id=snapshot_id, entry_id="1", room_id="101"),
+            SnapshotEntryRoom(snapshot_id=snapshot_id, entry_id="2", room_id="102"),
+            SnapshotEntryRoom(snapshot_id=snapshot_id, entry_id="3", room_id="103"),
+        ]
+    )
+    all_snapshot_id = uuid4()
+    db.add_all(
+        [
+            ScheduleSnapshot(
+                id=all_snapshot_id,
+                scope=all_scope,
+                status="ready",
+                started_at=datetime.now(UTC),
+                completed_at=datetime.now(UTC),
+            ),
+            ActiveScheduleSnapshot(scope=all_scope, snapshot_id=all_snapshot_id),
+            SnapshotScheduleEntry(snapshot_id=all_snapshot_id, source_id="10", lesson_date=day1),
+            SnapshotScheduleEntry(snapshot_id=all_snapshot_id, source_id="20", lesson_date=day2),
+        ]
+    )
+    db.commit()
+
+    adapter = SessionAdapter(db)
+    page1 = await read_schedule_snapshot(adapter, "group", 1, day1, day2, limit=2)
+    assert page1 is not None
+    assert [entry.source_id for entry in page1.entries] == ["1", "2"]
+    assert page1.next_cursor == (day1, "2")
+
+    page2 = await read_schedule_snapshot(
+        adapter,
+        "group",
+        1,
+        day1,
+        day2,
+        after_date=page1.next_cursor[0],
+        after_id=page1.next_cursor[1],
+        limit=2,
+    )
+    assert page2 is not None
+    assert [entry.source_id for entry in page2.entries] == ["3"]
+    assert page2.next_cursor is None
+
+    all_page1 = await read_all_schedule_snapshot(adapter, day1, day2, limit=1)
+    assert all_page1 is not None
+    assert [entry.source_id for entry in all_page1.entries] == ["10"]
+    assert all_page1.next_cursor == (day1, "10")
+
+    links_page1 = await read_snapshot_links(
+        adapter, snapshot_id, entry_ids=[entry.source_id for entry in page1.entries]
+    )
+    assert {(link.entry_id, link.source_id) for link in links_page1} == {("1", "101"), ("2", "102")}
+    assert await read_snapshot_links(adapter, snapshot_id, entry_ids=()) == ()
+
+
+async def test_snapshot_pagination_validation(db):
+    """Отклонять некорректные параметры курсора и размера страницы."""
+    adapter = SessionAdapter(db)
+    day = date(2026, 12, 7)
+    for kwargs in (
+        {"limit": 0},
+        {"limit": 201},
+        {"after_date": day, "after_id": ""},
+        {"after_id": "1"},
+    ):
+        with pytest.raises(ValueError):
+            await read_schedule_snapshot(adapter, "group", 1, day, day, **kwargs)

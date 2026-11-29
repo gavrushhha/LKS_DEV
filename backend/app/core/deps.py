@@ -1,12 +1,13 @@
 """Зависимости FastAPI: текущий пользователь и проверка ролей."""
 
 from dataclasses import dataclass
-from typing import Annotated
+from typing import Annotated, cast
 
-from fastapi import Depends, Header
+from fastapi import Depends, Header, Request
 
 from app.core.config import settings
 from app.core.errors import ApiError
+from app.source.tandem.client import TandemClient
 
 
 @dataclass(frozen=True)
@@ -45,3 +46,10 @@ def require_roles(*allowed: str):  # type: ignore[no-untyped-def]
         return user
 
     return _dep
+
+
+async def get_tandem_client(request: Request) -> TandemClient:
+    """Получить общий клиент Тандема, подключив пул при первом обращении."""
+    client = cast(TandemClient, request.app.state.tandem_client)
+    await client.connect()
+    return client

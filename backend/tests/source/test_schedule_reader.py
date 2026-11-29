@@ -139,6 +139,65 @@ async def test_fetch_mapped_preserves_all_links_and_unknown_fields():
     )
 
 
+async def test_fetch_mapped_computes_links_once_per_row(monkeypatch):
+    """Проверить однократный разбор связей на строку при пакетном маппинге."""
+    from app.source.tandem import mapping as mapping_module
+    from app.source.tandem import schedule_reader as reader_module
+
+    schedule_calls = 0
+    academic_calls = 0
+    orig_schedule_links = mapping_module.map_schedule_links
+    orig_academic_links = mapping_module.map_academic_group_links
+
+    def spy_schedule_links(row):
+        nonlocal schedule_calls
+        schedule_calls += 1
+        return orig_schedule_links(row)
+
+    def spy_academic_links(row):
+        nonlocal academic_calls
+        academic_calls += 1
+        return orig_academic_links(row)
+
+    monkeypatch.setattr(reader_module, "map_schedule_links", spy_schedule_links)
+    monkeypatch.setattr(mapping_module, "map_schedule_links", spy_schedule_links)
+    monkeypatch.setattr(reader_module, "map_academic_group_links", spy_academic_links)
+    monkeypatch.setattr(mapping_module, "map_academic_group_links", spy_academic_links)
+
+    rows = [
+        {
+            "id": idx,
+            "date_p": date(2026, 12, 7),
+            "bellentrynumber_p": 1,
+            "starttime_p": 525,
+            "endtime_p": 605,
+            "sysupdatedate_p": None,
+            "lesson_type_codes": ["alt.practice"],
+            "week_alternation_codes": ["1"],
+            "activity_p": None,
+            "pps_p": None,
+            "students_p": None,
+            "place_p": None,
+            "teacher_ids": [10 + idx],
+            "room_ids": [],
+            "study_group_ids": [],
+            "academic_group_ids": [50 + idx],
+            "discipline_ids": [],
+        }
+        for idx in (1, 2)
+    ]
+    client = AsyncMock(spec=TandemClient)
+    client.fetch.side_effect = [rows, []]
+
+    result = await TandemScheduleReader(client).fetch_mapped(
+        "group", 42, date(2026, 12, 7), date(2026, 12, 7)
+    )
+
+    assert len(result) == 2
+    assert schedule_calls == 2
+    assert academic_calls == 2
+
+
 async def test_fetch_mapped_empty_result_uses_one_query():
     """Не обращаться к справочникам при отсутствии занятий."""
     client = AsyncMock(spec=TandemClient)

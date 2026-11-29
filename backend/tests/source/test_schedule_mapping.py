@@ -11,6 +11,7 @@ from app.source.tandem.mapping import (
     map_lesson_type,
     map_schedule_core,
     map_schedule_links,
+    map_schedule_projection,
     map_week_parity,
     minutes_to_time,
     unresolved_schedule_fields,
@@ -161,6 +162,51 @@ def test_map_schedule_core_rejects_invalid_pair(pair):
     }
     with pytest.raises(ValueError, match="номер пары"):
         map_schedule_core(row, datetime.now(UTC))
+
+
+@pytest.mark.parametrize("source_id", [0, -1, 2**63, True, "1"])
+def test_map_schedule_core_rejects_invalid_source_id(source_id):
+    """Отклонить некорректный идентификатор занятия."""
+    row = {
+        "id": source_id,
+        "date_p": date(2026, 12, 7),
+        "bellentrynumber_p": 1,
+        "starttime_p": 525,
+        "endtime_p": 605,
+        "sysupdatedate_p": None,
+    }
+    with pytest.raises(ValueError, match="идентификатор занятия"):
+        map_schedule_core(row, datetime.now(UTC))
+
+
+def test_map_schedule_projection_supports_three_argument_call():
+    """Сохранить обратную совместимость вызова с тремя аргументами."""
+    row = {
+        "id": 1,
+        "date_p": date(2026, 12, 7),
+        "bellentrynumber_p": 1,
+        "starttime_p": 525,
+        "endtime_p": 605,
+        "sysupdatedate_p": None,
+        "activity_p": "Математика",
+        "pps_p": None,
+        "students_p": None,
+        "place_p": None,
+        "teacher_ids": [11],
+        "room_ids": [],
+        "study_group_ids": [],
+        "discipline_ids": [],
+        "academic_group_ids": [51],
+    }
+    result = map_schedule_projection(
+        row,
+        datetime(2026, 12, 7, tzinfo=UTC),
+        {("teacher", "11"): "Преподаватель", ("academic_group", "51"): "Группа"},
+    )
+    assert [(ref.kind, ref.source_id, ref.name) for ref in result.references] == [
+        ("teacher", "11", "Преподаватель"),
+        ("academic_group", "51", "Группа"),
+    ]
 
 
 def test_academic_groups_preserve_all_source_ids_and_reject_duplicates():

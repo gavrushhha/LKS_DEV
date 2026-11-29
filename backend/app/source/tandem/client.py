@@ -38,6 +38,9 @@ class TandemClient:
         dsn = settings.tandem_db_dsn.get_secret_value()
         if not dsn:
             raise ValueError("TANDEM_DB_DSN не задан")
+        # В конфиге используется SQLAlchemy-формат DSN; asyncpg принимает только схему postgresql://.
+        if dsn.startswith("postgresql+asyncpg://"):
+            dsn = "postgresql://" + dsn.removeprefix("postgresql+asyncpg://")
         if not 0 <= settings.tandem_pool_min <= settings.tandem_pool_max <= 10:
             raise ValueError("Размер пула Тандема должен быть от 0 до 10")
         if settings.tandem_pool_max < 1 or not 0 < settings.tandem_statement_timeout_ms <= 5000:

@@ -10,7 +10,9 @@ from app.services.dictionary_read import read_dictionary_item, read_dictionary_p
 
 @pytest.fixture
 def db():
-    engine = create_engine("sqlite:///:memory:")
+    engine = create_engine(
+        "sqlite:///:memory:", execution_options={"schema_translate_map": {"education": None}}
+    )
     for model in (ScheduleGroup, ScheduleRoom, ScheduleTeacher, ScheduleDiscipline):
         model.__table__.create(engine)
     with Session(engine) as session:

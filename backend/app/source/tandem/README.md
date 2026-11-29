@@ -4,6 +4,13 @@
 
 ## Подключение
 
+* `TandemClient` (`app/source/tandem/client.py`) управляет отдельным пулом соединений `asyncpg` к реплике БД Тандема.
+* Строка подключения задаётся переменной окружения `TANDEM_DB_DSN` (`Settings.tandem_db_dsn`, тип `SecretStr`). Префикс `postgresql+asyncpg://` нормализуется к `postgresql://` для передачи в `asyncpg`; пароли и адреса в код или Git не добавляются.
+* Режим «только чтение»: отдельная роль БД с правами только `SELECT`, настройки соединения `default_transaction_read_only = on` и `default_transaction_isolation = read committed`, а каждый запрос дополнительно оборачивается в `connection.transaction(isolation="read_committed", readonly=True)`.
+* Ограничения ресурсов: размер пула не более `10` соединений (`0 <= TANDEM_POOL_MIN <= TANDEM_POOL_MAX <= 10`, по умолчанию `1..10`), `statement_timeout <= 5000 мс` (`TANDEM_STATEMENT_TIMEOUT_MS`, по умолчанию `5000`), таймаут получения соединения из пула — `2` с. Бюджет запросов контролируется скользящим окном за `60` с (`TANDEM_BUDGET_RPM`, по умолчанию `60`; при превышении пишется `warning` `tandem_query_budget_exceeded`).
+* Жизненный цикл и DI: клиент инициализируется в `lifespan` (`app/main.py`) в `app.state.tandem_client`, закрывается при остановке в блоке `finally` и передаётся в роутеры/сервисы через зависимость `deps.get_tandem_client`.
+* Проверка `/ready`: в режиме `replica` (и вне `dev` при пустом `TANDEM_DB_DSN`) подключается при необходимости и выполняет `SELECT 1`; при ошибке или таймауте зависимость `tandem_source` отмечается как `unavailable` (`warning` в лог), а `/ready` возвращает `503` (`application/problem+json`). В режиме `snapshot` и в `dev` при пустом `TANDEM_DB_DSN` проверка пропускается, чтобы `/ready` не возвращал `503` там, где Тандем не нужен.
+
 ## Справочники
 
 Методы `TandemDictionaryReader` принимают числовые ID Тандема и возвращают модели с ID в виде строки. Методы с суффиксом `_page` принимают `after_id` и `limit` и возвращают страницу из не более 200 записей. Если объект по ID не найден, возвращается `None`.
@@ -27,7 +34,7 @@
 * `TandemScheduleReader.fetch_all(date_from, date_to, after_date, after_id, limit=200)` — страница занятий актуальной версии по курсору даты и ID.
 * `TandemScheduleReader.fetch(kind, source_id, date_from, date_to, limit=50)` — исходные строки расписания по группе, преподавателю, аудитории или студенту за период.
 * `TandemScheduleReader.fetch_core(...)` — те же строки с преобразованием основных полей и подтверждённого вида занятия, если он однозначен.
-* `TandemScheduleReader.fetch_historical_group_ids(event_id, event_date)` — ID академических групп на дату занятия по примеру Софьи. По этому же правилу определяются группы и фильтр групп при чтении расписания.
+* `TandemScheduleReader.fetch_historical_group_ids(event_id, event_date)` — ID академических групп по истории статусов и групп студента на дату занятия. По этому же правилу определяются группы и фильтр групп при чтении расписания.
 * `TandemScheduleReader.fetch_mapped(...)` — занятия с подтверждёнными связями и их названиями из источника; названия загружаются одним дополнительным запросом. Чётность определяется по справочнику; найденные в актуальной версии занятия считаются неотменёнными, так как отменённые удаляются из расписания.
 * `minutes_to_time(value)` — перевод минут от полуночи в строку `HH:MM`; `None` остаётся `None`.
 * `map_schedule_core(row, fetched_at)` — преобразование основных полей строки в `ScheduleCore`; время чтения должно содержать часовой пояс.

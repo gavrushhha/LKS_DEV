@@ -82,3 +82,26 @@ async def test_connect_rejects_timeout_above_limit(monkeypatch):
     monkeypatch.setattr(module.settings, "tandem_statement_timeout_ms", 5001)
     with pytest.raises(ValueError, match="таймаута"):
         await TandemClient().connect()
+
+
+@pytest.mark.parametrize(
+    ("raw_dsn", "expected_dsn"),
+    [
+        ("postgresql+asyncpg://user:pass@host:5432/db", "postgresql://user:pass@host:5432/db"),
+        ("postgresql://user:pass@host:5432/db", "postgresql://user:pass@host:5432/db"),
+    ],
+)
+async def test_connect_normalizes_asyncpg_dsn_scheme(monkeypatch, raw_dsn: str, expected_dsn: str) -> None:
+    """Проверить нормализацию схемы postgresql+asyncpg:// для asyncpg.create_pool."""
+    from app.source.tandem import client as module
+
+    create_pool = AsyncMock(return_value=MagicMock())
+    monkeypatch.setattr(module.asyncpg, "create_pool", create_pool)
+    monkeypatch.setattr(module.settings, "tandem_db_dsn", SecretStr(raw_dsn))
+    client = TandemClient()
+
+    await client.connect()
+
+    create_pool.assert_awaited_once()
+    assert create_pool.await_args is not None
+    assert create_pool.await_args.kwargs["dsn"] == expected_dsn

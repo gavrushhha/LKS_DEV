@@ -5,21 +5,20 @@ import asyncio
 from datetime import timedelta
 
 from sqlalchemy import select
-from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.config import settings
+from app.core.logging import configure_logging
 from app.models.schedule_snapshot import ActiveScheduleSnapshot, ScheduleSnapshot
 from app.services.snapshot_sync import sync_all_schedule_snapshot
 from app.source.tandem.client import TandemClient
 from app.source.tandem.schedule_reader import TandemScheduleReader
+from scripts._common import validate_lks_write_dsn
 
 
 async def _sync(*, resume: bool = False) -> None:
     """Загрузить все занятия источника последовательными периодами."""
-    local_dsn = settings.lks_db_dsn.get_secret_value()
-    if (make_url(local_dsn).database or "").lower() in {"unisirius", "nsisirius"}:
-        raise ValueError("Для записи нужна отдельная БД ЛКС")
+    local_dsn = validate_lks_write_dsn(settings.lks_db_dsn.get_secret_value())
     engine = create_async_engine(local_dsn)
     client = TandemClient()
     try:
@@ -30,10 +29,11 @@ async def _sync(*, resume: bool = False) -> None:
             raise ValueError("В источнике нет актуального расписания")
         first_day, day = bounds
         sessions = async_sessionmaker(engine, expire_on_commit=False)
-        async with sessions() as session:
-            while day >= first_day:
-                start = max(day - timedelta(days=settings.allowed_period_days - 1), first_day)
-                scope = f"all:{start.isoformat()}:{day.isoformat()}"
+        while day >= first_day:
+            start = max(day - timedelta(days=settings.allowed_period_days - 1), first_day)
+            scope = f"all:{start.isoformat()}:{day.isoformat()}"
+            # Для каждого периода открываем отдельную сессию, чтобы не держать соединение на весь цикл.
+            async with sessions() as session:
                 existing = None
                 if resume:
                     async with session.begin():
@@ -55,7 +55,7 @@ async def _sync(*, resume: bool = False) -> None:
                 else:
                     snapshot = await sync_all_schedule_snapshot(reader, session, start, day)
                     print(f"Период {start} — {day}: снимок {snapshot}", flush=True)
-                day = start - timedelta(days=1)
+            day = start - timedelta(days=1)
     finally:
         await client.close()
         await engine.dispose()
@@ -63,6 +63,7 @@ async def _sync(*, resume: bool = False) -> None:
 
 def main() -> None:
     """Запустить загрузку расписания из командной строки."""
+    configure_logging(settings.log_level)
     parser = argparse.ArgumentParser(description="Загрузить актуальное расписание Тандема")
     parser.add_argument("--resume", action="store_true", help="пропустить готовые периоды после прерывания")
     args = parser.parse_args()

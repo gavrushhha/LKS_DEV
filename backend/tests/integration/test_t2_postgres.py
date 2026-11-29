@@ -5,8 +5,9 @@ import os
 import subprocess
 import sys
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from unittest.mock import AsyncMock
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from pydantic import SecretStr
@@ -24,10 +25,11 @@ from scripts import refresh_schedule, sync_all_schedule, sync_dictionaries, sync
 from scripts.refresh_schedule import delete_old_snapshots
 
 
-@pytest.mark.parametrize("database", ["unisirius", "nsisirius", "UNISIRIUS"])
+@pytest.mark.parametrize("database", ["", "unisirius", "nsisirius", "UNISIRIUS"])
 def test_scripts_reject_tandem_target(monkeypatch: pytest.MonkeyPatch, database: str) -> None:
     """Скрипты отказываются записывать в базы Тандема до открытия соединения."""
-    monkeypatch.setattr(settings, "lks_db_dsn", SecretStr(f"postgresql+asyncpg://user@localhost/{database}"))
+    dsn = "" if not database else f"postgresql+asyncpg://user@localhost/{database}"
+    monkeypatch.setattr(settings, "lks_db_dsn", SecretStr(dsn))
     calls = (
         lambda: sync_all_schedule._sync(),
         lambda: sync_dictionaries._sync(),
@@ -42,15 +44,18 @@ def test_scripts_reject_tandem_target(monkeypatch: pytest.MonkeyPatch, database:
 @pytest.mark.integration
 def test_migrations_and_sync_on_postgres() -> None:
     """Миграции, PostgreSQL upsert, публикация и очистка неактивного снимка."""
-    dsn = os.getenv("LKS_T2_TEST_DSN")
+    dsn = os.getenv("LKS_T2_TEST_DSN") or (
+        os.getenv("LKS_DB_DSN") if os.getenv("LKS_RUN_INTEGRATION") == "1" else ""
+    )
     if not dsn:
-        pytest.skip("Укажите LKS_T2_TEST_DSN для отдельной тестовой БД lks_t2_fresh_test")
+        pytest.skip("Укажите LKS_T2_TEST_DSN или LKS_RUN_INTEGRATION=1 с LKS_DB_DSN")
     url = make_url(dsn)
-    if url.database != "lks_t2_fresh_test" or url.drivername != "postgresql+asyncpg":
-        pytest.fail("Тест разрешён только для PostgreSQL базы lks_t2_fresh_test")
+    if url.drivername != "postgresql+asyncpg" or (url.database or "").lower() in {"unisirius", "nsisirius"}:
+        pytest.fail("Тест разрешён только для отдельной PostgreSQL БД ЛКС")
     env = os.environ.copy()
     env["LKS_DB_DSN"] = dsn
-    subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], env=env, check=True)
+    backend_dir = Path(__file__).resolve().parents[2]
+    subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], cwd=backend_dir, env=env, check=True)
 
     async def check() -> None:
         engine = create_async_engine(dsn)
@@ -66,7 +71,8 @@ def test_migrations_and_sync_on_postgres() -> None:
                     Group(id="1", title="after", short_title=None, archived=False)
                 ]
                 await sync_dictionary_page(reader, session, "group")
-                assert (await session.get(ScheduleGroup, "1")).title == "after"
+                group = await session.get(ScheduleGroup, "1")
+                assert group is not None and group.title == "after"
                 await session.rollback()
             row = {
                 "id": 1,
@@ -90,6 +96,8 @@ def test_migrations_and_sync_on_postgres() -> None:
             source = AsyncMock()
             source.fetch_all.return_value = [row]
             day = date(2026, 12, 7)
+            day_scope = f"all:{day.isoformat()}:{day.isoformat()}"
+            stuck_loading_id = uuid4()
             async with sessions() as session:
                 first = await sync_all_schedule_snapshot(source, session, day, day)
                 second = await sync_all_schedule_snapshot(source, session, day, day)
@@ -97,12 +105,26 @@ def test_migrations_and_sync_on_postgres() -> None:
                     old = await session.get(ScheduleSnapshot, UUID(first))
                     assert old is not None
                     old.completed_at = datetime.now(UTC) - timedelta(days=8)
+                    session.add(
+                        ScheduleSnapshot(
+                            id=stuck_loading_id,
+                            scope=day_scope,
+                            status="loading",
+                            started_at=datetime.now(UTC) - timedelta(days=8),
+                        )
+                    )
                 async with session.begin():
                     await delete_old_snapshots(session, datetime.now(UTC) - timedelta(days=7))
                 assert await session.get(ScheduleSnapshot, UUID(first)) is None
+                assert await session.get(ScheduleSnapshot, stuck_loading_id) is None
                 assert await session.get(ScheduleSnapshot, UUID(second)) is not None
-                assert await session.scalar(select(ActiveScheduleSnapshot.snapshot_id)) is not None
+                assert await session.scalar(
+                    select(ActiveScheduleSnapshot.snapshot_id).where(
+                        ActiveScheduleSnapshot.scope == day_scope
+                    )
+                ) == UUID(second)
             concurrent_day = date(2026, 12, 8)
+            concurrent_scope = f"all:{concurrent_day.isoformat()}:{concurrent_day.isoformat()}"
             concurrent_source = AsyncMock()
             concurrent_source.fetch_all.return_value = [{**row, "date_p": concurrent_day}]
 
@@ -114,6 +136,13 @@ def test_migrations_and_sync_on_postgres() -> None:
 
             published = await asyncio.gather(publish(), publish())
             assert len(set(published)) == 2
+            async with sessions() as session:
+                active_concurrent = await session.scalar(
+                    select(ActiveScheduleSnapshot.snapshot_id).where(
+                        ActiveScheduleSnapshot.scope == concurrent_scope
+                    )
+                )
+                assert active_concurrent in {UUID(item) for item in published}
         finally:
             await engine.dispose()
 

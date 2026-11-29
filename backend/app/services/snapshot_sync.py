@@ -1,10 +1,12 @@
 """Загрузка ограниченного снимка расписания в БД ЛКС."""
 
+import asyncio
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import insert
+from sqlalchemy import DateTime, Uuid, bindparam, insert, text
+from sqlalchemy.dialects.postgresql import Insert as PostgresInsert
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -37,16 +39,53 @@ class IncompleteSnapshotError(ValueError):
     """Объём ответа не позволяет доказать полноту снимка."""
 
 
+def _normalize_utc(value: datetime) -> datetime:
+    """Привести наивное время к UTC для безопасного сравнения."""
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def _is_newer_snapshot(current: ScheduleSnapshot | None, candidate: ScheduleSnapshot) -> bool:
+    """Проверить, что публикуемый снимок новее текущего активного снимка."""
+    if current is None:
+        return True
+    return (_normalize_utc(current.started_at), str(current.id)) < (
+        _normalize_utc(candidate.started_at),
+        str(candidate.id),
+    )
+
+
+def _build_pg_active_upsert(scope: str, snapshot: ScheduleSnapshot) -> PostgresInsert:
+    """Сформировать PostgreSQL upsert активного указателя без отката к более старому снимку."""
+    # Текстовый EXISTS избегает потери префикса схемы в FROM внутри on_conflict_do_update у SQLAlchemy.
+    newer_than_active = text(
+        "EXISTS (SELECT 1 FROM education.schedule_snapshot ss "
+        "WHERE ss.id = education.active_schedule_snapshot.snapshot_id "
+        "AND (ss.started_at, ss.id) < (:candidate_started_at, :candidate_snapshot_id))"
+    ).bindparams(
+        bindparam("candidate_started_at", value=snapshot.started_at, type_=DateTime(timezone=True)),
+        bindparam("candidate_snapshot_id", value=snapshot.id, type_=Uuid(as_uuid=True)),
+    )
+    stmt = postgres_insert(ActiveScheduleSnapshot).values(scope=scope, snapshot_id=snapshot.id)
+    return stmt.on_conflict_do_update(
+        index_elements=["scope"],
+        set_={"snapshot_id": snapshot.id},
+        where=newer_than_active,
+    )
+
+
 def _write_snapshot(
     session: Session,
     scope: str,
     entries: list[SnapshotScheduleEntry],
     links: list[tuple[str, str, str]] | None = None,
+    started_at: datetime | None = None,
 ) -> str:
     """Записать снимок и переключить указатель внутри транзакции вызывающего кода."""
     snapshot_id = uuid4()
-    now = datetime.now(UTC)
-    session.add(ScheduleSnapshot(id=snapshot_id, scope=scope, status="loading", started_at=now))
+    effective_started_at = started_at or datetime.now(UTC)
+    session.add(
+        ScheduleSnapshot(id=snapshot_id, scope=scope, status="loading", started_at=effective_started_at)
+    )
     session.flush()
     for entry in entries:
         entry.snapshot_id = snapshot_id
@@ -79,16 +118,15 @@ def _write_snapshot(
     snapshot.status = "ready"
     snapshot.completed_at = datetime.now(UTC)
     if session.get_bind().dialect.name == "postgresql":
-        stmt = postgres_insert(ActiveScheduleSnapshot).values(scope=scope, snapshot_id=snapshot_id)
-        session.execute(
-            stmt.on_conflict_do_update(index_elements=["scope"], set_={"snapshot_id": snapshot_id})
-        )
+        session.execute(_build_pg_active_upsert(scope, snapshot))
     else:
         active = session.get(ActiveScheduleSnapshot, scope)
         if active is None:
             session.add(ActiveScheduleSnapshot(scope=scope, snapshot_id=snapshot_id))
         else:
-            active.snapshot_id = snapshot_id
+            current = session.get(ScheduleSnapshot, active.snapshot_id)
+            if _is_newer_snapshot(current, snapshot):
+                active.snapshot_id = snapshot_id
     session.flush()
     return str(snapshot_id)
 
@@ -142,6 +180,7 @@ async def sync_schedule_snapshot(
 ) -> str:
     """Загрузить полную ограниченную выборку и атомарно заменить снимок данной области."""
     logger.info("schedule_snapshot_started", filter_kind=kind)
+    started_at = datetime.now(UTC)
     rows = await _fetch_complete_range(reader, kind, source_id, date_from, date_to)
     fetched_at = datetime.now(UTC)
     entries = [_entry(row, fetched_at) for row in rows]
@@ -157,7 +196,7 @@ async def sync_schedule_snapshot(
         )
     scope = f"{kind}:{source_id}:{date_from.isoformat()}:{date_to.isoformat()}"
     async with session.begin():
-        snapshot_id = await session.run_sync(_write_snapshot, scope, entries, links)
+        snapshot_id = await session.run_sync(_write_snapshot, scope, entries, links, started_at)
     logger.info("schedule_snapshot_synced", filter_kind=kind, entries_count=len(entries))
     return snapshot_id
 
@@ -255,23 +294,28 @@ async def sync_all_schedule_snapshot(
             snapshot.status = "ready"
             snapshot.completed_at = datetime.now(UTC)
             if session.get_bind().dialect.name == "postgresql":
-                stmt = postgres_insert(ActiveScheduleSnapshot).values(scope=scope, snapshot_id=snapshot_id)
-                await session.execute(
-                    stmt.on_conflict_do_update(index_elements=["scope"], set_={"snapshot_id": snapshot_id})
-                )
+                await session.execute(_build_pg_active_upsert(scope, snapshot))
             else:
                 active = await session.get(ActiveScheduleSnapshot, scope)
                 if active is None:
                     session.add(ActiveScheduleSnapshot(scope=scope, snapshot_id=snapshot_id))
                 else:
-                    active.snapshot_id = snapshot_id
-    except Exception:
-        try:
+                    current = await session.get(ScheduleSnapshot, active.snapshot_id)
+                    if _is_newer_snapshot(current, snapshot):
+                        active.snapshot_id = snapshot_id
+    except BaseException:
+
+        async def _mark_failed() -> None:
+            if hasattr(session, "in_transaction") and session.in_transaction():
+                await session.rollback()
             async with session.begin():
-                snapshot = await session.get(ScheduleSnapshot, snapshot_id)
-                if snapshot is not None:
-                    snapshot.status = "failed"
-        except Exception as status_error:
+                failed_snapshot = await session.get(ScheduleSnapshot, snapshot_id)
+                if failed_snapshot is not None:
+                    failed_snapshot.status = "failed"
+
+        try:
+            await asyncio.shield(_mark_failed())
+        except BaseException as status_error:
             logger.warning("snapshot_failure_status_unavailable", error_type=type(status_error).__name__)
         raise
     return str(snapshot_id)

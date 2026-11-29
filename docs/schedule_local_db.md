@@ -1,11 +1,14 @@
 # Локальная БД расписания
 
 Тестовая БД `lks_schedule_dev` работает в контейнере `lks-test-postgres` на DEV-сервере.
-Источник `unisirius` используется только для чтения. Таблицы создаются миграциями Alembic.
+Источник `unisirius` используется только для чтения. Таблицы создаются единой миграцией
+Alembic `20261127_01` в PostgreSQL-схеме `education`.
 
 Справочники: `schedule_group` — академические группы, `schedule_teacher` — преподаватели,
 `schedule_room` — аудитории, `schedule_discipline` — дисциплины. Их `source_id`
-соответствует идентификатору записи в Тандеме.
+соответствует идентификатору записи в Тандеме. Для числовой курсорной пагинации в
+`dictionary_read.py` на каждом из четырёх справочников создан функциональный индекс
+`ix_{table}_numeric_id` по `(CAST(source_id AS BIGINT), source_id)`.
 
 `schedule_snapshot` хранит состояние загрузки периода, `active_schedule_snapshot` —
 указатель на опубликованную версию, `snapshot_schedule_entry` — занятия. Таблицы
@@ -66,4 +69,4 @@ erDiagram
 | `schedule_room` | `source_id`, `number`, `title`, `building_source_id` |
 | `schedule_discipline` | `source_id`, `title`, `number`, `user_code`, `source_guid` |
 
-Названия учебных потоков в локальном справочнике пока не сохраняются. Диаграмма отражает миграции до `20261128_04` и модели текущего проекта.
+Названия учебных потоков в локальном справочнике пока не сохраняются. Диаграмма отражает миграцию `20261127_01` (схема `education` и функциональные индексы `CAST(source_id AS BIGINT)`) и текущие модели проекта. Очистка устаревших неактивных снимков со статусами `ready`, `failed` и зависших `loading` выполняется функцией `delete_old_snapshots` в `scripts/refresh_schedule.py`.

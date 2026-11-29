@@ -19,7 +19,9 @@ from app.source.tandem.dictionary_reader import Group, RegistryElement, Room, Te
 
 
 async def test_dictionary_records_are_saved_and_updated():
-    engine = create_engine("sqlite:///:memory:")
+    engine = create_engine(
+        "sqlite:///:memory:", execution_options={"schema_translate_map": {"education": None}}
+    )
     for table in (
         ScheduleGroup.__table__,
         ScheduleRoom.__table__,
@@ -50,7 +52,9 @@ async def test_dictionary_records_are_saved_and_updated():
 
 
 async def test_sync_page_persists_and_returns_cursor():
-    engine = create_engine("sqlite:///:memory:")
+    engine = create_engine(
+        "sqlite:///:memory:", execution_options={"schema_translate_map": {"education": None}}
+    )
     ScheduleGroup.__table__.create(engine)
     with Session(engine) as db:
 

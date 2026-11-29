@@ -1,7 +1,8 @@
 """Тесты модуля snapshot_sync."""
 
+import asyncio
 from contextlib import asynccontextmanager
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
@@ -32,7 +33,9 @@ from app.source.tandem.schedule_reader import TandemScheduleReader
 
 @pytest.fixture
 def db():
-    engine = create_engine("sqlite:///:memory:")
+    engine = create_engine(
+        "sqlite:///:memory:", execution_options={"schema_translate_map": {"education": None}}
+    )
 
     @event.listens_for(engine, "connect")
     def enable_foreign_keys(connection, _record):
@@ -240,3 +243,104 @@ async def test_all_schedule_failure_keeps_previous_snapshot(db, monkeypatch):
         await sync_all_schedule_snapshot(reader, AsyncSessionAdapter(), date(2026, 12, 7), date(2026, 12, 7))
     assert str(db.get(ActiveScheduleSnapshot, scope).snapshot_id) == previous_id
     assert db.query(ScheduleSnapshot).filter_by(status="failed").count() == 1
+
+
+async def test_cancelled_all_schedule_sync_marks_snapshot_failed_and_reraises(db, monkeypatch):
+    """Переводить отменённый снимок в failed и пробрасывать CancelledError."""
+
+    class AsyncSessionAdapter:
+        def get_bind(self):
+            return db.get_bind()
+
+        def add(self, value):
+            db.add(value)
+
+        @asynccontextmanager
+        async def begin(self):
+            with db.begin():
+                yield
+
+        async def execute(self, statement, values=None):
+            return db.execute(statement) if values is None else db.execute(statement, values)
+
+        async def get(self, model, key):
+            return db.get(model, key)
+
+        def in_transaction(self):
+            return db.in_transaction()
+
+        async def rollback(self):
+            db.rollback()
+
+    monkeypatch.setattr("app.services.snapshot_sync._LIMIT", 2)
+    reader = AsyncMock(spec=TandemScheduleReader)
+    reader.fetch_all.side_effect = [[row(), {**row(), "id": 124}], asyncio.CancelledError()]
+    with pytest.raises(asyncio.CancelledError):
+        await sync_all_schedule_snapshot(reader, AsyncSessionAdapter(), date(2026, 12, 7), date(2026, 12, 7))
+    assert db.query(ScheduleSnapshot).filter_by(status="failed").count() == 1
+    assert db.query(ScheduleSnapshot).filter_by(status="loading").count() == 0
+    assert db.get(ActiveScheduleSnapshot, "all:2026-12-07:2026-12-07") is None
+
+
+def test_older_started_write_snapshot_does_not_overwrite_newer_active(db):
+    """Не позволять более старому _write_snapshot перезаписать активный снимок нового запуска."""
+    scope = "group:1:2026-12-07:2026-12-07"
+    t1 = datetime.now(UTC)
+    t2 = t1 + timedelta(seconds=5)
+    with db.begin():
+        newer_id = _write_snapshot(db, scope, [_entry(row(), t2)], started_at=t2)
+    with db.begin():
+        older_id = _write_snapshot(db, scope, [_entry(row(), t1)], started_at=t1)
+    assert older_id != newer_id
+    assert str(db.get(ActiveScheduleSnapshot, scope).snapshot_id) == newer_id
+
+
+async def test_older_all_schedule_sync_does_not_overwrite_newer_active_snapshot(db, monkeypatch):
+    """Не позволять более раннему sync_all_schedule_snapshot откатить указатель после более нового."""
+
+    class AsyncSessionAdapter:
+        def get_bind(self):
+            return db.get_bind()
+
+        def add(self, value):
+            db.add(value)
+
+        @asynccontextmanager
+        async def begin(self):
+            with db.begin():
+                yield
+
+        async def execute(self, statement, values=None):
+            return db.execute(statement) if values is None else db.execute(statement, values)
+
+        async def get(self, model, key):
+            return db.get(model, key)
+
+    day = date(2026, 12, 7)
+    scope = f"all:{day.isoformat()}:{day.isoformat()}"
+    monkeypatch.setattr("app.services.snapshot_sync._LIMIT", 2)
+
+    older_started = asyncio.Event()
+    release_older = asyncio.Event()
+
+    async def older_fetch_all(*_args, **_kwargs):
+        older_started.set()
+        await release_older.wait()
+        return [row()]
+
+    older_reader = AsyncMock(spec=TandemScheduleReader)
+    older_reader.fetch_all.side_effect = older_fetch_all
+    newer_reader = AsyncMock(spec=TandemScheduleReader)
+    newer_reader.fetch_all.return_value = [{**row(), "id": 124}]
+
+    older_task = asyncio.create_task(
+        sync_all_schedule_snapshot(older_reader, AsyncSessionAdapter(), day, day)
+    )
+    await older_started.wait()
+    await asyncio.sleep(0.01)
+    newer_id = await sync_all_schedule_snapshot(newer_reader, AsyncSessionAdapter(), day, day)
+    release_older.set()
+    older_id = await older_task
+
+    assert older_id != newer_id
+    assert str(db.get(ActiveScheduleSnapshot, scope).snapshot_id) == newer_id

@@ -5,8 +5,9 @@ from pathlib import Path
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import create_engine, inspect, text
 
+from app.models.base import Base
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleRoom, ScheduleTeacher
 from app.models.schedule_snapshot import (
     ActiveScheduleSnapshot,
@@ -47,7 +48,11 @@ def load_revision(filename):
 def test_migrations_create_expected_columns_and_are_reversible():
     first = load_revision("20261127_01_schedule_snapshot.py")
     assert first.down_revision is None
-    engine = create_engine("sqlite:///:memory:")
+    assert Base.metadata.schema == "education"
+    assert all(table.schema == "education" for table in Base.metadata.tables.values())
+    engine = create_engine(
+        "sqlite:///:memory:", execution_options={"schema_translate_map": {"education": None}}
+    )
     with engine.begin() as connection:
         context = MigrationContext.configure(connection)
         with Operations.context(context):
@@ -55,10 +60,18 @@ def test_migrations_create_expected_columns_and_are_reversible():
         inspector = inspect(connection)
         assert set(inspector.get_table_names()) == {model.__tablename__ for model in MODELS}
         for model in MODELS:
+            assert model.__table__.schema == "education"
             columns = {column["name"] for column in inspector.get_columns(model.__tablename__)}
             assert columns == set(model.__table__.columns.keys())
             pk = set(inspector.get_pk_constraint(model.__tablename__)["constrained_columns"])
             assert pk == {column.name for column in model.__table__.primary_key.columns}
+        indexes = dict(
+            connection.execute(text("SELECT name, sql FROM sqlite_master WHERE type = 'index'")).all()
+        )
+        for table in ("schedule_group", "schedule_room", "schedule_teacher", "schedule_discipline"):
+            index_name = f"ix_{table}_numeric_id"
+            assert index_name in indexes
+            assert "CAST(source_id AS BIGINT)" in indexes[index_name]
         with Operations.context(context):
             first.downgrade()
         assert inspect(connection).get_table_names() == []
