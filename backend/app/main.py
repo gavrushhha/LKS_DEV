@@ -25,6 +25,7 @@ from app.core.errors import problem_response, register_exception_handlers
 from app.core.logging import configure_logging, get_logger
 from app.core.schedule_cache import ScheduleCache
 from app.core.schedule_snapshot_store import RedisScheduleSnapshotStore
+from app.core.schedule_source_status_store import RedisScheduleSourceStatusStore
 from app.repositories.schedule_repository import ScheduleRepository
 from app.services.lks_schedule_source import LksScheduleSource
 from app.services.schedule_circuit_breaker import ScheduleCircuitBreaker
@@ -64,13 +65,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     app.state.redis = Redis.from_url(
         settings.redis_dsn.get_secret_value(),
+        decode_responses=True,
         socket_connect_timeout=0.5,
         socket_timeout=0.5,
         retry=Retry(NoBackoff(), 0),
     )
     # Клиент Тандема создаётся сразу, но пул подключается лениво при первом обращении
     app.state.schedule_snapshots = RedisScheduleSnapshotStore(app.state.redis)
-    app.state.schedule_breaker = ScheduleCircuitBreaker()
+    app.state.schedule_source_status = RedisScheduleSourceStatusStore(app.state.redis)
+    app.state.schedule_breaker = ScheduleCircuitBreaker(status_store=app.state.schedule_source_status)
     app.state.tandem_client = TandemClient()
     app.state.schedule_service = None
     if settings.app_env == "dev" and settings.schedule_mock_enabled:

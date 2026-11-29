@@ -1,6 +1,6 @@
 """Расписание — чтение снимков Т2 в БД ЛКС с кэшированием."""
 
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
@@ -13,6 +13,7 @@ from app.schemas.schedule import ScheduleEntry, ScheduleList, SourceStatus
 from app.services.schedule_service import ScheduleService
 
 router = APIRouter(prefix="/schedule", tags=["Schedule"])
+source_status_router = APIRouter(prefix="/schedule", tags=["System"])
 
 
 @router.get(
@@ -145,9 +146,24 @@ async def list_bell_schedules() -> list[dict[str, object]]:
     raise NotImplementedError
 
 
-@router.get("/source-status", response_model=SourceStatus, summary="Состояние источника расписания")
-async def get_source_status(response: Response) -> SourceStatus:
-    """Диагностика источника: режим, лаг, признак устаревания (ТЗ, 5.5)."""
-    status = SourceStatus.from_settings()
+@source_status_router.get(
+    "/source-status",
+    response_model=SourceStatus,
+    response_model_exclude_unset=True,
+    operation_id="getScheduleSourceStatus",
+    summary="Состояние источника расписания",
+    description=(
+        "Диагностика для фронтенда и мониторинга: режим доступа к источнику, время последнего\n"
+        "успешного чтения, отставание, признак устаревания данных."
+    ),
+    response_description="Состояние источника",
+)
+async def get_source_status(request: Request, response: Response) -> SourceStatus:
+    """Возвращает последнее известное состояние источника расписания."""
     response.headers["Cache-Control"] = "no-store"
-    return status
+    fields: dict[str, str] | None = await request.app.state.schedule_source_status.load()
+
+    if fields is None:
+        return SourceStatus(mode=settings.tandem_mode)
+
+    return SourceStatus.from_stored_fields(fields, now=datetime.now(UTC))
