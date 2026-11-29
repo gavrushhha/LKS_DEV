@@ -72,8 +72,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     # Клиент Тандема создаётся сразу, но пул подключается лениво при первом обращении
     app.state.schedule_snapshots = RedisScheduleSnapshotStore(app.state.redis)
-    app.state.schedule_source_status = RedisScheduleSourceStatusStore(app.state.redis)
-    app.state.schedule_breaker = ScheduleCircuitBreaker(status_store=app.state.schedule_source_status)
+    # Статус синхронизации отделён от старых меток HTTP-чтения ЛКС.
+    app.state.schedule_source_status = RedisScheduleSourceStatusStore(
+        app.state.redis, key=f"schedule:sync-source-status:v1:{settings.tandem_mode}"
+    )
+    # Этот breaker защищает чтение ЛКС. Метки чтения Тандема должны поступать из синхронизации Т2.
+    app.state.schedule_breaker = ScheduleCircuitBreaker()
+    app.state.schedule_status_repository = ScheduleRepository(app.state.schedule_db_sessions)
     app.state.tandem_client = TandemClient()
     app.state.schedule_service = None
     if settings.app_env == "dev" and settings.schedule_mock_enabled:

@@ -2,7 +2,7 @@
 
 import argparse
 import asyncio
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.core.config import settings
 from app.core.logging import configure_logging
 from app.core.schedule_cache import ScheduleCache, create_schedule_cache_redis
+from app.core.schedule_source_status_store import SNAPSHOT_STATUS_KEY, RedisScheduleSourceStatusStore
 from app.models.schedule_snapshot import ActiveScheduleSnapshot, ScheduleSnapshot
 from app.services.snapshot_sync import sync_all_schedule_snapshot
 from app.source.tandem.client import TandemClient
@@ -24,7 +25,10 @@ async def _sync(*, resume: bool = False) -> None:
     client = TandemClient()
     redis = create_schedule_cache_redis()
     cache = ScheduleCache(redis)
+    attempted_at = datetime.now(UTC)
+    status = RedisScheduleSourceStatusStore(redis, key=SNAPSHOT_STATUS_KEY, attempted_at=attempted_at)
     try:
+        await status.record_attempt(attempted_at)
         await client.connect()
         reader = TandemScheduleReader(client)
         bounds = await reader.fetch_bounds()
@@ -56,9 +60,16 @@ async def _sync(*, resume: bool = False) -> None:
                 if existing is not None:
                     print(f"Период {start} — {day}: уже загружен", flush=True)
                 else:
-                    snapshot = await sync_all_schedule_snapshot(reader, session, start, day, cache=cache)
+                    snapshot = await sync_all_schedule_snapshot(
+                        reader, session, start, day, cache=cache, status_store=status
+                    )
                     print(f"Период {start} — {day}: снимок {snapshot}", flush=True)
             day = start - timedelta(days=1)
+    except BaseException:
+        await asyncio.shield(
+            status.record_failure(datetime.now(UTC), "Синхронизация общего расписания не завершена")
+        )
+        raise
     finally:
         await redis.aclose()
         await client.close()

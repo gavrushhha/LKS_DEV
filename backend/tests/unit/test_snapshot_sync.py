@@ -513,3 +513,29 @@ async def test_older_all_schedule_sync_does_not_overwrite_newer_active_snapshot(
 
     assert older_id != newer_id
     assert str(db.get(ActiveScheduleSnapshot, scope).snapshot_id) == newer_id
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_sync_status_success_requires_committed_publication(db, fails):
+    reader = AsyncMock(spec=TandemScheduleReader)
+    reader.fetch_all_consistent_page.return_value = ([], "1:2:")
+    status = AsyncMock()
+    day = date(2026, 12, 7)
+
+    async def committed_success(at, *, data_as_of):
+        assert not db.in_transaction()
+        assert at == data_as_of
+        with Session(db.get_bind()) as observer:
+            active = observer.get(ActiveScheduleSnapshot, f"all:{day}:{day}")
+            assert active is not None
+            assert observer.get(ScheduleSnapshot, active.snapshot_id).completed_at is not None
+
+    status.record_success.side_effect = committed_success
+    if fails:
+        reader.fetch_all_consistent_page.side_effect = ConnectionError("Источник недоступен")
+        with pytest.raises(ConnectionError):
+            await sync_all_schedule_snapshot(reader, _CacheSyncSession(db), day, day, status_store=status)
+        status.record_success.assert_not_awaited()
+    else:
+        await sync_all_schedule_snapshot(reader, _CacheSyncSession(db), day, day, status_store=status)
+        status.record_success.assert_awaited_once()
