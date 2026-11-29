@@ -57,6 +57,25 @@ class ScheduleRepository:
         """Принять фабрику сессий общего пула БД ЛКС."""
         self._sessions = sessions
 
+    async def read_publication_time(self) -> datetime | None:
+        """Получить время публикации самого нового активного общего снимка all."""
+        async with self._sessions() as session:
+            return await session.scalar(
+                select(ScheduleSnapshot.completed_at)
+                .join(
+                    ActiveScheduleSnapshot,
+                    (ActiveScheduleSnapshot.snapshot_id == ScheduleSnapshot.id)
+                    & (ActiveScheduleSnapshot.scope == ScheduleSnapshot.scope),
+                )
+                .where(
+                    ScheduleSnapshot.scope.like("all:%"),
+                    ScheduleSnapshot.status == "ready",
+                    ScheduleSnapshot.completed_at.is_not(None),
+                )
+                .order_by(ScheduleSnapshot.started_at.desc(), ScheduleSnapshot.id.desc())
+                .limit(1)
+            )
+
     async def read_page(
         self,
         *,

@@ -11,6 +11,7 @@ from app.core.errors import PROBLEM_CONTENT_TYPE, ApiError
 from app.core.schedule_deps import get_schedule_service
 from app.schemas.schedule import ScheduleEntry, ScheduleList, SourceStatus
 from app.services.schedule_service import ScheduleService
+from app.services.snapshot_source_status import read_snapshot_source_status
 
 router = APIRouter(prefix="/schedule", tags=["Schedule"])
 source_status_router = APIRouter(prefix="/schedule", tags=["System"])
@@ -124,7 +125,12 @@ async def get_schedule(
             "Источник расписания недоступен",
         ) from exc
 
-    response.headers["X-Data-Stale"] = "true" if result.is_stale else "false"
+    is_stale = result.is_stale
+    if settings.tandem_mode == "snapshot":
+        # Известный сбой синхронизации делает прежний снимок резервным и до 24 часов.
+        sync_status = await request.app.state.schedule_source_status.load()
+        is_stale = is_stale or bool(sync_status and sync_status.get("last_error"))
+    response.headers["X-Data-Stale"] = "true" if is_stale else "false"
     return result.schedule
 
 
@@ -162,6 +168,11 @@ async def get_source_status(request: Request, response: Response) -> SourceStatu
     """Возвращает последнее известное состояние источника расписания."""
     response.headers["Cache-Control"] = "no-store"
     fields: dict[str, str] | None = await request.app.state.schedule_source_status.load()
+
+    if settings.tandem_mode == "snapshot":
+        return await read_snapshot_source_status(
+            request.app.state.schedule_status_repository, fields, now=datetime.now(UTC)
+        )
 
     if fields is None:
         return SourceStatus(mode=settings.tandem_mode)

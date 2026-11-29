@@ -146,6 +146,7 @@ async def test_schedule_from_t2_and_cache(monkeypatch, db_schema) -> None:
     )
     monkeypatch.setattr(settings, "app_env", "dev")
     monkeypatch.setattr(settings, "schedule_mock_enabled", False)
+    monkeypatch.setattr(settings, "tandem_mode", "snapshot")
     monkeypatch.setattr(settings, "schedule_db_schema", db_schema)
     monkeypatch.setattr(settings, "lks_db_dsn", SecretStr(dsn))
     monkeypatch.setattr(
@@ -238,6 +239,14 @@ async def test_schedule_from_t2_and_cache(monkeypatch, db_schema) -> None:
                 assert second.status_code == 200
                 assert second.json()["items"][0]["id"] != page.json()["items"][0]["id"]
                 assert all(command == "SELECT" for command in statements)
+                status = await client.get("/api/v1/schedule/source-status")
+                assert status.status_code == 200
+                publication = status.json()["last_success_at"]
+                assert status.json()["mode"] == "snapshot"
+                assert status.json()["is_stale"] is False
+                assert "last_attempt_at" not in status.json()
+                repeated_status = await client.get("/api/v1/schedule/source-status")
+                assert repeated_status.json()["last_success_at"] == publication
                 if db_schema == "education":
                     # Обновление должно сработать до TTL через настоящий рабочий метод публикации Т2.
                     assert await app.state.redis.ttl(keys[0]) > 0
@@ -273,15 +282,20 @@ async def test_schedule_from_t2_and_cache(monkeypatch, db_schema) -> None:
                 reread = await client.get("/api/v1/schedule", params=PARAMS, headers=HEADERS)
                 assert reread.status_code == 200
                 assert len(statements) > before
-                # Нет опубликованного снимка — 503, а не фиктивное пустое расписание.
+                # Нет опубликованного снимка — используем резервную выборку Redis.
                 async with app.state.schedule_db_sessions() as session, session.begin():
                     await session.execute(
                         delete(ActiveScheduleSnapshot).where(ActiveScheduleSnapshot.scope.in_(scopes))
                     )
                 await app.state.redis.delete(keys[0])
                 missing = await client.get("/api/v1/schedule", params=PARAMS, headers=HEADERS)
+                assert missing.status_code == 200
+                assert missing.headers["X-Data-Stale"] == "true"
+                assert missing.json() == reread.json()
+                await app.state.redis.delete(f"snapshot:{keys[0]}")
+                missing = await client.get("/api/v1/schedule", params=PARAMS, headers=HEADERS)
                 assert missing.status_code == 503
-                assert missing.json()["code"] == "schedule_snapshot_missing"
+                assert missing.json()["code"] == "schedule_source_unavailable"
                 assert await app.state.redis.exists(keys[0]) == 0
         finally:
             event.remove(app.state.db.sync_engine, "before_cursor_execute", record_sql)

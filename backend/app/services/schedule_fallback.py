@@ -54,6 +54,12 @@ async def read_schedule_with_fallback(
     except SOURCE_UNAVAILABLE_ERRORS:
         snapshot = await snapshots.load(cache_key) if cache_key is not None else None
         return from_snapshot_or_raise(snapshot)
+    except ApiError as exc:
+        if exc.status_code != 503 or exc.code != "schedule_snapshot_missing":
+            raise
+        # Отсутствие покрытия одной выборки не означает сбой подключения ко всей БД.
+        snapshot = await snapshots.load(cache_key) if cache_key is not None else None
+        return from_snapshot_or_raise(snapshot)
 
     if cache_key is not None:
         await snapshots.save(cache_key, schedule)
