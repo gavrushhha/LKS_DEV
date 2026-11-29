@@ -148,6 +148,7 @@ async def read_schedule_snapshot(
     *,
     after_date: date | None = None,
     after_id: str | None = None,
+    expected_snapshot_id: str | None = None,
     limit: int = 200,
 ) -> SnapshotResult | None:
     """Прочитать готовый снимок по точной области; None означает отсутствие снимка."""
@@ -158,7 +159,14 @@ async def read_schedule_snapshot(
     if date_to < date_from or (date_to - date_from).days >= settings.allowed_period_days:
         raise ValueError("Недопустимый период расписания")
     scope = f"{kind}:{source_id}:{date_from.isoformat()}:{date_to.isoformat()}"
-    return await _read_scope(session, scope, after_date=after_date, after_id=after_id, limit=limit)
+    return await _read_scope(
+        session,
+        scope,
+        after_date=after_date,
+        after_id=after_id,
+        expected_snapshot_id=expected_snapshot_id,
+        limit=limit,
+    )
 
 
 async def read_all_schedule_snapshot(
@@ -168,6 +176,7 @@ async def read_all_schedule_snapshot(
     *,
     after_date: date | None = None,
     after_id: str | None = None,
+    expected_snapshot_id: str | None = None,
     limit: int = 200,
 ) -> SnapshotResult | None:
     """Прочитать полный готовый снимок за точный период."""
@@ -178,6 +187,7 @@ async def read_all_schedule_snapshot(
         f"all:{date_from.isoformat()}:{date_to.isoformat()}",
         after_date=after_date,
         after_id=after_id,
+        expected_snapshot_id=expected_snapshot_id,
         limit=limit,
     )
 
@@ -188,10 +198,13 @@ async def _read_scope(
     *,
     after_date: date | None = None,
     after_id: str | None = None,
+    expected_snapshot_id: str | None = None,
     limit: int = 200,
 ) -> SnapshotResult | None:
     """Прочитать опубликованный снимок указанной области."""
     _validate_pagination(after_date, after_id, limit)
+    if after_date is not None and not expected_snapshot_id:
+        raise ValueError("Для продолжения чтения требуется ID снимка")
     snapshot_stmt = (
         select(ScheduleSnapshot)
         .join(ActiveScheduleSnapshot, ActiveScheduleSnapshot.snapshot_id == ScheduleSnapshot.id)
@@ -207,6 +220,8 @@ async def _read_scope(
     snapshot = (await session.execute(snapshot_stmt)).scalar_one_or_none()
     if snapshot is None:
         return None
+    if expected_snapshot_id is not None and str(snapshot.id) != expected_snapshot_id:
+        raise ValueError("Снимок изменился; начните чтение заново")
     assert snapshot.completed_at is not None
 
     entries_stmt = (

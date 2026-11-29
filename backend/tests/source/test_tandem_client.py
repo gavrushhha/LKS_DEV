@@ -1,6 +1,7 @@
 """Тесты модуля tandem_client."""
 
 import asyncio
+from collections import deque
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -9,10 +10,24 @@ from pydantic import SecretStr
 from app.source.tandem.client import TandemClient
 
 
-def test_request_budget_is_per_client():
-    first, second = TandemClient(), TandemClient()
-    first._requests.append(1.0)
-    assert not second._requests
+def test_request_metrics_available():
+    from app.source.tandem.client import request_metrics
+
+    assert request_metrics()["tandem_requests_total"] >= 0
+
+
+async def test_budget_shared_and_waits(monkeypatch):
+    from app.source.tandem import client as module
+
+    monkeypatch.setattr(module, "_requests", deque())
+    monkeypatch.setattr(module.settings, "tandem_budget_rpm", 1)
+    clock = iter([0.0, 0.0, 61.0])
+    monkeypatch.setattr(module, "monotonic", lambda: next(clock))
+    sleep = AsyncMock()
+    monkeypatch.setattr(module.asyncio, "sleep", sleep)
+    assert module._try_reserve_request()
+    await module._wait_for_capacity()
+    sleep.assert_awaited_once_with(60.0)
 
 
 async def test_concurrent_connect_creates_only_one_pool(monkeypatch):
@@ -51,6 +66,27 @@ async def test_failed_close_retains_pool_for_retry():
 async def test_fetch_requires_connection():
     with pytest.raises(RuntimeError, match="не подключён"):
         await TandemClient().fetch("SELECT 1")
+
+
+async def test_fetch_waits_for_budget_before_acquiring_pool(monkeypatch):
+    from app.source.tandem import client as module
+
+    waiting = asyncio.Event()
+    release = asyncio.Event()
+
+    async def wait_for_capacity():
+        waiting.set()
+        await release.wait()
+
+    monkeypatch.setattr(module, "_wait_for_capacity", wait_for_capacity)
+    client = TandemClient()
+    client._pool = MagicMock()
+    task = asyncio.create_task(client.fetch("SELECT 1"))
+    await waiting.wait()
+    client._pool.acquire.assert_not_called()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
 
 
 async def test_fetch_uses_read_only_transaction_and_returns_dicts():

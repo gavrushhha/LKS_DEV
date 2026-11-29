@@ -11,6 +11,17 @@ from app.source.tandem.client import TandemClient
 from app.source.tandem.schedule_reader import TandemScheduleReader
 
 
+async def test_consistent_empty_page_keeps_marker():
+    client = AsyncMock(spec=TandemClient)
+    client.fetch.return_value = [{"id": None, "_source_snapshot": "10:11:"}]
+    rows, marker = await TandemScheduleReader(client).fetch_all_consistent_page(
+        date(2026, 12, 7), date(2026, 12, 7), after_date=date(2026, 12, 7)
+    )
+    assert rows == []
+    assert marker == "10:11:"
+    assert "pg_current_snapshot()" in client.fetch.await_args.args[0]
+
+
 async def test_fetch_bounds_rejects_datetime():
     client = AsyncMock(spec=TandemClient)
     client.fetch.return_value = [{"first_date": datetime(2026, 1, 1), "last_date": date(2026, 1, 2)}]

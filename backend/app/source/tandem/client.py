@@ -2,6 +2,7 @@
 
 import asyncio
 from collections import deque
+from threading import Lock
 from time import monotonic
 from typing import Any
 
@@ -11,6 +12,45 @@ from app.core.config import settings
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
+_budget_lock = Lock()
+_requests: deque[float] = deque()
+_requests_total = 0
+
+
+def request_metrics() -> dict[str, int]:
+    """Возвращает количество разрешённых запросов текущего процесса."""
+    with _budget_lock:
+        return {"tandem_requests_total": _requests_total}
+
+
+async def _wait_for_capacity() -> None:
+    """Ожидает свободную квоту до получения соединения."""
+    budget = min(settings.tandem_budget_rpm, 60)
+    if budget < 1:
+        raise ValueError("Бюджет запросов должен быть положительным")
+    while True:
+        with _budget_lock:
+            now = monotonic()
+            while _requests and _requests[0] <= now - 60:
+                _requests.popleft()
+            if len(_requests) < budget:
+                return
+            delay = max(0.001, 60 - (now - _requests[0]))
+        await asyncio.sleep(delay)
+
+
+def _try_reserve_request() -> bool:
+    """Атомарно занимает доступное место в бюджете."""
+    global _requests_total
+    with _budget_lock:
+        now = monotonic()
+        while _requests and _requests[0] <= now - 60:
+            _requests.popleft()
+        if len(_requests) >= min(settings.tandem_budget_rpm, 60):
+            return False
+        _requests.append(now)
+        _requests_total += 1
+        return True
 
 
 class TandemClient:
@@ -25,7 +65,6 @@ class TandemClient:
     def __init__(self) -> None:
         self._pool: Any | None = None
         self._lifecycle_lock = asyncio.Lock()
-        self._requests: deque[float] = deque()
 
     async def connect(self) -> None:
         """Создать отдельный пул для чтения данных источника."""
@@ -61,18 +100,16 @@ class TandemClient:
         """Выполнить запрос в транзакции только для чтения."""
         if self._pool is None:
             raise RuntimeError("Пул Тандема не подключён")
-        now = monotonic()
-        while self._requests and self._requests[0] <= now - 60:
-            self._requests.popleft()
-        self._requests.append(now)
-        if len(self._requests) > settings.tandem_budget_rpm:
-            logger.warning("tandem_query_budget_exceeded", count=len(self._requests))
-        async with self._pool.acquire(timeout=2) as connection:
-            async with connection.transaction(isolation="read_committed", readonly=True):
-                rows = await connection.fetch(
-                    query, *args, timeout=settings.tandem_statement_timeout_ms / 1000
-                )
-        return [dict(row) for row in rows]
+        while True:
+            await _wait_for_capacity()
+            async with self._pool.acquire(timeout=2) as connection:
+                if not _try_reserve_request():
+                    continue
+                async with connection.transaction(isolation="read_committed", readonly=True):
+                    rows = await connection.fetch(
+                        query, *args, timeout=settings.tandem_statement_timeout_ms / 1000
+                    )
+                return [dict(row) for row in rows]
 
     @property
     def mode(self) -> str:

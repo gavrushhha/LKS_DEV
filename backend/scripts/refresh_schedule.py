@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 from datetime import UTC, date, datetime, timedelta
+from time import monotonic
 
 from sqlalchemy import and_, delete, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -77,15 +78,25 @@ async def refresh_schedule_once() -> int:
         periods = sorted({period for scope in scopes if (period := _period(scope)) and period[1] >= cutoff})
         await client.connect()
         reader = TandemScheduleReader(client)
-        if not periods:
-            # При чистом старте без готовых снимков инициализируем текущие и будущие периоды из Тандема.
-            bounds = await reader.fetch_bounds()
-            if bounds is None or bounds[1] < cutoff:
-                logger.info("schedule_refresh_no_bounds")
-                return 0
+        bounds = await reader.fetch_bounds()
+        if bounds is not None and bounds[1] >= cutoff:
             first_day, last_day = bounds
-            periods = _split_periods(max(first_day, cutoff), last_day, settings.allowed_period_days)
-            logger.info("schedule_refresh_bootstrap", periods_count=len(periods))
+            cursor = max(first_day, cutoff)
+            missing = []
+            for first, last in periods:
+                if first > cursor:
+                    missing.extend(
+                        _split_periods(
+                            cursor, min(first - timedelta(days=1), last_day), settings.allowed_period_days
+                        )
+                    )
+                cursor = max(cursor, last + timedelta(days=1))
+            if cursor <= last_day:
+                missing.extend(_split_periods(cursor, last_day, settings.allowed_period_days))
+            periods = sorted(set(periods + missing))
+        if not periods:
+            logger.info("schedule_refresh_no_bounds")
+            return 0
         for first, last in periods:
             async with sessions() as session:
                 await sync_all_schedule_snapshot(reader, session, first, last)
@@ -102,19 +113,23 @@ async def run_forever(interval: int) -> None:
     if interval < 60:
         raise ValueError("Интервал должен быть не меньше 60 секунд")
     while True:
+        started = monotonic()
         try:
             count = await refresh_schedule_once()
             logger.info("schedule_refresh_completed", periods_count=count)
         except Exception as exc:
             logger.warning("schedule_refresh_failed", error_type=type(exc).__name__)
-        await asyncio.sleep(interval)
+        elapsed = monotonic() - started
+        if elapsed >= interval:
+            logger.warning("schedule_refresh_interval_exceeded", elapsed_seconds=elapsed)
+        await asyncio.sleep(max(0, interval - elapsed))
 
 
 def main() -> None:
     """Запустить периодическое обновление расписания."""
     configure_logging(settings.log_level)
     parser = argparse.ArgumentParser(description="Обновлять локальные снимки расписания")
-    parser.add_argument("--interval", type=int, default=3600, help="интервал после обновления, секунды")
+    parser.add_argument("--interval", type=int, default=900, help="интервал после обновления, секунды")
     args = parser.parse_args()
     asyncio.run(run_forever(args.interval))
 

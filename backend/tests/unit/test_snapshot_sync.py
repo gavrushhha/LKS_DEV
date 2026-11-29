@@ -201,7 +201,10 @@ async def test_all_schedule_pages_publish_only_after_last_page(db, monkeypatch):
 
     monkeypatch.setattr("app.services.snapshot_sync._LIMIT", 2)
     reader = AsyncMock(spec=TandemScheduleReader)
-    reader.fetch_all.side_effect = [[row(), {**row(), "id": 124}], [{**row(), "id": 125}]]
+    reader.fetch_all_consistent_page.side_effect = [
+        ([row(), {**row(), "id": 124}], "1:2:"),
+        ([{**row(), "id": 125}], "1:2:"),
+    ]
     result = await sync_all_schedule_snapshot(
         reader, AsyncSessionAdapter(), date(2026, 12, 7), date(2026, 12, 7)
     )
@@ -209,7 +212,7 @@ async def test_all_schedule_pages_publish_only_after_last_page(db, monkeypatch):
     assert str(active.snapshot_id) == result
     assert db.query(SnapshotScheduleEntry).count() == 3
     assert db.query(SnapshotEntryAcademicGroup).count() == 3
-    assert reader.fetch_all.await_args_list[1].kwargs["after_id"] == 124
+    assert reader.fetch_all_consistent_page.await_args_list[1].kwargs["after_id"] == 124
 
 
 async def test_all_schedule_failure_keeps_previous_snapshot(db, monkeypatch):
@@ -238,11 +241,22 @@ async def test_all_schedule_failure_keeps_previous_snapshot(db, monkeypatch):
         previous_id = _write_snapshot(db, scope, [_entry(row(), datetime.now(UTC))])
     monkeypatch.setattr("app.services.snapshot_sync._LIMIT", 2)
     reader = AsyncMock(spec=TandemScheduleReader)
-    reader.fetch_all.side_effect = [[row(), {**row(), "id": 124}], RuntimeError("source unavailable")]
+    reader.fetch_all_consistent_page.side_effect = [
+        ([row(), {**row(), "id": 124}], "1:2:"),
+        RuntimeError("source unavailable"),
+    ]
     with pytest.raises(RuntimeError, match="source unavailable"):
         await sync_all_schedule_snapshot(reader, AsyncSessionAdapter(), date(2026, 12, 7), date(2026, 12, 7))
     assert str(db.get(ActiveScheduleSnapshot, scope).snapshot_id) == previous_id
     assert db.query(ScheduleSnapshot).filter_by(status="failed").count() == 1
+    db.rollback()
+    reader.fetch_all_consistent_page.side_effect = [
+        ([row(), {**row(), "id": 124}], "1:2:"),
+        ([{**row(), "id": 125}], "1:3:"),
+    ]
+    with pytest.raises(ValueError, match="Источник изменился"):
+        await sync_all_schedule_snapshot(reader, AsyncSessionAdapter(), date(2026, 12, 7), date(2026, 12, 7))
+    assert str(db.get(ActiveScheduleSnapshot, scope).snapshot_id) == previous_id
 
 
 async def test_cancelled_all_schedule_sync_marks_snapshot_failed_and_reraises(db, monkeypatch):
@@ -274,7 +288,10 @@ async def test_cancelled_all_schedule_sync_marks_snapshot_failed_and_reraises(db
 
     monkeypatch.setattr("app.services.snapshot_sync._LIMIT", 2)
     reader = AsyncMock(spec=TandemScheduleReader)
-    reader.fetch_all.side_effect = [[row(), {**row(), "id": 124}], asyncio.CancelledError()]
+    reader.fetch_all_consistent_page.side_effect = [
+        ([row(), {**row(), "id": 124}], "1:2:"),
+        asyncio.CancelledError(),
+    ]
     with pytest.raises(asyncio.CancelledError):
         await sync_all_schedule_snapshot(reader, AsyncSessionAdapter(), date(2026, 12, 7), date(2026, 12, 7))
     assert db.query(ScheduleSnapshot).filter_by(status="failed").count() == 1
@@ -326,12 +343,12 @@ async def test_older_all_schedule_sync_does_not_overwrite_newer_active_snapshot(
     async def older_fetch_all(*_args, **_kwargs):
         older_started.set()
         await release_older.wait()
-        return [row()]
+        return [row()], "1:2:"
 
     older_reader = AsyncMock(spec=TandemScheduleReader)
-    older_reader.fetch_all.side_effect = older_fetch_all
+    older_reader.fetch_all_consistent_page.side_effect = older_fetch_all
     newer_reader = AsyncMock(spec=TandemScheduleReader)
-    newer_reader.fetch_all.return_value = [{**row(), "id": 124}]
+    newer_reader.fetch_all_consistent_page.return_value = ([{**row(), "id": 124}], "1:2:")
 
     older_task = asyncio.create_task(
         sync_all_schedule_snapshot(older_reader, AsyncSessionAdapter(), day, day)

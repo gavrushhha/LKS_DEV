@@ -239,8 +239,14 @@ async def sync_all_schedule_snapshot(
             values.clear()
 
     try:
+        source_marker: str | None = None
         while True:
-            rows = await reader.fetch_all(date_from, date_to, after_date=cursor_date, after_id=cursor_id)
+            rows, marker = await reader.fetch_all_consistent_page(
+                date_from, date_to, after_date=cursor_date, after_id=cursor_id
+            )
+            if source_marker is not None and marker != source_marker:
+                raise ValueError("Источник изменился во время загрузки; снимок не опубликован")
+            source_marker = marker
             if not rows:
                 await save_buffer()
                 break

@@ -241,11 +241,35 @@ async def test_snapshot_pagination_and_entry_id_filtered_links(db):
         day2,
         after_date=page1.next_cursor[0],
         after_id=page1.next_cursor[1],
+        expected_snapshot_id=page1.snapshot_id,
         limit=2,
     )
     assert page2 is not None
     assert [entry.source_id for entry in page2.entries] == ["3"]
     assert page2.next_cursor is None
+
+    replacement = ScheduleSnapshot(
+        id=uuid4(),
+        scope=group_scope,
+        status="ready",
+        started_at=datetime.now(UTC),
+        completed_at=datetime.now(UTC),
+    )
+    db.add(replacement)
+    db.flush()
+    db.get(ActiveScheduleSnapshot, group_scope).snapshot_id = replacement.id
+    db.commit()
+    with pytest.raises(ValueError, match="Снимок изменился"):
+        await read_schedule_snapshot(
+            adapter,
+            "group",
+            1,
+            day1,
+            day2,
+            after_date=page1.next_cursor[0],
+            after_id=page1.next_cursor[1],
+            expected_snapshot_id=page1.snapshot_id,
+        )
 
     all_page1 = await read_all_schedule_snapshot(adapter, day1, day2, limit=1)
     assert all_page1 is not None

@@ -296,7 +296,7 @@ async def test_refresh_schedule_once_updates_existing_active_periods(monkeypatch
         refresh_schedule, "async_sessionmaker", lambda *_args, **_kwargs: session_factory_with_scopes
     )
     reader = MagicMock()
-    reader.fetch_bounds = AsyncMock()
+    reader.fetch_bounds = AsyncMock(return_value=(current_start, current_end + timedelta(days=5)))
     monkeypatch.setattr(refresh_schedule, "TandemScheduleReader", MagicMock(return_value=reader))
     sync_mock = AsyncMock(return_value="snap")
     delete_mock = AsyncMock()
@@ -305,9 +305,15 @@ async def test_refresh_schedule_once_updates_existing_active_periods(monkeypatch
 
     count = await refresh_schedule.refresh_schedule_once()
 
-    assert count == 1
-    reader.fetch_bounds.assert_not_called()
-    sync_mock.assert_awaited_once_with(reader, created_sessions[1], current_start, current_end)
+    assert count == 2
+    reader.fetch_bounds.assert_awaited_once()
+    assert sync_mock.await_args_list[0].args == (reader, created_sessions[1], current_start, current_end)
+    assert sync_mock.await_args_list[1].args == (
+        reader,
+        created_sessions[2],
+        current_end + timedelta(days=1),
+        current_end + timedelta(days=5),
+    )
     delete_mock.assert_awaited_once()
     assert all(session.closed for session in created_sessions)
     client.close.assert_awaited_once()

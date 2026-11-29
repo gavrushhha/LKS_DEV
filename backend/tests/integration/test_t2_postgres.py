@@ -94,7 +94,7 @@ def test_migrations_and_sync_on_postgres() -> None:
                 "lesson_type_codes": [],
             }
             source = AsyncMock()
-            source.fetch_all.return_value = [row]
+            source.fetch_all_consistent_page.return_value = ([row], "1:2:")
             day = date(2026, 12, 7)
             day_scope = f"all:{day.isoformat()}:{day.isoformat()}"
             stuck_loading_id = uuid4()
@@ -126,7 +126,10 @@ def test_migrations_and_sync_on_postgres() -> None:
             concurrent_day = date(2026, 12, 8)
             concurrent_scope = f"all:{concurrent_day.isoformat()}:{concurrent_day.isoformat()}"
             concurrent_source = AsyncMock()
-            concurrent_source.fetch_all.return_value = [{**row, "date_p": concurrent_day}]
+            concurrent_source.fetch_all_consistent_page.return_value = (
+                [{**row, "date_p": concurrent_day}],
+                "1:2:",
+            )
 
             async def publish() -> str:
                 async with sessions() as session:
