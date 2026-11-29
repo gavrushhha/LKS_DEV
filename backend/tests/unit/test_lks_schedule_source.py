@@ -1,0 +1,274 @@
+"""Проверки адаптера Т2 на настоящих SQL-выборках из тестовой БД."""
+
+import asyncio
+from contextlib import asynccontextmanager
+from datetime import UTC, date, datetime
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import create_engine, event
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
+
+from app.core.config import settings
+from app.core.errors import ApiError
+from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleRoom, ScheduleTeacher
+from app.models.schedule_snapshot import (
+    ActiveScheduleSnapshot,
+    ScheduleSnapshot,
+    SnapshotEntryAcademicGroup,
+    SnapshotEntryDiscipline,
+    SnapshotEntryRoom,
+    SnapshotEntryStudyGroup,
+    SnapshotEntryTeacher,
+    SnapshotScheduleEntry,
+)
+from app.repositories.schedule_repository import ScheduleRepository
+from app.services.lks_schedule_source import LksScheduleSource
+
+START, END = date(2026, 11, 30), date(2026, 12, 2)
+SCOPE = "all:2026-11-01:2026-12-31"
+
+
+def seed(db, scope=SCOPE, started_at=None):
+    """Создать готовую версию расписания в структуре таблиц Т2."""
+    snapshot_id = uuid4()
+    db.add(
+        ScheduleSnapshot(
+            id=snapshot_id,
+            scope=scope,
+            status="ready",
+            started_at=started_at or datetime(2026, 11, 29, tzinfo=UTC),
+            completed_at=datetime(2026, 11, 29, 10, tzinfo=UTC),
+        )
+    )
+    db.flush()
+    for entry_id, day, group, teacher, room, lesson in (
+        ("1", START, "10", "20", "30", "lecture"),
+        ("2", date(2026, 12, 1), "10", "21", "31", "practice"),
+        ("3", END, "10", "20", "30", "lecture"),
+        ("4", START, "11", "21", "31", "practice"),
+        ("5", date(2026, 12, 7), "10", "20", "30", "lecture"),
+    ):
+        db.add(
+            SnapshotScheduleEntry(
+                snapshot_id=snapshot_id,
+                source_id=entry_id,
+                lesson_date=day,
+                pair_number=1,
+                week_parity="odd",
+                lesson_type=lesson,
+                start_minutes=540,
+                end_minutes=630,
+            )
+        )
+        db.flush()
+        db.add_all(
+            [
+                SnapshotEntryAcademicGroup(snapshot_id=snapshot_id, entry_id=entry_id, group_id=group),
+                SnapshotEntryTeacher(snapshot_id=snapshot_id, entry_id=entry_id, teacher_id=teacher),
+                SnapshotEntryRoom(snapshot_id=snapshot_id, entry_id=entry_id, room_id=room),
+                SnapshotEntryDiscipline(snapshot_id=snapshot_id, entry_id=entry_id, discipline_id="40"),
+            ]
+        )
+    active = db.get(ActiveScheduleSnapshot, scope)
+    if active is None:
+        db.add(ActiveScheduleSnapshot(scope=scope, snapshot_id=snapshot_id))
+    else:
+        active.snapshot_id = snapshot_id
+    db.commit()
+    return snapshot_id
+
+
+@pytest.fixture
+def local_source():
+    """Создать локальную БД с таблицами Т2 и адаптер асинхронной сессии."""
+    engine = create_engine(
+        "sqlite:///:memory:", execution_options={"schema_translate_map": {"education": None}}
+    )
+
+    @event.listens_for(engine, "connect")
+    def register_functions(connection, _record):
+        connection.create_function(
+            "concat_ws", -1, lambda sep, *values: sep.join(str(v) for v in values if v is not None)
+        )
+
+    for model in (
+        ScheduleSnapshot,
+        SnapshotScheduleEntry,
+        ActiveScheduleSnapshot,
+        SnapshotEntryAcademicGroup,
+        SnapshotEntryTeacher,
+        SnapshotEntryRoom,
+        SnapshotEntryDiscipline,
+        SnapshotEntryStudyGroup,
+        ScheduleGroup,
+        ScheduleTeacher,
+        ScheduleRoom,
+        ScheduleDiscipline,
+    ):
+        model.__table__.create(engine)
+    with Session(engine) as db:
+        db.add_all(
+            [
+                ScheduleGroup(source_id="10", title="ИОП-ИТ-24/1"),
+                ScheduleGroup(source_id="11", title="ИОП-ИТ-24/2"),
+                ScheduleTeacher(source_id="20", last_name="Иванов", first_name="Иван"),
+                ScheduleTeacher(source_id="21", last_name="Петрова"),
+                ScheduleRoom(source_id="30", number="101"),
+                ScheduleRoom(source_id="31", title="Лаборатория"),
+                ScheduleDiscipline(source_id="40", title="Математика"),
+            ]
+        )
+        seed(db)
+
+        class SessionAdapter:
+            async def scalars(self, statement):
+                return db.scalars(statement)
+
+            async def execute(self, statement):
+                return db.execute(statement)
+
+        @asynccontextmanager
+        async def sessions():
+            yield SessionAdapter()
+
+        yield db, LksScheduleSource(ScheduleRepository(sessions))
+    engine.dispose()
+
+
+async def fetch(source, **changes):
+    """Прочитать обычную выборку группы с дополнительными параметрами."""
+    return await source.fetch(**({"date_from": START, "date_to": END, "group_id": "10"} | changes))
+
+
+async def test_maps_real_t2_ids_names_and_times(local_source):
+    """Преобразовать строки и справочники Т2 без тестовых UUID."""
+    _, source = local_source
+    result = await fetch(source)
+    assert [entry.id for entry in result.items] == ["1", "2", "3"]
+    first = result.items[0]
+    assert first.group.id == "10" and first.group.name == "ИОП-ИТ-24/1"
+    assert first.teacher.name == "Иванов Иван"
+    assert first.room.name == "101"
+    assert first.discipline.name == "Математика"
+    assert (first.starts_at, first.ends_at) == ("09:00", "10:30")
+    assert first.source.system == "tandem" and first.source.fetched_at is not None
+
+
+async def test_combined_filters_apply_before_pagination(local_source):
+    """Отфильтровать период и все признаки до применения LIMIT."""
+    _, source = local_source
+    options = {"teacher_id": "20", "room_id": "30", "lesson_type": "lecture", "limit": 1}
+    first = await fetch(source, **options)
+    second = await fetch(source, **options, cursor=first.meta.next_cursor)
+    assert [e.id for e in first.items] == ["1"]
+    assert [e.id for e in second.items] == ["3"]
+    assert second.meta.next_cursor is None
+
+
+async def test_empty_selection_is_distinct_from_missing_snapshot(local_source):
+    """Вернуть пустой успех лишь при наличии готового покрывающего снимка."""
+    db, source = local_source
+    assert (await fetch(source, group_id="99")).items == []
+    db.query(ActiveScheduleSnapshot).delete()
+    db.commit()
+    with pytest.raises(ApiError) as error:
+        await fetch(source)
+    assert error.value.status_code == 503
+    assert error.value.code == "schedule_snapshot_missing"
+
+
+async def test_snapshot_must_cover_whole_period(local_source):
+    """Не выдавать частичный период как полное расписание."""
+    _, source = local_source
+    with pytest.raises(ApiError) as error:
+        await fetch(source, date_to=date(2027, 1, 1))
+    assert error.value.code == "schedule_snapshot_missing"
+
+
+async def test_cursor_is_bound_to_filters_and_snapshot(local_source):
+    """Отклонить чужой курсор и продолжение после смены активной версии."""
+    db, source = local_source
+    first = await fetch(source, limit=1)
+    with pytest.raises(ValueError, match="Курсор"):
+        await fetch(source, group_id="11", cursor=first.meta.next_cursor)
+    seed(db, started_at=datetime(2026, 11, 29, 12, tzinfo=UTC))
+    with pytest.raises(ApiError) as error:
+        await fetch(source, cursor=first.meta.next_cursor)
+    assert error.value.status_code == 409
+
+
+async def test_student_requires_personal_snapshot(local_source):
+    """Не подменять личную выборку студента общим расписанием."""
+    db, source = local_source
+    with pytest.raises(ApiError) as error:
+        await fetch(source, group_id=None, student_id="77")
+    assert error.value.code == "schedule_snapshot_missing"
+    seed(db, scope="student:77:2026-11-01:2026-12-31")
+    assert (await fetch(source, student_id="77")).items
+
+
+@pytest.mark.parametrize("value", ["bad", "001", "0", "-1", "9167180b-d48f-4a43-8c7d-34f1ff25c7ee"])
+async def test_real_ids_are_validated(local_source, value):
+    """Не использовать UUID заглушки или некорректный ID в Т2."""
+    _, source = local_source
+    with pytest.raises(ValueError, match="ID"):
+        await fetch(source, group_id=value)
+
+
+@pytest.mark.parametrize("field", ["pair_number", "week_parity"])
+async def test_unknown_required_field_is_not_invented(local_source, field):
+    """Сообщить о неполных данных вместо выдуманной пары или периодичности."""
+    db, source = local_source
+    row = db.query(SnapshotScheduleEntry).filter_by(source_id="1").one()
+    setattr(row, field, None)
+    db.commit()
+    with pytest.raises(ApiError) as error:
+        await fetch(source)
+    assert error.value.code == "schedule_data_incomplete"
+
+
+async def test_multiple_references_require_unambiguous_projection(local_source):
+    """Не потерять второго преподавателя при преобразовании в одиночную ссылку."""
+    db, source = local_source
+    snapshot_id = db.query(ActiveScheduleSnapshot).one().snapshot_id
+    db.add(SnapshotEntryTeacher(snapshot_id=snapshot_id, entry_id="1", teacher_id="21"))
+    db.commit()
+    with pytest.raises(ApiError) as error:
+        await fetch(source)
+    assert error.value.code == "schedule_projection_ambiguous"
+    assert (await fetch(source, teacher_id="20")).items[0].teacher.id == "20"
+
+
+async def test_no_cancelled_history_is_reported_explicitly(local_source):
+    """Не обещать историю отмен, которую Т2 пока не сохраняет."""
+    _, source = local_source
+    with pytest.raises(ApiError) as error:
+        await fetch(source, include_cancelled=True)
+    assert error.value.status_code == 501
+
+
+async def test_database_error_returns_service_unavailable():
+    """Скрыть внутренности ошибки БД за общей ошибкой 503."""
+    repository = AsyncMock(spec=ScheduleRepository)
+    repository.read_page.side_effect = SQLAlchemyError("Секретные подробности соединения")
+    with pytest.raises(ApiError) as error:
+        await fetch(LksScheduleSource(repository))
+    assert error.value.code == "schedule_source_unavailable"
+    assert error.value.detail is None
+
+
+async def test_database_wait_is_bounded(monkeypatch):
+    """Ограничить ожидание источника, включая получение соединения из пула."""
+    monkeypatch.setattr(settings, "schedule_source_timeout_seconds", 0.001)
+    repository = AsyncMock(spec=ScheduleRepository)
+
+    async def delayed(**kwargs):
+        await asyncio.sleep(1)
+
+    repository.read_page.side_effect = delayed
+    with pytest.raises(ApiError) as error:
+        await fetch(LksScheduleSource(repository))
+    assert error.value.status_code == 503

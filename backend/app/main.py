@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from redis.asyncio import Redis
 from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 
@@ -23,8 +23,14 @@ from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.errors import problem_response, register_exception_handlers
 from app.core.logging import configure_logging, get_logger
+from app.core.schedule_cache import ScheduleCache
 from app.core.schedule_snapshot_store import RedisScheduleSnapshotStore
+from app.repositories.schedule_repository import ScheduleRepository
+from app.services.lks_schedule_source import LksScheduleSource
 from app.services.schedule_circuit_breaker import ScheduleCircuitBreaker
+from app.services.schedule_service import ScheduleService
+from app.source.mock.schedule import MockScheduleSource
+from app.source.tandem.client import TandemClient
 
 configure_logging(settings.log_level)
 logger = get_logger(__name__)
@@ -49,31 +55,44 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info("app_started", env=settings.app_env, tandem_mode=settings.tandem_mode)
     app.state.rabbitmq = None
     app.state.rabbitmq_lock = asyncio.Lock()
-
-    async with Redis.from_url(
+    app.state.db = create_async_engine(settings.lks_db_dsn.get_secret_value(), pool_pre_ping=True)
+    app.state.db_sessions = async_sessionmaker(app.state.db, expire_on_commit=False)
+    # Старые снимки Т2 развёрнуты в public; настройка действует только на чтение расписания.
+    app.state.schedule_db_sessions = async_sessionmaker(
+        app.state.db.execution_options(schema_translate_map={"education": settings.schedule_db_schema}),
+        expire_on_commit=False,
+    )
+    app.state.redis = Redis.from_url(
         settings.redis_dsn.get_secret_value(),
-        decode_responses=True,
-        socket_connect_timeout=1,
-        socket_timeout=1,
+        socket_connect_timeout=0.5,
+        socket_timeout=0.5,
         retry=Retry(NoBackoff(), 0),
-    ) as redis:
-        app.state.redis = redis
-        app.state.schedule_snapshots = RedisScheduleSnapshotStore(redis)
-        app.state.schedule_breaker = ScheduleCircuitBreaker()
-
-        app.state.db = create_async_engine(settings.lks_db_dsn.get_secret_value(), pool_pre_ping=True)
-        tandem_dsn = settings.tandem_db_dsn.get_secret_value()
-        app.state.tandem = create_async_engine(tandem_dsn, pool_pre_ping=True) if tandem_dsn else None
-        try:
-            yield
-        finally:
-            if app.state.rabbitmq is not None:
-                await app.state.rabbitmq.close()
-            await app.state.db.dispose()
-            if app.state.tandem is not None:
-                await app.state.tandem.dispose()
-
-    logger.info("app_stopped")
+    )
+    # Клиент Тандема создаётся сразу, но пул подключается лениво при первом обращении
+    app.state.schedule_snapshots = RedisScheduleSnapshotStore(app.state.redis)
+    app.state.schedule_breaker = ScheduleCircuitBreaker()
+    app.state.tandem_client = TandemClient()
+    app.state.schedule_service = None
+    if settings.app_env == "dev" and settings.schedule_mock_enabled:
+        app.state.schedule_service = ScheduleService(
+            MockScheduleSource(), ScheduleCache(app.state.redis), settings.schedule_cache_ttl_seconds
+        )
+    elif not settings.schedule_mock_enabled:
+        app.state.schedule_service = ScheduleService(
+            LksScheduleSource(ScheduleRepository(app.state.schedule_db_sessions)),
+            ScheduleCache(app.state.redis),
+            settings.schedule_cache_ttl_seconds,
+            access_scope="lks:snapshot:all:v1",
+        )
+    try:
+        yield
+    finally:
+        if app.state.rabbitmq is not None:
+            await app.state.rabbitmq.close()
+        await app.state.redis.aclose()
+        await app.state.db.dispose()
+        await app.state.tandem_client.close()
+        logger.info("app_stopped")
 
 
 app = LKSApp(
