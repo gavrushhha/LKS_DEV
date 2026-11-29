@@ -11,7 +11,6 @@ import structlog
 from fastapi import FastAPI, Request
 from pydantic import BaseModel
 from redis.asyncio import Redis
-from redis.asyncio import Redis
 from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
 from sqlalchemy.ext.asyncio import create_async_engine
