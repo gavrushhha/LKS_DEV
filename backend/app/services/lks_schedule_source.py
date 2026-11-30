@@ -15,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.core.config import settings
 from app.core.errors import ApiError
 from app.core.logging import get_logger
+from app.core.schedule_sort import DEFAULT_SCHEDULE_SORT, parse_schedule_sort
 from app.models.schedule_snapshot import SnapshotScheduleEntry
 from app.repositories.schedule_repository import ScheduleRepository
 from app.schemas.common import PageMeta, Ref
@@ -97,8 +98,8 @@ def _entry(
         parity = "every"
     else:
         raise ApiError(503, "schedule_data_incomplete", "В Т2 не определено чередование недель занятия")
-    if row.pair_number is None:
-        raise ApiError(503, "schedule_data_incomplete", "В Т2 не определён номер пары")
+    if row.pair_number is None or not 1 <= row.pair_number <= 10:
+        raise ApiError(503, "schedule_data_incomplete", "В Т2 не определён допустимый номер пары")
     return ScheduleEntry(
         id=row.source_id,
         date=row.lesson_date,
@@ -137,6 +138,7 @@ class LksScheduleSource:
         include_cancelled: bool = False,
         limit: int = 50,
         cursor: str | None = None,
+        sort: str = DEFAULT_SCHEDULE_SORT,
     ) -> ScheduleList:
         """Получить страницу Т2, сохранив ID и привязав курсор к версии снимка."""
         filters = {
@@ -161,6 +163,7 @@ class LksScheduleSource:
             raise ValueError("Размер страницы должен быть от 1 до 200")
         if include_cancelled:
             raise ApiError(501, "not_implemented", "Т2 не хранит удалённые из источника отменённые занятия")
+        parse_schedule_sort(sort)
         selection = hashlib.sha256(
             json.dumps(
                 {
@@ -168,6 +171,7 @@ class LksScheduleSource:
                     "date_from": date_from.isoformat(),
                     "date_to": date_to.isoformat(),
                     "lesson_type": lesson_type,
+                    **({"sort": sort} if sort != DEFAULT_SCHEDULE_SORT else {}),
                 },
                 sort_keys=True,
                 separators=(",", ":"),
@@ -189,6 +193,7 @@ class LksScheduleSource:
                         (position.snapshot_ids or (position.snapshot_id,)) if position else None
                     ),
                     after=(position.day, position.pair_number, position.entry_id) if position else None,
+                    sort=sort,
                 )
         except (SQLAlchemyError, OSError, TimeoutError) as exc:
             logger.warning("schedule_lks_read_failed", error_type=type(exc).__name__)

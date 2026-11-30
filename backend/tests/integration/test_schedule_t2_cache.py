@@ -249,6 +249,44 @@ async def test_schedule_from_t2_and_cache(monkeypatch, db_schema) -> None:
                 assert second.status_code == 200
                 assert second.json()["items"][0]["id"] != page.json()["items"][0]["id"]
                 assert all(command == "SELECT" for command in statements)
+                # Оба представления используют одну выборку и не теряют занятия на границах страниц.
+                grouped_params = PARAMS | {"view": "by_day", "limit": "1", "sort": "-date,-pair_number"}
+                grouped_ids = []
+                grouped_cursor = None
+                for _ in range(4):
+                    page_params = grouped_params | ({"cursor": grouped_cursor} if grouped_cursor else {})
+                    keys.append(
+                        build_schedule_cache_key(
+                            **key_parameters,
+                            view="by_day",
+                            limit=1,
+                            sort="-date,-pair_number",
+                            cursor=grouped_cursor,
+                        )
+                    )
+                    grouped = await client.get("/api/v1/schedule", params=page_params, headers=HEADERS)
+                    assert grouped.status_code == 200, grouped.text
+                    for day in grouped.json()["items"]:
+                        assert all(item["date"] == day["date"] for item in day["items"])
+                        grouped_ids.extend(item["id"] for item in day["items"])
+                    before_conditional = len(statements)
+                    unchanged = await client.get(
+                        "/api/v1/schedule",
+                        params=page_params,
+                        headers=HEADERS | {"If-None-Match": grouped.headers["ETag"]},
+                    )
+                    assert unchanged.status_code == 304 and unchanged.content == b""
+                    assert len(statements) == before_conditional
+                    grouped_cursor = grouped.json()["meta"]["next_cursor"]
+                    if grouped_cursor is None:
+                        break
+                assert grouped_ids == [item["id"] for item in reversed(first.json()["items"])]
+                wrong_sort = await client.get(
+                    "/api/v1/schedule",
+                    params=PARAMS | {"cursor": cursor, "sort": "-date"},
+                    headers=HEADERS,
+                )
+                assert wrong_sort.status_code == 400
                 status = await client.get("/api/v1/schedule/source-status")
                 assert status.status_code == 200
                 publication = status.json()["last_success_at"]

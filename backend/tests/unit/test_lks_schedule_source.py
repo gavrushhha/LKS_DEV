@@ -349,3 +349,66 @@ async def test_database_wait_is_bounded(monkeypatch):
     with pytest.raises(ApiError) as error:
         await fetch(LksScheduleSource(repository))
     assert error.value.status_code == 503
+
+
+@pytest.mark.parametrize(
+    ("sort", "expected"),
+    [
+        ("date,pair_number", ["2", "1", "3", "6"]),
+        ("date,-pair_number", ["1", "2", "3", "6"]),
+        ("-date,pair_number", ["3", "6", "2", "1"]),
+        ("-date,-pair_number", ["3", "6", "1", "2"]),
+        ("pair_number,date", ["2", "3", "6", "1"]),
+        ("pair_number", ["2", "3", "6", "1"]),
+        ("-pair_number", ["1", "3", "6", "2"]),
+        ("-pair_number,-date", ["1", "3", "6", "2"]),
+        ("date", ["1", "2", "3", "6"]),
+        ("-date", ["3", "6", "1", "2"]),
+    ],
+)
+async def test_sorted_pages_have_no_gaps_or_duplicates(local_source, sort, expected):
+    """Сохранить порядок и все занятия при пагинации по смешанным направлениям."""
+    db, source = local_source
+    first = db.query(SnapshotScheduleEntry).filter_by(source_id="1").one()
+    first.pair_number = 3
+    second = db.query(SnapshotScheduleEntry).filter_by(source_id="2").one()
+    second.lesson_date = START
+    third = db.query(SnapshotScheduleEntry).filter_by(source_id="3").one()
+    third.pair_number = 2
+    db.add(
+        SnapshotScheduleEntry(
+            snapshot_id=third.snapshot_id, source_id="6", lesson_date=END, pair_number=2, week_parity="odd"
+        )
+    )
+    db.add(SnapshotEntryAcademicGroup(snapshot_id=third.snapshot_id, entry_id="6", group_id="10"))
+    db.commit()
+    ids = []
+    cursor = None
+    for _ in range(5):
+        page = await fetch(source, sort=sort, cursor=cursor, limit=1)
+        ids.extend(entry.id for entry in page.items)
+        cursor = page.meta.next_cursor
+        if cursor is None:
+            break
+    assert cursor is None
+    assert ids == expected
+
+
+async def test_cursor_cannot_change_sort_order(local_source):
+    """Отклонить продолжение страницы с другой сортировкой."""
+    _, source = local_source
+    first = await fetch(source, limit=1)
+    with pytest.raises(ValueError, match="Курсор"):
+        await fetch(source, sort="-date", cursor=first.meta.next_cursor)
+
+
+@pytest.mark.parametrize("value", [0, 11])
+async def test_invalid_source_pair_is_not_a_client_error(local_source, value):
+    """Сообщить о некорректном номере пары как об ошибке данных источника."""
+    db, source = local_source
+    db.query(SnapshotScheduleEntry).filter_by(source_id="1").one().pair_number = value
+    db.commit()
+    with pytest.raises(ApiError) as error:
+        await fetch(source)
+    assert error.value.status_code == 503
+    assert error.value.code == "schedule_data_incomplete"

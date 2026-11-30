@@ -1,7 +1,9 @@
 """Тестовый источник расписания для Т3, работающий без БД и Redis."""
 
 from datetime import UTC, date, datetime
+from operator import attrgetter
 
+from app.core.schedule_sort import DEFAULT_SCHEDULE_SORT, parse_schedule_sort
 from app.schemas.common import PageMeta, Ref
 from app.schemas.schedule import ScheduleEntry, ScheduleList, SourceInfo
 
@@ -102,6 +104,7 @@ class MockScheduleSource:
         include_cancelled: bool = False,
         limit: int = 50,
         cursor: str | None = None,
+        sort: str = DEFAULT_SCHEDULE_SORT,
     ) -> ScheduleList:
         """Вернуть независимую страницу занятий или ошибку при неверных параметрах."""
         if date_from > date_to:
@@ -130,7 +133,9 @@ class MockScheduleSource:
                 continue
             selected.append(entry)
 
-        selected.sort(key=lambda entry: (entry.date, entry.pair_number, entry.id))
+        selected.sort(key=lambda entry: entry.id)
+        for field, descending in reversed(parse_schedule_sort(sort)):
+            selected.sort(key=attrgetter(field), reverse=descending)
         total = len(selected)
         start = 0
         if cursor is not None:

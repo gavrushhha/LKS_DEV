@@ -23,7 +23,7 @@ class ScheduleEntry(BaseModel):
 
     id: str
     date: date
-    pair_number: int
+    pair_number: int = Field(ge=1, le=10)
     starts_at: str | None = None
     ends_at: str | None = None
     week_parity: Literal["odd", "even", "every"] = "every"
@@ -45,6 +45,20 @@ class ScheduleList(BaseModel):
     meta: PageMeta = PageMeta()
     # Подтверждённое время актуальности. Нужно для статуса источника.
     data_as_of: datetime | None = Field(default=None, exclude=True, repr=False)
+
+
+class ScheduleDay(BaseModel):
+    """Занятия одного дня в текущей странице расписания."""
+
+    date: date
+    items: list[ScheduleEntry]
+
+
+class ScheduleByDay(BaseModel):
+    """Страница расписания с группировкой занятий по дням."""
+
+    items: list[ScheduleDay]
+    meta: PageMeta
 
 
 def _stored_timestamp(fields: dict[str, str], name: str) -> datetime | None:

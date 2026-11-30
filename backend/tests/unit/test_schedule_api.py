@@ -162,6 +162,7 @@ async def test_lifespan_initializes_and_closes_schedule_pool(monkeypatch) -> Non
 async def test_disabled_mock_initializes_lks_service(monkeypatch) -> None:
     """Подключить Т2 при выключенных заглушках без немедленного соединения с БД."""
     monkeypatch.setattr(settings, "schedule_mock_enabled", False)
+    monkeypatch.setattr(settings, "tandem_mode", "snapshot")
     async with lifespan(app):
         assert app.state.schedule_service is not None
         assert app.state.schedule_service.access_scope == "lks:snapshot:all:v1"

@@ -4,31 +4,53 @@ import asyncio
 import hashlib
 import re
 from datetime import UTC, date, datetime, timedelta
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.core.config import settings
 from app.core.deps import User, require_roles
-from app.core.errors import PROBLEM_CONTENT_TYPE, ApiError, Problem
+from app.core.errors import PROBLEM_CONTENT_TYPE, ApiError
+from app.core.logging import get_logger
 from app.core.schedule_deps import get_schedule_service
-from app.schemas.schedule import ScheduleEntry, ScheduleList, SourceStatus
+from app.core.schedule_sort import DEFAULT_SCHEDULE_SORT
+from app.schemas.dictionaries import DICTIONARY_ID_PATTERN
+from app.schemas.schedule import ScheduleByDay, ScheduleDay, ScheduleEntry, ScheduleList, SourceStatus
 from app.services.schedule_service import ScheduleService
 from app.services.snapshot_source_status import read_snapshot_source_status
 
 router = APIRouter(prefix="/schedule", tags=["Schedule"])
 source_status_router = APIRouter(prefix="/schedule", tags=["System"])
 _optional_bearer = HTTPBearer(auto_error=False, scheme_name="bearerAuth")
+logger = get_logger(__name__)
+SourceId = Annotated[str, Query(pattern=DICTIONARY_ID_PATTERN)]
+LessonType = Literal["lecture", "practice", "lab", "seminar", "exam", "consultation", "other"]
 
 _ENTITY_TAG = r'(?:W/)?"[\x21\x23-\x7e\x80-\xff]*"'
 _ENTITY_TAG_LIST = re.compile(rf"(?:{_ENTITY_TAG}[ \t]*)?(?:,[ \t]*(?:{_ENTITY_TAG}[ \t]*)?)*")
+_SCHEDULE_ERRORS: dict[int | str, dict[str, Any]] = {
+    code: {
+        "description": description,
+        "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
+    }
+    for code, description in (
+        (400, "Некорректные параметры расписания"),
+        (401, "Требуется аутентификация"),
+        (403, "Недостаточно прав"),
+        (409, "Расписание обновилось; начните чтение с первой страницы"),
+        (501, "Запрошенные сведения не поддерживаются источником"),
+        (503, "Источник недоступен или данные снимка неполны"),
+    )
+}
 
 
-def _schedule_etag(schedule: ScheduleList) -> str:
+def _schedule_etag(schedule: ScheduleList, view: str = "flat") -> str:
     """Получить слабый валидатор публичного представления страницы."""
     # Время чтения меняется при каждом промахе кэша, даже для того же снимка.
     payload = schedule.model_dump_json(exclude={"items": {"__all__": {"source": {"fetched_at"}}}})
+    if view != "flat":
+        payload = f"{view}:{payload}"
     digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
     return f'W/"{digest}"'
 
@@ -48,10 +70,11 @@ def _etag_matches(if_none_match: str | None, etag: str) -> bool:
 
 @router.get(
     "",
-    response_model=ScheduleList,
+    response_model=ScheduleList | ScheduleByDay,
     operation_id="getSchedule",
     summary="Расписание за период",
-    responses={
+    responses=_SCHEDULE_ERRORS
+    | {
         200: {
             "headers": {
                 "ETag": {"schema": {"type": "string"}},
@@ -67,40 +90,6 @@ def _etag_matches(if_none_match: str | None, etag: str) -> bool:
                 "X-Data-Stale": {"schema": {"type": "string", "enum": ["true", "false"]}},
             },
         },
-        400: {
-            "model": Problem,
-            "description": "Некорректный запрос",
-            "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
-        },
-        401: {
-            "model": Problem,
-            "description": "Требуется аутентификация",
-            "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
-        },
-        403: {
-            "model": Problem,
-            "description": "Недостаточно прав",
-            "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
-        },
-        503: {
-            "description": "Источник расписания недоступен и снимок отсутствует",
-            "content": {
-                PROBLEM_CONTENT_TYPE: {
-                    "schema": {
-                        "type": "object",
-                        "required": ["type", "title", "status", "code"],
-                        "properties": {
-                            "type": {"type": "string"},
-                            "title": {"type": "string"},
-                            "status": {"type": "integer", "const": 503},
-                            "code": {"type": "string", "const": "schedule_source_unavailable"},
-                            "detail": {"type": "string"},
-                            "trace_id": {"type": "string"},
-                        },
-                    }
-                }
-            },
-        },
     },
 )
 async def get_schedule(
@@ -112,17 +101,18 @@ async def get_schedule(
         User, Depends(require_roles("student", "teacher", "methodist", "curator", "admin", "parent"))
     ],
     service: Annotated[ScheduleService | None, Depends(get_schedule_service)],
-    group_id: str | None = None,
-    teacher_id: str | None = None,
-    room_id: str | None = None,
-    student_id: str | None = None,
-    lesson_type: str | None = None,
+    group_id: SourceId | None = None,
+    teacher_id: SourceId | None = None,
+    room_id: SourceId | None = None,
+    student_id: SourceId | None = None,
+    lesson_type: LessonType | None = None,
     include_cancelled: bool = False,
     view: Literal["flat", "by_day"] = "flat",
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
-    cursor: str | None = None,
+    cursor: Annotated[str | None, Query(min_length=1, max_length=2048)] = None,
+    sort: Annotated[str, Query(min_length=1, max_length=32)] = DEFAULT_SCHEDULE_SORT,
     if_none_match: Annotated[str | None, Header()] = None,
-) -> ScheduleList | Response:
+) -> ScheduleList | ScheduleByDay | Response:
     """Получить расписание из свежего кэша, Т2 или резервной копии."""
     if date_from > date_to:
         raise ApiError(400, "validation_error", "Недопустимый период расписания")
@@ -136,7 +126,7 @@ async def get_schedule(
             "Нужен фильтр группы, преподавателя, аудитории или студента",
         )
 
-    # TODO(T4.1): получить реальную область видимости пользователя.
+    # TODO(T4.5): получить реальную область видимости пользователя.
     if not {"methodist", "admin"}.intersection(user.roles):
         raise ApiError(
             403,
@@ -144,8 +134,23 @@ async def get_schedule(
             "До подключения правил видимости нужна роль методиста или администратора",
         )
 
-    if view != "flat":
-        raise ApiError(501, "not_implemented", "Представление по дням ещё не реализовано")
+    known_parameters = {
+        "date_from",
+        "date_to",
+        "group_id",
+        "teacher_id",
+        "room_id",
+        "student_id",
+        "lesson_type",
+        "include_cancelled",
+        "view",
+        "limit",
+        "cursor",
+        "sort",
+    }
+    unknown_count = len(set(request.query_params) - known_parameters)
+    if unknown_count:
+        logger.warning("schedule_unknown_parameters", count=unknown_count)
 
     if service is None:
         raise ApiError(
@@ -170,6 +175,7 @@ async def get_schedule(
             view=view,
             limit=limit,
             cursor=cursor,
+            sort=sort,
             snapshots=request.app.state.schedule_snapshots,
             breaker=request.app.state.schedule_breaker,
         )
@@ -217,13 +223,21 @@ async def get_schedule(
                     data_as_of = data_as_of.replace(tzinfo=UTC)
                 is_stale = is_stale or (datetime.now(UTC) - data_as_of > timedelta(hours=24))
     response.headers["X-Data-Stale"] = "true" if is_stale else "false"
-    etag = _schedule_etag(result.schedule)
+    etag = _schedule_etag(result.schedule, view)
     response.headers["ETag"] = etag
     response.headers["Cache-Control"] = "private, no-cache"
     # HTTP допускает несколько строк одного заголовка со списком валидаторов.
     validators = ",".join(request.headers.getlist("if-none-match")) if if_none_match is not None else None
     if _etag_matches(validators, etag):
         return Response(status_code=304, headers=dict(response.headers))
+    if view == "by_day":
+        days: dict[date, list[ScheduleEntry]] = {}
+        for item in result.schedule.items:
+            days.setdefault(item.date, []).append(item)
+        return ScheduleByDay(
+            items=[ScheduleDay(date=day, items=items) for day, items in days.items()],
+            meta=result.schedule.meta,
+        )
     return result.schedule
 
 

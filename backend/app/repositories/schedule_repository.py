@@ -2,12 +2,15 @@
 
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import and_, func, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.core.errors import ApiError
+from app.core.schedule_sort import DEFAULT_SCHEDULE_SORT, parse_schedule_sort
 from app.models.schedule_snapshot import (
     ActiveScheduleSnapshot,
     ScheduleSnapshot,
@@ -148,6 +151,7 @@ class ScheduleRepository:
         expected_snapshot_id: UUID | None = None,
         expected_snapshot_ids: tuple[UUID, ...] | None = None,
         after: tuple[date, int, str] | tuple[date, str] | None = None,
+        sort: str = DEFAULT_SCHEDULE_SORT,
     ) -> ScheduleSnapshotPage | None:
         """Прочитать страницу с фильтрами до пагинации из покрывающих снимков."""
         filters = {"group": group_id, "teacher": teacher_id, "room": room_id, "student": student_id}
@@ -206,27 +210,35 @@ class ScheduleRepository:
             if lesson_type is not None:
                 query = query.where(SnapshotScheduleEntry.lesson_type == lesson_type)
             pair_order = func.coalesce(SnapshotScheduleEntry.pair_number, _MISSING_PAIR)
+            columns: dict[str, Any] = {
+                "date": SnapshotScheduleEntry.lesson_date,
+                "pair_number": pair_order,
+                "id": SnapshotScheduleEntry.source_id,
+            }
+            ordering = (*parse_schedule_sort(sort), ("id", False))
             if after is not None:
                 if len(after) == 2:
                     query = query.where(
                         tuple_(SnapshotScheduleEntry.lesson_date, SnapshotScheduleEntry.source_id) > after
                     )
                 else:
-                    query = query.where(
-                        tuple_(
-                            SnapshotScheduleEntry.lesson_date,
-                            pair_order,
-                            SnapshotScheduleEntry.source_id,
-                        )
-                        > after
-                    )
+                    values = {"date": after[0], "pair_number": after[1], "id": after[2]}
+                    conditions: list[ColumnElement[bool]] = []
+                    equals: list[ColumnElement[bool]] = []
+                    for field, descending in ordering:
+                        sort_column, sort_value = columns[field], values[field]
+                        comparison = sort_column < sort_value if descending else sort_column > sort_value
+                        conditions.append(and_(*equals, comparison))
+                        equals.append(sort_column == sort_value)
+                    query = query.where(or_(*conditions))
             rows = tuple(
                 (
                     await session.scalars(
                         query.order_by(
-                            SnapshotScheduleEntry.lesson_date,
-                            pair_order,
-                            SnapshotScheduleEntry.source_id,
+                            *(
+                                columns[field].desc() if descending else columns[field].asc()
+                                for field, descending in ordering
+                            )
                         ).limit(limit + 1)
                     )
                 ).all()
