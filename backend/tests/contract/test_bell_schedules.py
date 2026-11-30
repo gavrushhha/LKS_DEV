@@ -1,6 +1,7 @@
 """Контракт времени пар Т4.4, кэш и ошибки HTTP."""
 
 import json
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
@@ -40,15 +41,11 @@ def bells(monkeypatch):
     redis = Mock(spec=Redis)
     redis.get = AsyncMock(side_effect=lambda key: stored.get(key))
 
-    async def save_backup(key, value, **kwargs):
-        stored[key] = value
-
-    redis.set = AsyncMock(side_effect=save_backup)
-
-    async def write(_lua, _count, key, revision_key, revision, value, ttl):
-        assert 0 < int(ttl) <= 60
+    async def write(_lua, count, key, revision_key, backup_key, revision, value, ttl, backup_ttl):
+        assert count == 3 and 0 < int(ttl) <= 60 and int(backup_ttl) >= int(ttl)
         if stored[revision_key] == revision:
             stored[key] = value
+            stored[backup_key] = value
 
     redis.eval = AsyncMock(side_effect=write)
     service = BellScheduleService(source, redis, scope="test")
@@ -147,3 +144,11 @@ async def test_bell_backup_on_source_failure(client, bells):
     assert response.status_code == 200
     assert response.json() == first.json()
     assert response.headers["X-Data-Stale"] == "true"
+
+
+def test_contract_requires_bell_get():
+    """Отклонить схему с пропавшим маршрутом времени пар."""
+    schema = deepcopy(app.openapi())
+    del schema["paths"][URL]
+    with pytest.raises(ValueError, match="bell-schedules"):
+        verify_openapi_contract(schema)

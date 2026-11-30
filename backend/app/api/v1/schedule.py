@@ -387,6 +387,15 @@ async def get_room_occupancy(
     )
 
 
+_BELL_RESPONSES: dict[int | str, dict[str, Any]] = {code: _SCHEDULE_ERRORS[code] for code in (401, 403, 503)}
+_BELL_RESPONSES[200] = {
+    "headers": {
+        "Cache-Control": {"schema": {"type": "string"}},
+        "X-Data-Stale": {"schema": {"type": "string", "enum": ["true", "false"]}},
+    }
+}
+
+
 @router.get(
     "/bell-schedules",
     response_model=list[BellSchedule],
@@ -394,7 +403,7 @@ async def get_room_occupancy(
     summary="Звонковое расписание",
     description="Уникальные интервалы пар из загруженного расписания ЛКС, без выдуманных пропущенных пар.",
     response_description="Список звонковых расписаний",
-    responses={code: _SCHEDULE_ERRORS[code] for code in (401, 403, 503)},
+    responses=_BELL_RESPONSES,
 )
 async def list_bell_schedules(
     request: Request,

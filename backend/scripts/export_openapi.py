@@ -24,7 +24,12 @@ DICTIONARY_ROUTES = frozenset(
     }
 )
 SCHEDULE_ROUTES = frozenset(
-    {"/api/v1/schedule", "/api/v1/schedule/entries/{entry_id}", "/api/v1/schedule/rooms/{room_id}/occupancy"}
+    {
+        "/api/v1/schedule",
+        "/api/v1/schedule/entries/{entry_id}",
+        "/api/v1/schedule/rooms/{room_id}/occupancy",
+        "/api/v1/schedule/bell-schedules",
+    }
 )
 IMPLEMENTED_ROUTES = DICTIONARY_ROUTES | SCHEDULE_ROUTES | frozenset({"/health", "/ready"})
 _HTTP_METHODS = frozenset({"get", "put", "post", "delete", "options", "head", "patch", "trace"})
@@ -109,7 +114,11 @@ def verify_openapi_contract(actual: dict[str, Any]) -> None:
     act_components = actual.get("components", {}).get("schemas", {})
     for spec_path, raw_bytes in zip(REFERENCE_SPECS, spec_bytes, strict=True):
         expected = cast(dict[str, Any], yaml.safe_load(raw_bytes.decode("utf-8")))
-        for route, act_path_item in actual.get("paths", {}).items():
+        actual_paths = actual.get("paths", {})
+        missing = {route for route in IMPLEMENTED_ROUTES if "get" not in actual_paths.get(route, {})}
+        if missing:
+            raise ValueError(f"{spec_path.name}: отсутствуют маршруты: {', '.join(sorted(missing))}")
+        for route, act_path_item in actual_paths.items():
             if route not in expected.get("paths", {}):
                 raise ValueError(f"{spec_path.name}: маршрут {route} отсутствует в эталонной спеке")
             exp_path_item = expected["paths"][route]

@@ -112,6 +112,19 @@ def _select_covering_snapshots(
     return find_chain(date_from, frozenset())
 
 
+def _adds_coverage(first: date, last: date, covered: list[tuple[date, date]]) -> bool:
+    """Определить, есть ли дни, не перекрытые объединением более новых снимков."""
+    next_day = first.toordinal()
+    last_day = last.toordinal()
+    for start, end in sorted(covered):
+        if next_day <= last_day and start.toordinal() > next_day:
+            return True
+        next_day = max(next_day, end.toordinal() + 1)
+        if next_day > last_day:
+            return False
+    return next_day <= last_day
+
+
 class ScheduleRepository:
     """Чтение снимков и связей Т2 без изменения опубликованных данных."""
 
@@ -134,7 +147,12 @@ class ScheduleRepository:
                 raise ApiError(503, "schedule_snapshot_missing", "Нет опубликованного общего расписания")
             conditions = []
             covered: list[tuple[date, date]] = []
+            publications: list[datetime] = []
             for snapshot, first, last in bounds:
+                if not _adds_coverage(first, last, covered):
+                    continue
+                assert snapshot.completed_at is not None
+                publications.append(snapshot.completed_at)
                 conditions.append(
                     and_(
                         SnapshotScheduleEntry.snapshot_id == snapshot.id,
@@ -154,7 +172,6 @@ class ScheduleRepository:
                     .distinct()
                 )
             ).all()
-            publications = [s.completed_at for s, _, _ in bounds if s.completed_at is not None]
             return [(row[0], row[1], row[2]) for row in rows], min(publications)
 
     async def _active_snapshots(self, session: AsyncSession) -> list[ScheduleSnapshot]:

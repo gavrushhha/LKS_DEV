@@ -24,6 +24,7 @@ _CATALOG = TypeAdapter(list[BellSchedule])
 _STORE = """
 if (redis.call('GET', KEYS[2]) or '0') ~= ARGV[1] then return 0 end
 redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
+redis.call('SET', KEYS[3], ARGV[2], 'EX', ARGV[4])
 return 1
 """
 
@@ -140,15 +141,16 @@ class BellScheduleService:
                 ensure_ascii=False,
             )
             try:
-                await self._redis.set("snapshot:" + self._key, payload, ex=48 * 60 * 60)
                 await self._redis.eval(
                     _STORE,
-                    2,
+                    3,
                     self._key,
                     SCHEDULE_CACHE_REVISION_KEY,
+                    "snapshot:" + self._key,
                     revision,
                     payload,
                     str(settings.schedule_cache_ttl_seconds),
+                    str(settings.schedule_snapshot_ttl_seconds),
                 )
             except RedisError as exc:
                 logger.warning("bell_schedule_cache_write_failed", error_type=type(exc).__name__)

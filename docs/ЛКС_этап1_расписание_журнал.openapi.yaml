@@ -394,9 +394,16 @@ paths:
       description: Уникальные интервалы пар из загруженного расписания ЛКС, без выдуманных
         пропущенных пар.
       operationId: listBellSchedules
+      security:
+      - bearerAuth: []
       responses:
         '200':
           description: Список звонковых расписаний
+          headers:
+            Cache-Control:
+              schema: {type: string}
+            X-Data-Stale:
+              schema: {type: string, enum: ['true', 'false']}
           content:
             application/json:
               schema:
