@@ -698,3 +698,43 @@ async def test_entry_multigroup_scope(local_source):
     db.commit()
     user = User("u", "u", ("student",), schedule_group_ids=("11",))
     assert (await source.fetch_entry("1", user=user)).items[0].group.id == "11"
+
+
+async def test_parent_card_uses_personal_snapshot_after_common_refresh(local_source):
+    """Искать карточку ребёнка в его снимке даже при более новой общей публикации."""
+    db, source = local_source
+    personal = seed(
+        db, scope="student:77:2026-11-01:2026-12-31", started_at=datetime(2026, 11, 29, 11, tzinfo=UTC)
+    )
+    seed(db, started_at=datetime(2026, 11, 30, tzinfo=UTC))
+    db.query(SnapshotScheduleEntry).filter_by(snapshot_id=personal, source_id="1").update({"pair_number": 2})
+    db.commit()
+
+    parent = User("p", "p", ("parent",), schedule_child_ids=("78", "77"))
+    listed = await fetch(source, student_id="77")
+    card = await source.fetch_entry("1", user=parent)
+    assert card.items[0].pair_number == listed.items[0].pair_number == 2
+
+
+async def test_parent_card_respects_newer_personal_publication(local_source):
+    """Не возвращать личное занятие, удалённое новым снимком ребёнка."""
+    db, source = local_source
+    seed(db, scope="student:77:2026-11-01:2026-12-31")
+    newer = seed(db, scope=f"student:77:{START}:{START}", started_at=datetime(2026, 11, 30, tzinfo=UTC))
+    db.query(SnapshotScheduleEntry).filter_by(snapshot_id=newer, source_id="1").delete()
+    db.commit()
+
+    parent = User("p", "p", ("parent",), schedule_child_ids=("77",))
+    assert (await source.fetch_entry("1", user=parent)).items == []
+
+
+async def test_parent_id_in_another_child_snapshot_does_not_grant_access(local_source):
+    """Наличие занятия в общих и чужих снимках не даёт прав на карточку."""
+    db, source = local_source
+    seed(db, scope="student:78:2026-11-01:2026-12-31")
+    own = seed(db, scope="student:77:2026-11-01:2026-12-31")
+    db.query(SnapshotScheduleEntry).filter_by(snapshot_id=own, source_id="1").delete()
+    db.commit()
+
+    parent = User("p", "p", ("parent",), schedule_child_ids=("77",))
+    assert (await source.fetch_entry("1", user=parent)).items == []

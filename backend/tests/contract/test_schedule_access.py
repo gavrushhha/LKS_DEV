@@ -22,6 +22,8 @@ pytestmark = pytest.mark.contract
     [
         ("student", "101", None, None, True),
         ("student", "999", None, None, False),
+        ("student", "101", None, "999", False),
+        ("teacher", None, "201", "999", False),
         ("teacher", None, "201", None, True),
         ("teacher", None, "999", None, False),
         ("parent", None, None, "301", True),
@@ -59,21 +61,19 @@ async def test_card(client, monkeypatch, role):
         group={"id": "999", "name": "Secret"},
         teacher={"id": "999", "name": "Secret"},
     )
-    service.read_schedule.return_value = ScheduleReadResult(
-        schedule=ScheduleList(items=[own]), is_stale=False
-    )
     monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: u)
     monkeypatch.setitem(app.dependency_overrides, get_schedule_service, lambda: service)
     monkeypatch.setattr(app.state, "schedule_snapshots", None, raising=False)
     monkeypatch.setattr(app.state, "schedule_breaker", None, raising=False)
     for entry, status in [(own, 200), (foreign, 403)]:
         service.read_entry.return_value = ScheduleReadResult(
-            schedule=ScheduleList(items=[entry]), is_stale=False
+            schedule=ScheduleList(items=[] if role == "parent" and status == 403 else [entry]), is_stale=False
         )
         r = await client.get("/api/v1/schedule/entries/" + entry.id)
         assert r.status_code == status
         if status == 403:
             assert "Secret" not in r.text
+    service.read_schedule.assert_not_called()
 
 
 @pytest.mark.parametrize(

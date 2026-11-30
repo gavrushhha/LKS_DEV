@@ -16,6 +16,10 @@ def authorize_schedule(
     """Потребовать ограничивающий фильтр, подтверждённый сервером."""
     if unrestricted(user):
         return
+    if student_id is not None:
+        if "parent" in user.roles and student_id in user.schedule_child_ids:
+            return
+        raise ApiError(403, "insufficient_scope", "Нет доступа к личному расписанию студента")
     if {"student", "curator"}.intersection(user.roles) and group_id in user.schedule_group_ids:
         return
     if (
@@ -23,8 +27,6 @@ def authorize_schedule(
         and user.schedule_teacher_id is not None
         and teacher_id == user.schedule_teacher_id
     ):
-        return
-    if "parent" in user.roles and student_id in user.schedule_child_ids:
         return
     raise ApiError(403, "insufficient_scope", "Расписание вне разрешённой области пользователя")
 

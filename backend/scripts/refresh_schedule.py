@@ -13,7 +13,7 @@ from app.core.logging import configure_logging, get_logger
 from app.core.schedule_cache import ScheduleCache, create_schedule_cache_redis
 from app.core.schedule_source_status_store import SNAPSHOT_STATUS_KEY, RedisScheduleSourceStatusStore
 from app.models.schedule_snapshot import ActiveScheduleSnapshot, ScheduleSnapshot
-from app.services.snapshot_sync import sync_all_schedule_snapshot
+from app.services.snapshot_sync import sync_all_schedule_snapshot, sync_schedule_snapshot
 from app.source.tandem.client import TandemClient
 from app.source.tandem.schedule_reader import TandemScheduleReader
 from scripts._common import validate_lks_write_dsn
@@ -48,6 +48,24 @@ def _period(scope: str) -> tuple[date, date] | None:
     if first > last or (last - first).days >= settings.allowed_period_days:
         return None
     return first, last
+
+
+def _student_period(scope: str) -> tuple[int, date, date] | None:
+    """Извлечь ID и период уже опубликованного личного расписания."""
+    parts = scope.split(":")
+    if len(parts) != 4 or parts[0] != "student":
+        return None
+    source_id = parts[1]
+    if (
+        not source_id.isascii()
+        or not source_id.isdecimal()
+        or len(source_id) > 19
+        or not 0 < int(source_id) < 2**63
+        or str(int(source_id)) != source_id
+    ):
+        return None
+    period = _period(f"all:{parts[2]}:{parts[3]}")
+    return (int(source_id), *period) if period is not None else None
 
 
 def _split_periods(start_day: date, end_day: date, max_days: int) -> list[tuple[date, date]]:
@@ -104,7 +122,10 @@ async def refresh_schedule_once() -> int:
             if cursor <= last_day:
                 missing.extend(_split_periods(cursor, last_day, settings.allowed_period_days))
             periods = sorted(set(periods + missing))
-        if not periods:
+        personal_periods = sorted(
+            {personal for scope in scopes if (personal := _student_period(scope)) and personal[2] >= cutoff}
+        )
+        if not periods and not personal_periods:
             logger.info("schedule_refresh_no_bounds")
             return 0
         for first, last in periods:
@@ -112,9 +133,20 @@ async def refresh_schedule_once() -> int:
                 await sync_all_schedule_snapshot(
                     reader, session, first, last, cache=cache, status_store=status
                 )
+        personal_count = 0
+        for student_id, first, last in personal_periods:
+            try:
+                async with sessions() as session:
+                    await sync_schedule_snapshot(
+                        reader, session, "student", student_id, first, last, cache=cache
+                    )
+            except Exception:
+                logger.warning("schedule_student_refresh_failed")
+            else:
+                personal_count += 1
         async with sessions() as session, session.begin():
             await delete_old_snapshots(session, datetime.now(UTC) - timedelta(days=7))
-        return len(periods)
+        return len(periods) + personal_count
     except BaseException:
         await asyncio.shield(
             status.record_failure(datetime.now(UTC), "Синхронизация общего расписания не завершена")
