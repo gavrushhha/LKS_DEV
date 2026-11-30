@@ -107,12 +107,7 @@ async def read_dictionary_records(
         raise ValueError("Допустимый размер справочника должен быть положительным")
     model = models[kind]
     numeric_id = sql_cast(model.source_id, BigInteger)
-    statement = (
-        select(model)
-        .order_by(numeric_id, model.source_id)
-        .limit(max_records + 1)
-        .execution_options(yield_per=1000)
-    )
+    statement = select(model).order_by(numeric_id, model.source_id).limit(max_records + 1)
     return cast(
         list[ScheduleGroup | ScheduleRoom | ScheduleTeacher],
         list((await session.scalars(statement)).all()),

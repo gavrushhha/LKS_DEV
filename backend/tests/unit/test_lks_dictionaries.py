@@ -1,4 +1,4 @@
-"""Проверки адаптера Т2: полный справочник, исходные ID и ошибки данных."""
+"""Проверки репозиторного чтения Т2 и маппинга ошибок в DictionaryRepository."""
 
 import asyncio
 from contextlib import asynccontextmanager
@@ -11,7 +11,8 @@ from sqlalchemy.orm import Session
 
 from app.core.errors import ApiError
 from app.models.schedule_dictionary import ScheduleGroup, ScheduleRoom, ScheduleTeacher
-from app.source.lks_dictionaries import LksDictionarySource
+from app.repositories.dictionary_repository import DictionaryRepository
+from app.repositories.lks_dictionaries import LksDictionarySource
 
 
 @pytest.fixture
@@ -39,7 +40,7 @@ async def test_complete_dictionary_is_read_in_single_query(database):
     db, sessions = database
     db.add_all(ScheduleGroup(source_id=str(i), title=f"Группа {i}") for i in range(1, 406))
     db.commit()
-    result = await LksDictionarySource(sessions).fetch("groups")
+    result = await DictionaryRepository(LksDictionarySource(sessions)).list_items("groups")
     assert [item.id for item in result] == [str(i) for i in range(1, 406)]
     assert all(item.source_system == "tandem" for item in result)
     assert all(item.code is None for item in result)
@@ -64,7 +65,7 @@ async def test_fields_and_ids_come_from_t2(database, kind, record, name):
     db, sessions = database
     db.add(record)
     db.commit()
-    result = await LksDictionarySource(sessions).fetch(kind)
+    result = await DictionaryRepository(LksDictionarySource(sessions)).list_items(kind)
     assert len(result) == 1
     assert result[0].id == record.source_id
     assert result[0].name == name
@@ -73,7 +74,7 @@ async def test_fields_and_ids_come_from_t2(database, kind, record, name):
 @pytest.mark.parametrize("kind", ["groups", "teachers", "rooms"])
 async def test_empty_dictionary_is_successful(database, kind):
     _, sessions = database
-    assert await LksDictionarySource(sessions).fetch(kind) == []
+    assert await DictionaryRepository(LksDictionarySource(sessions)).list_items(kind) == []
 
 
 @pytest.mark.parametrize(
@@ -89,7 +90,7 @@ async def test_missing_name_is_not_replaced_by_invented_data(database, record, k
     db.add(record)
     db.commit()
     with pytest.raises(ApiError) as exc:
-        await LksDictionarySource(sessions).fetch(kind)
+        await DictionaryRepository(LksDictionarySource(sessions)).list_items(kind)
     assert exc.value.status_code == 503
     assert exc.value.code == "schedule_source_unavailable"
 
@@ -97,9 +98,9 @@ async def test_missing_name_is_not_replaced_by_invented_data(database, record, k
 async def test_database_error_returns_schedule_source_unavailable(database, monkeypatch):
     _, sessions = database
     reader = AsyncMock(side_effect=OperationalError("read", {}, Exception("test")))
-    monkeypatch.setattr("app.source.lks_dictionaries.read_dictionary_records", reader)
+    monkeypatch.setattr("app.repositories.lks_dictionaries.read_dictionary_records", reader)
     with pytest.raises(ApiError) as exc:
-        await LksDictionarySource(sessions).fetch("groups")
+        await DictionaryRepository(LksDictionarySource(sessions)).list_items("groups")
     assert exc.value.status_code == 503
     assert exc.value.code == "schedule_source_unavailable"
     reader.assert_awaited_once()
@@ -113,9 +114,9 @@ async def test_duplicate_ids_are_rejected(database, monkeypatch):
             ScheduleGroup(source_id="1", title="Дубль"),
         ]
     )
-    monkeypatch.setattr("app.source.lks_dictionaries.read_dictionary_records", reader)
+    monkeypatch.setattr("app.repositories.lks_dictionaries.read_dictionary_records", reader)
     with pytest.raises(ApiError) as exc:
-        await LksDictionarySource(sessions).fetch("groups")
+        await DictionaryRepository(LksDictionarySource(sessions)).list_items("groups")
     assert exc.value.status_code == 503
     assert exc.value.code == "schedule_source_unavailable"
 
@@ -123,9 +124,9 @@ async def test_duplicate_ids_are_rejected(database, monkeypatch):
 async def test_wrong_dictionary_record_is_not_returned(database, monkeypatch):
     _, sessions = database
     reader = AsyncMock(return_value=[ScheduleTeacher(source_id="1", last_name="Тест")])
-    monkeypatch.setattr("app.source.lks_dictionaries.read_dictionary_records", reader)
+    monkeypatch.setattr("app.repositories.lks_dictionaries.read_dictionary_records", reader)
     with pytest.raises(ApiError) as exc:
-        await LksDictionarySource(sessions).fetch("groups")
+        await DictionaryRepository(LksDictionarySource(sessions)).list_items("groups")
     assert exc.value.status_code == 503
     assert exc.value.code == "schedule_source_unavailable"
 
@@ -137,7 +138,7 @@ async def test_dictionary_size_limit_never_returns_truncated_success(database):
     )
     db.commit()
     with pytest.raises(ApiError) as exc:
-        await LksDictionarySource(sessions, max_records=1).fetch("groups")
+        await DictionaryRepository(LksDictionarySource(sessions, max_records=1)).list_items("groups")
     assert exc.value.status_code == 503
     assert exc.value.code == "schedule_source_unavailable"
 
@@ -148,8 +149,8 @@ async def test_slow_database_returns_controlled_timeout(database, monkeypatch):
     async def slow_read(*args, **kwargs):
         await asyncio.sleep(1)
 
-    monkeypatch.setattr("app.source.lks_dictionaries.read_dictionary_records", slow_read)
+    monkeypatch.setattr("app.repositories.lks_dictionaries.read_dictionary_records", slow_read)
     with pytest.raises(ApiError) as exc:
-        await LksDictionarySource(sessions, timeout_seconds=0.01).fetch("groups")
+        await DictionaryRepository(LksDictionarySource(sessions, timeout_seconds=0.01)).list_items("groups")
     assert exc.value.status_code == 503
     assert exc.value.code == "schedule_source_unavailable"

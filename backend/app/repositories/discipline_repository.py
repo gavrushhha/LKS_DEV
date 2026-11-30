@@ -6,7 +6,6 @@ from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
 from app.core.errors import ApiError
 from app.core.logging import get_logger
 from app.models.schedule_dictionary import DICTIONARY_CODE_WHITESPACE, ScheduleDiscipline
@@ -27,14 +26,15 @@ def _code(record: ScheduleDiscipline) -> str | None:
 class DisciplineRepository:
     """Поиск по коду и названию в SQL с ограничением размера страницы."""
 
-    def __init__(self, session: AsyncSession) -> None:
-        """Принять read-only сессию общего пула Т2."""
+    def __init__(self, session: AsyncSession, *, timeout_seconds: float = 10.0) -> None:
+        """Принять read-only сессию общего пула Т2 и таймаут чтения."""
         self._session = session
+        self._timeout_seconds = timeout_seconds
 
     async def page(self, query: str, *, after_id: str | None, limit: int) -> DictionaryPage:
         """Получить только подходящие записи текущей страницы из БД."""
         try:
-            async with asyncio.timeout(settings.dictionary_source_timeout_seconds):
+            async with asyncio.timeout(self._timeout_seconds):
                 records, cursor = await read_dictionary_page(
                     self._session, "discipline", after_id=after_id, limit=limit, query=query or None
                 )

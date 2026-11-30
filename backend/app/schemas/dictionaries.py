@@ -3,7 +3,16 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, StrictFloat, StrictInt, StrictStr, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    field_validator,
+    model_validator,
+)
 from pydantic.json_schema import SkipJsonSchema
 
 DictionaryKind = Literal["groups", "teachers", "rooms"]
@@ -49,17 +58,29 @@ class BrsThreshold(BaseModel):
     """Соответствие минимального числа баллов оценке."""
 
     min_points: StrictInt | Annotated[StrictFloat, Field(allow_inf_nan=False)]
-    grade: str
+    grade: str = Field(min_length=1)
 
 
 class GradingScale(BaseModel):
     """Шкала оценивания с необязательными проходной оценкой и порогами."""
 
+    model_config = ConfigDict(from_attributes=True)
+
     id: UUID
-    name: str
-    values: list[str]
+    name: str = Field(min_length=1)
+    values: list[Annotated[str, Field(min_length=1)]] = Field(min_length=1)
     pass_value: str | None = None
     brs_thresholds: list[BrsThreshold] | None = None
+
+    @model_validator(mode="after")
+    def validate_scale_values(self) -> "GradingScale":
+        """Проверить, что проходная оценка и пороги БРС соответствуют допустимым значениям."""
+        allowed = set(self.values)
+        if self.pass_value is not None and self.pass_value not in allowed:
+            raise ValueError("Проходная оценка должна входить в список значений шкалы")
+        if self.brs_thresholds is not None and any(item.grade not in allowed for item in self.brs_thresholds):
+            raise ValueError("Оценка порога БРС должна входить в список значений шкалы")
+        return self
 
 
 class DictionaryPage(BaseModel):

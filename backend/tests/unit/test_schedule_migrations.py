@@ -86,8 +86,9 @@ def test_migrations_create_expected_columns_and_are_reversible():
             index_name = f"ix_{table}_numeric_id"
             assert index_name in indexes
             assert "CAST(source_id AS BIGINT)" in indexes[index_name]
-        # Миграция не должна вставлять тестовые шкалы в БД при upgrade().
-        assert connection.execute(text("SELECT COUNT(*) FROM grading_scale")).scalar_one() == 0
+        # Миграция добавляет две базовые шкалы оценивания («Пятибалльная» и «Зачётная»).
+        names = set(connection.execute(text("SELECT name FROM grading_scale")).scalars().all())
+        assert names == {"Пятибалльная", "Зачётная"}
         with Operations.context(context):
             second.downgrade()
             first.downgrade()

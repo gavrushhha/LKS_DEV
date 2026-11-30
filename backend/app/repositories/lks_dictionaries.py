@@ -1,17 +1,13 @@
-"""Полные справочники из локальной копии Т2 с исходными идентификаторами."""
+"""Чтение полных справочников из локальной копии Т2 в БД ЛКС."""
 
 import asyncio
 
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.errors import ApiError
-from app.core.logging import get_logger
 from app.models.schedule_dictionary import ScheduleGroup, ScheduleRoom, ScheduleTeacher
 from app.repositories.dictionary_read import DictionaryRecord, read_dictionary_records
 from app.schemas.dictionaries import DictionaryItem, DictionaryKind
 
-logger = get_logger(__name__)
 _KINDS: dict[DictionaryKind, str] = {
     "groups": "group",
     "teachers": "teacher",
@@ -71,30 +67,23 @@ class LksDictionarySource:
 
     async def fetch(self, kind: DictionaryKind) -> list[DictionaryItem]:
         """Прочитать полный справочник без записи в БД и без подмены заглушками."""
-        try:
-            async with asyncio.timeout(self._timeout_seconds):
-                async with self._sessions() as session:
-                    rows = await read_dictionary_records(
-                        session,
-                        _KINDS[kind],  # type: ignore[arg-type]
-                        max_records=self._max_records,
-                    )
-                    if len(rows) > self._max_records:
-                        raise ValueError("Справочник превышает допустимый размер")
-                    items: list[DictionaryItem] = []
-                    seen: set[str] = set()
-                    for row in rows:
-                        if not isinstance(row, _MODELS[kind]):
-                            raise ValueError("Запись другого справочника")
-                        item = _item(row)
-                        if item.id in seen:
-                            raise ValueError("Источник вернул повторяющийся ID")
-                        seen.add(item.id)
-                        items.append(item)
-                    return items
-        except (SQLAlchemyError, OSError, TimeoutError) as exc:
-            logger.warning("dictionary_source_unavailable", dictionary=kind, error_type=type(exc).__name__)
-            raise ApiError(503, "schedule_source_unavailable", "Источник справочников недоступен") from exc
-        except (ValueError, KeyError) as exc:
-            logger.warning("dictionary_source_data_invalid", dictionary=kind, error_type=type(exc).__name__)
-            raise ApiError(503, "schedule_source_unavailable", "Некорректные данные справочника") from exc
+        async with asyncio.timeout(self._timeout_seconds):
+            async with self._sessions() as session:
+                rows = await read_dictionary_records(
+                    session,
+                    _KINDS[kind],  # type: ignore[arg-type]
+                    max_records=self._max_records,
+                )
+                if len(rows) > self._max_records:
+                    raise ValueError("Справочник превышает допустимый размер")
+                items: list[DictionaryItem] = []
+                seen: set[str] = set()
+                for row in rows:
+                    if not isinstance(row, _MODELS[kind]):
+                        raise ValueError("Запись другого справочника")
+                    item = _item(row)
+                    if item.id in seen:
+                        raise ValueError("Источник вернул повторяющийся ID")
+                    seen.add(item.id)
+                    items.append(item)
+                return items

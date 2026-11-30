@@ -10,7 +10,6 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
 from app.core.deps import User, get_current_user
 from app.core.discipline_deps import get_discipline_service
 from app.core.errors import ApiError
@@ -278,14 +277,15 @@ async def test_database_errors_are_controlled(client, discipline_database, failu
 
 
 async def test_source_timeout_is_bounded(client, discipline_database, monkeypatch):
-    """Ограничить ожидание БД общим таймаутом чтения справочников."""
+    """Ограничить ожидание БД переданным таймаутом чтения справочников."""
     _, session = discipline_database
 
     async def slow_read(statement):
         await asyncio.sleep(1)
 
     session.scalars.side_effect = slow_read
-    monkeypatch.setattr(settings, "dictionary_source_timeout_seconds", 0.01)
+    service = DisciplineService(DisciplineRepository(session, timeout_seconds=0.01))
+    monkeypatch.setitem(app.dependency_overrides, get_discipline_service, lambda: service)
     response = await client.get("/api/v1/dictionaries/disciplines")
     assert response.status_code == 503
     assert response.json()["code"] == "schedule_source_unavailable"

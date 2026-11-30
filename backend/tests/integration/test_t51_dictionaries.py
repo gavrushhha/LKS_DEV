@@ -19,7 +19,6 @@ from app.core.config import settings
 from app.core.dictionary_cache import dictionary_cache_prefix
 from app.main import app
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleRoom, ScheduleTeacher
-from scripts.seed_grading_scales import seed_grading_scales
 
 pytestmark = pytest.mark.integration
 BACKEND = Path(__file__).resolve().parents[2]
@@ -54,7 +53,6 @@ async def test_dictionaries_with_postgres_and_redis(monkeypatch):
                 for i in range(1, 406)
             )
             session.add(ScheduleDiscipline(source_id="500", title="История", user_code=None))
-            await seed_grading_scales(session)
         monkeypatch.setattr(settings, "app_env", "dev")
         monkeypatch.setattr(settings, "lks_db_dsn", SecretStr(dsn))
         monkeypatch.setattr(settings, "redis_dsn", SecretStr(redis_dsn))

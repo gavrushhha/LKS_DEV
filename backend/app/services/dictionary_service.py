@@ -48,6 +48,7 @@ class DictionaryService:
         self._cache_prefix = cache_prefix
         self._source_system = source_system
         self._locks: dict[DictionaryKind, asyncio.Lock] = {}
+        self._parsed_cache: dict[str, tuple[str, list[DictionaryItem]]] = {}
 
     def _validate(self, items: list[DictionaryItem]) -> list[DictionaryItem]:
         if self._source_system is not None and any(
@@ -60,10 +61,17 @@ class DictionaryService:
         try:
             cached = await self._cache.read(key)
             if cached is not None:
+                # Избегаем повторного разбора JSON при неизменном содержимом кэша.
+                memo = self._parsed_cache.get(key)
+                if memo is not None and memo[0] == cached:
+                    logger.info("dictionary_cache_hit", dictionary=kind, records=len(memo[1]))
+                    return list(memo[1])
                 items = self._validate(_adapter.validate_json(cached))
+                self._parsed_cache[key] = (cached, items)
                 logger.info("dictionary_cache_hit", dictionary=kind, records=len(items))
-                return items
+                return list(items)
         except (RedisError, ValueError) as exc:
+            self._parsed_cache.pop(key, None)
             logger.warning("dictionary_cache_read_failed", dictionary=kind, error_type=type(exc).__name__)
         return None
 
@@ -84,13 +92,14 @@ class DictionaryService:
             # Ошибка источника не является ошибкой кэша и должна дойти до вызывающего кода.
             logger.info("dictionary_cache_miss", dictionary=kind)
             try:
-                items = self._validate(_adapter.validate_python(await self._repository.list_items(kind)))
+                items = self._validate(await self._repository.list_items(kind))
             except (ValidationError, ValueError) as exc:
                 logger.warning(
                     "dictionary_source_data_invalid", dictionary=kind, error_type=type(exc).__name__
                 )
                 raise ApiError(503, "schedule_source_unavailable", "Некорректные данные справочника") from exc
             payload = _adapter.dump_json(items).decode("utf-8")
+            self._parsed_cache[key] = (payload, list(items))
             try:
                 await self._cache.write(key, payload, self._ttl)
             except RedisError as exc:

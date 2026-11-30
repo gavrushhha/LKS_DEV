@@ -115,11 +115,33 @@ def test_all_five_routes_match_reference_contract():
         }
         search_responses = actual["paths"]["/api/v1/dictionaries/disciplines"]["get"]["responses"]
         assert "400" in search_responses and "422" not in search_responses
+        assert set(search_responses["200"]["headers"]) == set(
+            expected_search_headers := contract["paths"]["/api/v1/dictionaries/disciplines"]["get"][
+                "responses"
+            ]["200"]["headers"]
+        )
+        assert "X-Next-Cursor" in expected_search_headers
         for name in ("q", "limit", "after_id"):
             assert name in parameters and name in expected_parameters
         assert any(item.get("maxLength") == 200 for item in parameters["q"]["schema"]["anyOf"])
+
+        schemas = actual["components"]["schemas"]
+        assert set(schemas["DictionaryItem"]["required"]) == {"id", "name", "source_system"}
+        assert set(schemas["GradingScale"]["required"]) == {"id", "name", "values"}
+        assert set(schemas["BrsThreshold"]["required"]) == {"min_points", "grade"}
+
+        expected_id_pattern = contract["components"]["schemas"]["DictionaryItem"]["properties"]["id"][
+            "pattern"
+        ]
+        assert contract["components"]["schemas"]["Ref"]["properties"]["id"]["pattern"] == expected_id_pattern
+        schedule_params = {
+            item["name"]: item for item in contract["paths"]["/api/v1/schedule"]["get"]["parameters"]
+        }
+        for name in ("group_id", "teacher_id", "room_id"):
+            assert schedule_params[name]["schema"]["pattern"] == expected_id_pattern
+
         for scale_schema in (
-            actual["components"]["schemas"]["GradingScale"],
+            schemas["GradingScale"],
             contract["components"]["schemas"]["GradingScale"],
         ):
             for name in ("pass_value", "brs_thresholds"):

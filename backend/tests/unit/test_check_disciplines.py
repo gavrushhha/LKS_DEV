@@ -103,3 +103,29 @@ async def test_check_uses_literal_bounded_queries_and_unrounded_threshold(monkey
     assert cases[2].query == payload[0]["code"][:200]
     reports = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert all(not report["passed"] and report["p95_ms"] > 200 for report in reports)
+
+
+async def test_check_finds_coded_item_beyond_first_page(monkeypatch):
+    """Искать дисциплину с кодом на последующих страницах, если на первой странице кодов нет."""
+    page1 = Response(
+        200,
+        json=[{"id": "1", "name": "Без кода", "source_system": "tandem"}],
+        headers={"X-Next-Cursor": "1"},
+    )
+    page2 = Response(
+        200,
+        json=[{"id": "2", "name": "С кодом", "code": "CODE-2", "source_system": "tandem"}],
+    )
+    client = AsyncMock()
+    client.__aenter__.return_value = client
+    client.get.side_effect = [page1, page2]
+    monkeypatch.setattr(check_disciplines, "AsyncClient", Mock(return_value=client))
+    monkeypatch.setattr(check_disciplines.app.router, "lifespan_context", lambda app: nullcontext())
+    measure = AsyncMock(return_value=SearchTiming("case", 20, 1, 10, 20, 30))
+    monkeypatch.setattr(check_disciplines, "measure_case", measure)
+    monkeypatch.setenv("LKS_CHECK_TOKEN", "test")
+
+    assert await check_disciplines.run_check(requests=20, warmup=0, limit=50, max_p95_ms=200)
+    cases = [call.args[1] for call in measure.await_args_list]
+    assert cases[2].query == "CODE-2"
+    assert cases[2].expected_id == "2"

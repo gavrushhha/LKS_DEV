@@ -84,6 +84,22 @@ def test_validate_lks_write_dsn_accepts_lks() -> None:
     assert validate_lks_write_dsn(dsn) == dsn
 
 
+@pytest.mark.parametrize("database", ["", "unisirius", "nsisirius", "UNISIRIUS"])
+def test_scripts_reject_tandem_target(monkeypatch: pytest.MonkeyPatch, database: str) -> None:
+    """Скрипты отказываются записывать в базы Тандема до открытия соединения."""
+    dsn = "" if not database else f"postgresql+asyncpg://user@localhost/{database}"
+    monkeypatch.setattr(settings, "lks_db_dsn", SecretStr(dsn))
+    calls = (
+        lambda: sync_all_schedule._sync(),
+        lambda: sync_dictionaries._sync(),
+        lambda: sync_schedule._sync("group", 1, date(2026, 12, 7), date(2026, 12, 7)),
+        lambda: refresh_schedule.refresh_schedule_once(),
+    )
+    for call in calls:
+        with pytest.raises(ValueError):
+            asyncio.run(call())
+
+
 @pytest.mark.parametrize(
     ("module", "argv", "target_attr", "expected_args"),
     [

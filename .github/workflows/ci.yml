@@ -31,8 +31,8 @@ jobs:
         run: mypy app scripts
       - name: Tests
         run: pytest -q -m "not integration and not e2e"
-      - name: OpenAPI export
-        run: python scripts/export_openapi.py
+      - name: OpenAPI export and contract check
+        run: python scripts/export_openapi.py --check
       - name: Upload OpenAPI
         uses: actions/upload-artifact@v4
         with:

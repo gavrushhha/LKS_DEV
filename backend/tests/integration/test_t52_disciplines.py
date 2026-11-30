@@ -121,6 +121,26 @@ async def test_disciplines_postgres_without_redis(monkeypatch):
                     if cursor is None:
                         break
                 assert ids == [str(i) for i in range(1, 10_004)]
+
+                # Многостраничная пагинация с непустым q на PostgreSQL.
+                filtered_ids = []
+                filtered_cursor = None
+                while True:
+                    filtered_params = {"q": "Дисциплина 1", "limit": "200"}
+                    if filtered_cursor is not None:
+                        filtered_params["after_id"] = filtered_cursor
+                    filtered_page = await client.get(
+                        "/api/v1/dictionaries/disciplines", params=filtered_params, headers=headers
+                    )
+                    assert filtered_page.status_code == 200
+                    filtered_ids.extend(row["id"] for row in filtered_page.json())
+                    filtered_cursor = filtered_page.headers.get("X-Next-Cursor")
+                    if filtered_cursor is None:
+                        break
+                assert filtered_ids == [
+                    str(i) for i in range(1, 10_001) if f"Дисциплина {i}".startswith("Дисциплина 1")
+                ]
+
                 # Настоящая блокировка SQL: проверить таймаут, отмену и повторное использование пула.
                 async with engine.begin() as blocker:
                     await blocker.execute(

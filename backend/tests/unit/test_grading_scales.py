@@ -1,15 +1,20 @@
-"""Тесты HTTP-контракта, незаполненных полей и отказов источника шкал."""
+"""Тесты HTTP-контракта, ORM-репозитория, валидации и отказов источника шкал."""
 
 from unittest.mock import AsyncMock, Mock
+from uuid import UUID
 
 import pytest
 from httpx import AsyncClient
+from pydantic import ValidationError
+from sqlalchemy import create_engine
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from app.core.errors import ApiError
 from app.core.grading_scale_deps import get_grading_scale_service
 from app.main import app
+from app.models.grading_scale import GradingScale as GradingScaleModel
 from app.repositories.grading_scale_repository import GradingScaleRepository
 from app.schemas.dictionaries import GradingScale
 from app.services.grading_scale_service import GradingScaleService
@@ -45,6 +50,34 @@ async def test_grading_scales_response(
     service.list_scales.assert_awaited_once()
 
 
+async def test_repository_reads_orm_model_with_schema_translate_map() -> None:
+    """Читать шкалы через ORM-модель GradingScale с поддержкой schema_translate_map."""
+    engine = create_engine(
+        "sqlite:///:memory:", execution_options={"schema_translate_map": {"education": None}}
+    )
+    GradingScaleModel.__table__.create(engine)
+    scale_id = UUID("9167180b-d48f-4a43-8c7d-34f1ff25c7ee")
+    with Session(engine) as db:
+        db.add(
+            GradingScaleModel(
+                id=scale_id,
+                name="Пятибалльная",
+                values=["2", "3", "4", "5"],
+                pass_value="3",  # noqa: S106
+                brs_thresholds=[{"min_points": 60, "grade": "3"}],
+            )
+        )
+        db.commit()
+        session = Mock(spec=AsyncSession)
+        session.scalars = AsyncMock(side_effect=db.scalars)
+        result = await GradingScaleRepository(session).list_all()
+    engine.dispose()
+    assert len(result) == 1
+    assert result[0].id == scale_id
+    assert result[0].pass_value == "3"  # noqa: S105
+    assert result[0].brs_thresholds is not None and result[0].brs_thresholds[0].grade == "3"
+
+
 @pytest.mark.parametrize("optional", [{}, {"pass_value": None, "brs_thresholds": None}])
 async def test_unfilled_optional_fields_remain_null(client, monkeypatch, optional):
     """Сохранить явный null для пропущенных или пустых необязательных полей шкалы."""
@@ -70,7 +103,7 @@ async def test_unfilled_optional_fields_remain_null(client, monkeypatch, optiona
 async def test_sqlalchemy_error_returns_problem_json(client, monkeypatch, failure):
     """Преобразовать отказ SQLAlchemy в 503 без утечки текста исключения."""
     session = AsyncMock(spec=AsyncSession)
-    session.execute.side_effect = failure
+    session.scalars.side_effect = failure
     service = GradingScaleService(GradingScaleRepository(session))
     monkeypatch.setitem(app.dependency_overrides, get_grading_scale_service, lambda: service)
     response = await client.get(
@@ -88,10 +121,10 @@ async def test_missing_required_database_fields_are_controlled(missing):
     """Отклонить неполную запись БД без частичного успешного ответа."""
     record = {"id": "9167180b-d48f-4a43-8c7d-34f1ff25c7ee", "name": "Шкала", "values": ["Да"]}
     record.pop(missing)
-    result = Mock()
-    result.mappings.return_value = [record]
+    scalars = Mock()
+    scalars.all.return_value = [record]
     session = AsyncMock(spec=AsyncSession)
-    session.execute.return_value = result
+    session.scalars.return_value = scalars
     with pytest.raises(ApiError) as exc:
         await GradingScaleRepository(session).list_all()
     assert exc.value.status_code == 503
@@ -107,10 +140,10 @@ async def test_nonfinite_or_nonnumeric_brs_threshold_returns_controlled_error(cl
         "values": ["4"],
         "brs_thresholds": [{"min_points": points, "grade": "4"}],
     }
-    result = Mock()
-    result.mappings.return_value = [record]
+    scalars = Mock()
+    scalars.all.return_value = [record]
     session = AsyncMock(spec=AsyncSession)
-    session.execute.return_value = result
+    session.scalars.return_value = scalars
     service = GradingScaleService(GradingScaleRepository(session))
     monkeypatch.setitem(app.dependency_overrides, get_grading_scale_service, lambda: service)
     response = await client.get(
@@ -119,3 +152,20 @@ async def test_nonfinite_or_nonnumeric_brs_threshold_returns_controlled_error(cl
     assert response.status_code == 503
     assert response.json()["code"] == "schedule_source_unavailable"
     assert response.json()["trace_id"]
+
+
+@pytest.mark.parametrize(
+    "bad_payload",
+    [
+        {"name": "", "values": ["4"]},
+        {"name": "Шкала", "values": []},
+        {"name": "Шкала", "values": [""]},
+        {"name": "Шкала", "values": ["4"], "pass_value": "3"},
+        {"name": "Шкала", "values": ["4"], "brs_thresholds": [{"min_points": 60, "grade": ""}]},
+        {"name": "Шкала", "values": ["4"], "brs_thresholds": [{"min_points": 60, "grade": "5"}]},
+    ],
+)
+def test_grading_scale_schema_validates_values_and_consistency(bad_payload):
+    """Отклонять пустые значения, а также pass_value и пороги БРС вне допустимого списка values."""
+    with pytest.raises(ValidationError):
+        GradingScale.model_validate({"id": "9167180b-d48f-4a43-8c7d-34f1ff25c7ee", **bad_payload})

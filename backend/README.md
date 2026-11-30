@@ -3,14 +3,22 @@
 Все пять маршрутов `/api/v1/dictionaries/*` требуют Bearer и одну из ролей:
 `student`, `teacher`, `methodist`, `curator`, `admin`. Без токена — 401,
 для `parent` — 403. В DEV пока действует общая заглушка пользователя;
-настоящая проверка JWT и загрузка ролей относятся к Т10.
+настоящая проверка JWT и загрузка ролей относятся к Т10 (`T10.1`).
+
+> **Блокер приёмки на `stage`:** при `APP_ENV=stage|prod` зависимость
+> `get_current_user` (`app/core/deps.py`) возвращает `503 authentication_unavailable`
+> до влития `T10.1` (валидация JWT через JWKS).
 
 ## Т5.1 — справочники с кэшем
 
 Подключены к локальным справочникам Т2 в БД ЛКС:
-- `GET /api/v1/dictionaries/groups` — группы.
-- `GET /api/v1/dictionaries/teachers` — преподаватели.
-- `GET /api/v1/dictionaries/rooms` — аудитории.
+- `GET /api/v1/dictionaries/groups` — группы (`extra`: `short_title`, `archived`).
+- `GET /api/v1/dictionaries/teachers` — преподаватели (`extra`: `role_guid`, `removal_date`).
+- `GET /api/v1/dictionaries/rooms` — аудитории (`extra`: `number`, `building_id`).
+
+Архивные группы (`archived=True`) и уволенные преподаватели (`removal_date IS NOT NULL`)
+по согласованию не отфильтровываются (сохраняются в `extra`), чтобы не ломать отображение
+исторического расписания и ведомостей.
 
 Ответ — массив `DictionaryItem`, `source_system: "tandem"`. ID сохраняются строками
 из Т2 и подходят для фильтров расписания. Поле `code` при отсутствии значения опускается.
@@ -18,7 +26,7 @@
 для записей без названия возвращается 503, вымышленные значения не создаются.
 
 Слои: `api/v1/dictionaries.py` → `services/dictionary_service.py` →
-`repositories/dictionary_repository.py` → `source/lks_dictionaries.py` →
+`repositories/dictionary_repository.py` → `repositories/lks_dictionaries.py` →
 `repositories/dictionary_read.py` (Т2). Полный справочник читается одним ограниченным запросом в read-only транзакции
 с изоляцией REPEATABLE READ. Пулы БД и Redis общие, создаются и закрываются в `lifespan`.
 
@@ -91,17 +99,21 @@
 
 `GET /api/v1/dictionaries/grading-scales` возвращает шкалы из PostgreSQL ЛКС.
 
-Миграция `7b44e6b809df` создаёт таблицу `education.grading_scale` (а также GIN-индексы
-`pg_trgm` для поиска дисциплин); тестовые шкалы для локальной разработки добавляются
-отдельным скриптом `python -m scripts.seed_grading_scales`. Проходные оценки и пороги БРС
-вымышлены и предназначены для проверки API. Миграции Т2 подключены и являются
+Миграция `7b44e6b809df` создаёт таблицу `education.grading_scale`, добавляет базовые
+шкалы (`Пятибалльная`, `Зачётная`) и триграммные GIN-индексы `pg_trgm` для поиска
+дисциплин (в `education`, а также в `public`, если там существует `schedule_discipline`).
+Для `stage`/`prod` расширение `pg_trgm` должно быть предустановлено или разрешено для
+пользователя миграций на уровне PostgreSQL. Идемпотентный скрипт `python -m scripts.seed_grading_scales`
+применяет миграции и проверяет наличие базовых шкал. Миграции Т2 подключены и являются
 предшественником (`down_revision = "20261127_01"`).
 
-Сервис передаётся через `Depends(get_grading_scale_service)`.
+Сервис передаётся через `Depends(get_grading_scale_service)` и читает БД через ORM-модель
+`GradingScale` (`app/models/grading_scale.py`).
 Незаполненные `pass_value` и `brs_thresholds` возвращаются как явный `null`.
 Ошибки БД и некорректные данные источника возвращают 503 `schedule_source_unavailable`,
 пустая таблица — успешный `[]`.
-Пороги БРС должны быть конечными числами. `NaN`, бесконечность, строки, булевы значения и числовое
+Пороги БРС должны быть конечными числами, а `pass_value` и `brs_thresholds[].grade` —
+входить в `values`. `NaN`, бесконечность, строки, булевы значения и числовое
 переполнение в данных БД возвращают 503 `schedule_source_unavailable`.
 
 Интеграционный тест `tests/integration/test_t53_grading_scales.py` проверяет

@@ -1,5 +1,6 @@
 """Зависимости FastAPI: текущий пользователь и проверка ролей."""
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Annotated, cast
 
@@ -13,6 +14,8 @@ from app.source.tandem.client import TandemClient
 
 @dataclass(frozen=True)
 class User:
+    """Текущий аутентифицированный пользователь и его роли."""
+
     id: str
     login: str
     roles: tuple[str, ...]
@@ -40,7 +43,9 @@ async def get_current_user(
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
-def require_roles(*allowed: str):  # type: ignore[no-untyped-def]
+def require_roles(*allowed: str) -> Callable[[User], Awaitable[User]]:
+    """Создать зависимость проверки наличия хотя бы одной разрешённой роли."""
+
     async def _dep(user: CurrentUser) -> User:
         if not set(allowed) & set(user.roles):
             raise ApiError(

@@ -59,13 +59,22 @@ paths:
       parameters:
         - name: group_id
           in: query
-          schema: {type: string, format: uuid}
+          description: "Идентификатор группы из /api/v1/dictionaries/groups (bigint или UUID)"
+          schema:
+            type: string
+            pattern: '^(?:[1-9][0-9]{0,18}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$'
         - name: teacher_id
           in: query
-          schema: {type: string, format: uuid}
+          description: "Идентификатор преподавателя из /api/v1/dictionaries/teachers (bigint или UUID)"
+          schema:
+            type: string
+            pattern: '^(?:[1-9][0-9]{0,18}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$'
         - name: room_id
           in: query
-          schema: {type: string, format: uuid}
+          description: "Идентификатор аудитории из /api/v1/dictionaries/rooms (bigint или UUID)"
+          schema:
+            type: string
+            pattern: '^(?:[1-9][0-9]{0,18}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$'
         - name: student_id
           in: query
           schema: {type: string, format: uuid}
@@ -1079,10 +1088,17 @@ components:
         source_system: {type: string, example: tandem}
         extra:
           type: object
+          description: >-
+            Дополнительные поля источника. Для groups: short_title, archived;
+            для teachers: role_guid, removal_date; для rooms: number, building_id.
+            Архивные группы и уволенные преподаватели в Т5.1 не фильтруются.
           additionalProperties: true
 
     Ref:
       type: object
       properties:
-        id: {type: string, format: uuid}
+        id:
+          type: string
+          description: "Идентификатор сущности: bigint Тандема строкой или UUID."
+          pattern: '^(?:[1-9][0-9]{0,18}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$'
         name: {type: string}

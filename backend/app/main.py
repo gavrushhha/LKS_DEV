@@ -25,8 +25,8 @@ from app.core.dictionary_cache import RedisDictionaryCache, dictionary_cache_pre
 from app.core.errors import problem_response, register_exception_handlers
 from app.core.logging import configure_logging, get_logger
 from app.repositories.dictionary_repository import DictionaryRepository
+from app.repositories.lks_dictionaries import LksDictionarySource
 from app.services.dictionary_service import DictionaryService
-from app.source.lks_dictionaries import LksDictionarySource
 from app.source.tandem.client import TandemClient
 
 configure_logging(settings.log_level)

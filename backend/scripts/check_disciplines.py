@@ -116,6 +116,26 @@ async def measure_case(
     )
 
 
+async def find_coded_item(
+    client: AsyncClient, first_page: list[DictionaryItem], initial_cursor: str | None
+) -> DictionaryItem | None:
+    """Найти первую дисциплину с непустым кодом, при необходимости дочитывая страницы."""
+    coded = next((item for item in first_page if item.code), None)
+    if coded is not None:
+        return coded
+    cursor = initial_cursor
+    while cursor is not None:
+        response = await client.get(
+            "/api/v1/dictionaries/disciplines", params={"limit": 200, "after_id": cursor}
+        )
+        items = checked_items(response)
+        coded = next((item for item in items if item.code), None)
+        if coded is not None:
+            return coded
+        cursor = response.headers.get("X-Next-Cursor")
+    return None
+
+
 async def run_check(*, requests: int, warmup: int, limit: int, max_p95_ms: float) -> bool:
     """Проверить название, код, отсутствие совпадений и порог p95 на настроенной БД."""
     token = os.environ.get("LKS_CHECK_TOKEN")
@@ -130,14 +150,13 @@ async def run_check(*, requests: int, warmup: int, limit: int, max_p95_ms: float
             base_url="http://local-check",
             headers={"Authorization": f"Bearer {token}"},
         ) as client:
-            first = checked_items(
-                await client.get("/api/v1/dictionaries/disciplines", params={"limit": limit})
-            )
+            first_response = await client.get("/api/v1/dictionaries/disciplines", params={"limit": limit})
+            first = checked_items(first_response)
             if not first:
                 raise CheckError("Нельзя подтверждать готовность на пустом справочнике")
-            coded = next((item for item in first if item.code), None)
+            coded = await find_coded_item(client, first, first_response.headers.get("X-Next-Cursor"))
             if coded is None or coded.code is None:
-                raise CheckError("В первой странице нет кодов: проверьте загрузку и сопоставление Т2")
+                raise CheckError("В справочнике нет дисциплин с кодом: проверьте загрузку и сопоставление Т2")
             cases = [
                 SearchCase("first_page", expected_id=first[0].id),
                 SearchCase("by_name", first[0].name[:12], first[0].id),
