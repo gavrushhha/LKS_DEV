@@ -16,7 +16,7 @@ def authorize_schedule(
     """Потребовать ограничивающий фильтр, подтверждённый сервером."""
     if unrestricted(user):
         return
-    if "student" in user.roles and group_id in user.schedule_group_ids:
+    if {"student", "curator"}.intersection(user.roles) and group_id in user.schedule_group_ids:
         return
     if (
         "teacher" in user.roles
@@ -33,7 +33,11 @@ def can_read_entry(user: User, entry: ScheduleEntry) -> bool:
     """Проверить карточку после чтения, в том числе после попадания в общий кэш."""
     return (
         unrestricted(user)
-        or ("student" in user.roles and entry.group is not None and entry.group.id in user.schedule_group_ids)
+        or (
+            bool({"student", "curator"}.intersection(user.roles))
+            and entry.group is not None
+            and entry.group.id in user.schedule_group_ids
+        )
         or (
             "teacher" in user.roles
             and entry.teacher is not None

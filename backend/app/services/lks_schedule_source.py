@@ -13,6 +13,7 @@ from pydantic import BaseModel, StrictInt, StrictStr, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import settings
+from app.core.deps import User
 from app.core.errors import ApiError
 from app.core.logging import get_logger
 from app.core.schedule_sort import DEFAULT_SCHEDULE_SORT, parse_schedule_sort
@@ -125,19 +126,39 @@ class LksScheduleSource:
         """Принять репозиторий общего пула БД ЛКС."""
         self._repository = repository
 
-    async def fetch_entry(self, entry_id: str) -> ScheduleList:
+    async def fetch_entry(self, entry_id: str, *, user: User | None = None) -> ScheduleList:
         """Получить одно занятие и время публикации через штатный маппинг Т2."""
         try:
             async with asyncio.timeout(settings.schedule_source_timeout_seconds):
-                page = await self._repository.read_entry(entry_id)
+                page = (
+                    await self._repository.read_entry(entry_id, user=user)
+                    if user
+                    else await self._repository.read_entry(entry_id)
+                )
         except (SQLAlchemyError, OSError, TimeoutError) as exc:
             logger.warning("schedule_lks_entry_read_failed", error_type=type(exc).__name__)
             raise ApiError(503, "schedule_source_unavailable", "БД ЛКС недоступна") from exc
         if page is None:
             raise ApiError(503, "schedule_snapshot_missing", "В БД ЛКС ещё нет опубликованного снимка")
         fetched_at = datetime.now(UTC)
+        group_id = None
+        teacher_id = None
+        if user is not None:
+            if {"student", "curator"}.intersection(user.roles):
+                group_id = next(
+                    (
+                        link.source_id
+                        for link in page.links
+                        if link.kind == "academic_group" and link.source_id in user.schedule_group_ids
+                    ),
+                    None,
+                )
+            if "teacher" in user.roles:
+                teacher_id = user.schedule_teacher_id
         return ScheduleList(
-            items=[_entry(row, list(page.links), fetched_at, None, None, None) for row in page.entries],
+            items=[
+                _entry(row, list(page.links), fetched_at, group_id, teacher_id, None) for row in page.entries
+            ],
             meta=PageMeta(limit=1),
             data_as_of=page.completed_at,
         )

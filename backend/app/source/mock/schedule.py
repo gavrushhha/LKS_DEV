@@ -3,7 +3,9 @@
 from datetime import UTC, date, datetime
 from operator import attrgetter
 
+from app.core.deps import User
 from app.core.errors import ApiError
+from app.core.schedule_access import can_read_entry
 from app.core.schedule_sort import DEFAULT_SCHEDULE_SORT, parse_schedule_sort
 from app.schemas.common import PageMeta, Ref
 from app.schemas.schedule import ScheduleEntry, ScheduleList, SourceInfo
@@ -107,12 +109,16 @@ class MockScheduleSource:
             )
         )
 
-    async def fetch_entry(self, entry_id: str) -> ScheduleList:
+    async def fetch_entry(self, entry_id: str, *, user: User | None = None) -> ScheduleList:
         """Получить независимую карточку активного тестового занятия по исходному ID."""
         if not self.available:
             raise ConnectionError("Тестовый источник расписания недоступен")
         item = next((item for item in _ENTRIES if item.id == entry_id and not item.is_cancelled), None)
         items = []
+        if item is not None and user is not None and not can_read_entry(user, item):
+            child_groups = {_STUDENT_GROUPS.get(child) for child in user.schedule_child_ids}
+            if "parent" not in user.roles or item.group is None or item.group.id not in child_groups:
+                raise ApiError(403, "insufficient_scope", "Занятие вне разрешённой области")
         if item is not None:
             copied = item.model_copy(deep=True)
             copied.source.fetched_at = datetime.now(UTC)

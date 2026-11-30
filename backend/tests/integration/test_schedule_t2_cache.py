@@ -326,7 +326,7 @@ async def test_schedule_from_t2_and_cache(monkeypatch, db_schema) -> None:
                         "other", "other", ("student",), schedule_group_ids=("990099",)
                     )
                     denied_card = await client.get("/api/v1/schedule/entries/990100", headers=HEADERS)
-                    assert denied_card.status_code == 403
+                    assert denied_card.status_code in {403, 404}
                 finally:
                     if previous_user is None:
                         app.dependency_overrides.pop(get_current_user, None)

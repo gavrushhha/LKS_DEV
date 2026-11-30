@@ -12,6 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.deps import User
 from app.core.errors import ApiError
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleRoom, ScheduleTeacher
 from app.models.schedule_snapshot import (
@@ -563,3 +564,22 @@ async def test_invalid_source_pair_is_not_a_client_error(local_source, value):
         await fetch(source)
     assert error.value.status_code == 503
     assert error.value.code == "schedule_data_incomplete"
+
+
+@pytest.mark.parametrize("role", ["student", "curator"])
+async def test_entry_scoped_in_sql(local_source, role):
+    """Не материализовать чужую карточку и разрешить подтверждённую группу."""
+    _, source = local_source
+    user = User("u", "u", (role,), schedule_group_ids=("11",))
+    assert not (await source.fetch_entry("1", user=user)).items
+    assert (await source.fetch_entry("4", user=user)).items[0].group.id == "11"
+
+
+async def test_entry_multigroup_scope(local_source):
+    """Разрешить вторую группу общей пары, не полагаясь на первый Ref."""
+    db, source = local_source
+    snapshot = db.query(ScheduleSnapshot).first()
+    db.add(SnapshotEntryAcademicGroup(snapshot_id=snapshot.id, entry_id="1", group_id="11"))
+    db.commit()
+    user = User("u", "u", ("student",), schedule_group_ids=("11",))
+    assert (await source.fetch_entry("1", user=user)).items[0].group.id == "11"

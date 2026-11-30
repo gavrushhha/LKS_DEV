@@ -5,6 +5,7 @@ from collections.abc import Awaitable, Callable
 from datetime import date
 from typing import Literal, Protocol
 
+from app.core.deps import User
 from app.core.errors import ApiError
 from app.core.schedule_cache import ScheduleCache
 from app.core.schedule_cache_keys import build_schedule_cache_key, build_schedule_entry_cache_key
@@ -21,7 +22,7 @@ from app.services.schedule_fallback import (
 class ScheduleSource(Protocol):
     """Контракт источника отфильтрованной страницы расписания."""
 
-    async def fetch_entry(self, entry_id: str) -> ScheduleList:
+    async def fetch_entry(self, entry_id: str, *, user: User | None = None) -> ScheduleList:
         """Получить карточку или пустую выборку с временем публикации источника."""
         ...
 
@@ -166,17 +167,25 @@ class ScheduleService:
         self,
         entry_id: str,
         *,
+        user: User | None = None,
         snapshots: ScheduleSnapshotStore | None = None,
         breaker: ScheduleCircuitBreaker | None = None,
     ) -> ScheduleReadResult:
         """Прочитать одно занятие с общими кэшем, инвалидацией и резервной копией Т3."""
         if not 1 <= len(entry_id) <= 64:
             raise ValueError("Длина идентификатора занятия должна быть от 1 до 64 символов")
-        key = build_schedule_entry_cache_key(access_scope=self.access_scope, entry_id=entry_id)
+        scope = self.access_scope
+        if user is not None:
+            scope += ":user:" + hashlib.sha256(repr(user).encode()).hexdigest()
+        key = build_schedule_entry_cache_key(access_scope=scope, entry_id=entry_id)
 
         async def read_source() -> ScheduleList:
             """Прочитать карточку по исходному ID без преобразования."""
-            return await self._source.fetch_entry(entry_id)
+            return (
+                await self._source.fetch_entry(entry_id, user=user)
+                if user
+                else await self._source.fetch_entry(entry_id)
+            )
 
         return await self._read_cached(key, read_source, snapshots, breaker)
 

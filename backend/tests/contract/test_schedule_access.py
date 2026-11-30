@@ -26,7 +26,7 @@ pytestmark = pytest.mark.contract
         ("teacher", None, "999", None, False),
         ("parent", None, None, "301", True),
         ("parent", None, None, "999", False),
-        ("curator", "101", None, None, False),
+        ("curator", "101", None, None, True),
         ("admin", "999", None, None, True),
     ],
 )

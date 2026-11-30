@@ -284,7 +284,9 @@ async def get_schedule_entry(
     request: Request,
     response: Response,
     entry_id: Annotated[str, Path(min_length=1, max_length=64)],
-    user: Annotated[User, Depends(require_roles("student", "teacher", "parent", "methodist", "admin"))],
+    user: Annotated[
+        User, Depends(require_roles("student", "teacher", "curator", "parent", "methodist", "admin"))
+    ],
     service: Annotated[ScheduleService | None, Depends(get_schedule_service)],
 ) -> ScheduleEntry | Response:
     """Получить карточку занятия по исходному ID или вернуть 404 при его отсутствии."""
@@ -296,6 +298,7 @@ async def get_schedule_entry(
         raise ApiError(503, "schedule_source_unavailable", "Источник расписания ещё не подключён")
     result = await service.read_entry(
         entry_id,
+        user=None if unrestricted(user) else user,
         snapshots=request.app.state.schedule_snapshots,
         breaker=request.app.state.schedule_breaker,
     )
@@ -319,7 +322,13 @@ async def get_schedule_entry(
                         snapshots=request.app.state.schedule_snapshots,
                         breaker=request.app.state.schedule_breaker,
                     )
-                    permitted = any(item.id == entry_id for item in page.schedule.items)
+                    permitted = any(
+                        item.model_dump(exclude={"source"})
+                        == result.schedule.items[0].model_dump(exclude={"source"})
+                        for item in page.schedule.items
+                    )
+                    if result.schedule.data_as_of != page.schedule.data_as_of:
+                        permitted = False
                     cursor = page.schedule.meta.next_cursor
                     if permitted or cursor is None:
                         break
