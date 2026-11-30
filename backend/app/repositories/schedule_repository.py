@@ -118,6 +118,86 @@ class ScheduleRepository:
         """Принять фабрику сессий общего пула БД ЛКС."""
         self._sessions = sessions
 
+    async def _active_snapshots(self, session: AsyncSession) -> list[ScheduleSnapshot]:
+        return list(
+            (
+                await session.scalars(
+                    select(ScheduleSnapshot)
+                    .join(
+                        ActiveScheduleSnapshot,
+                        (ActiveScheduleSnapshot.snapshot_id == ScheduleSnapshot.id)
+                        & (ActiveScheduleSnapshot.scope == ScheduleSnapshot.scope),
+                    )
+                    .where(ScheduleSnapshot.status == "ready", ScheduleSnapshot.completed_at.is_not(None))
+                    .order_by(ScheduleSnapshot.started_at.desc(), ScheduleSnapshot.id.desc())
+                )
+            ).all()
+        )
+
+    async def read_entry(self, entry_id: str) -> ScheduleSnapshotPage | None:
+        """Найти исходный ID в опубликованных снимках, не возвращая удалённую старую версию."""
+        async with self._sessions() as session:
+            snapshots = await self._active_snapshots(session)
+            # Проверяем область публикации так же, как при чтении списка.
+            bounds = {}
+            for snapshot in snapshots:
+                parts = snapshot.scope.split(":")
+                filters: dict[str, str | None] = dict.fromkeys(("group", "teacher", "room", "student"))
+                if len(parts) == 4 and parts[0] in filters:
+                    filters[parts[0]] = parts[1]
+                parsed = _parse_scope_bounds(snapshot.scope, filters)
+                if parsed is not None:
+                    bounds[snapshot.id] = parsed
+            snapshots = [snapshot for snapshot in snapshots if snapshot.id in bounds]
+            if not snapshots:
+                return None
+            rows = (
+                await session.scalars(
+                    select(SnapshotScheduleEntry)
+                    .join(ScheduleSnapshot, ScheduleSnapshot.id == SnapshotScheduleEntry.snapshot_id)
+                    .where(
+                        SnapshotScheduleEntry.source_id == entry_id,
+                        or_(
+                            *(
+                                and_(
+                                    SnapshotScheduleEntry.snapshot_id == snapshot.id,
+                                    SnapshotScheduleEntry.lesson_date.between(
+                                        bounds[snapshot.id][1], bounds[snapshot.id][2]
+                                    ),
+                                )
+                                for snapshot in snapshots
+                            )
+                        ),
+                    )
+                    .order_by(ScheduleSnapshot.started_at.desc(), ScheduleSnapshot.id.desc())
+                    .limit(1)
+                )
+            ).all()
+            current = snapshots[0]
+            entries: tuple[SnapshotScheduleEntry, ...] = ()
+            links: tuple[SnapshotEntryLink, ...] = ()
+            if rows:
+                row = rows[0]
+                links = await read_snapshot_links(session, row.snapshot_id, entry_ids=[entry_id])
+                kinds = {"group": "academic_group", "teacher": "teacher", "room": "room"}
+                for snapshot in snapshots:
+                    current = snapshot
+                    if snapshot.id == row.snapshot_id:
+                        entries = (row,)
+                        break
+                    kind, first, last = bounds[snapshot.id]
+                    if not first <= row.lesson_date <= last:
+                        continue
+                    parts = snapshot.scope.split(":")
+                    if kind == "all" or any(
+                        link.kind == kinds.get(kind) and link.source_id == parts[1] for link in links
+                    ):
+                        # Более свежая полная выборка этой области уже не содержит занятие.
+                        links = ()
+                        break
+            assert current.completed_at is not None
+            return ScheduleSnapshotPage(current.id, current.completed_at, entries, links, None, (current.id,))
+
     async def read_publication_time(self) -> datetime | None:
         """Получить время публикации самого нового активного общего снимка all."""
         async with self._sessions() as session:
@@ -156,20 +236,7 @@ class ScheduleRepository:
         """Прочитать страницу с фильтрами до пагинации из покрывающих снимков."""
         filters = {"group": group_id, "teacher": teacher_id, "room": room_id, "student": student_id}
         async with self._sessions() as session:
-            snapshots = list(
-                (
-                    await session.scalars(
-                        select(ScheduleSnapshot)
-                        .join(
-                            ActiveScheduleSnapshot,
-                            (ActiveScheduleSnapshot.snapshot_id == ScheduleSnapshot.id)
-                            & (ActiveScheduleSnapshot.scope == ScheduleSnapshot.scope),
-                        )
-                        .where(ScheduleSnapshot.status == "ready", ScheduleSnapshot.completed_at.is_not(None))
-                        .order_by(ScheduleSnapshot.started_at.desc(), ScheduleSnapshot.id.desc())
-                    )
-                ).all()
-            )
+            snapshots = await self._active_snapshots(session)
             covering_slices = _select_covering_snapshots(snapshots, date_from, date_to, filters)
             if covering_slices is None:
                 return None

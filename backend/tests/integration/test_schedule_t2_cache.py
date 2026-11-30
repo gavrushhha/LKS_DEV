@@ -17,7 +17,7 @@ from sqlalchemy.engine import make_url
 
 from app.core.config import settings
 from app.core.schedule_cache import ScheduleCache
-from app.core.schedule_cache_keys import build_schedule_cache_key
+from app.core.schedule_cache_keys import build_schedule_cache_key, build_schedule_entry_cache_key
 from app.main import app, lifespan
 from app.models.base import Base
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleRoom, ScheduleTeacher
@@ -249,6 +249,28 @@ async def test_schedule_from_t2_and_cache(monkeypatch, db_schema) -> None:
                 assert second.status_code == 200
                 assert second.json()["items"][0]["id"] != page.json()["items"][0]["id"]
                 assert all(command == "SELECT" for command in statements)
+                # Карточка использует тот же реальный снимок Т2 и отдельный ключ Redis.
+                for entry_id, expected_status in (("990100", 200), ("missing-id", 404)):
+                    entry_key = build_schedule_entry_cache_key(
+                        access_scope="lks:snapshot:all:v1", entry_id=entry_id
+                    )
+                    keys.append(entry_key)
+                    detail = await client.get(f"/api/v1/schedule/entries/{entry_id}", headers=HEADERS)
+                    assert detail.status_code == expected_status, detail.text
+                    if expected_status == 200:
+                        assert detail.json()["id"] == entry_id
+                        assert detail.json()["group"]["id"] == GROUP
+                        assert detail.json()["source"]["system"] == "tandem"
+                        assert detail.json()["source"]["fetched_at"]
+                    after_detail = len(statements)
+                    repeated = await client.get(f"/api/v1/schedule/entries/{entry_id}", headers=HEADERS)
+                    assert repeated.status_code == expected_status
+                    if expected_status == 200:
+                        assert repeated.json() == detail.json()
+                    else:
+                        assert repeated.json()["code"] == detail.json()["code"] == "not_found"
+                    assert len(statements) == after_detail
+                assert all(command == "SELECT" for command in statements)
                 # Оба представления используют одну выборку и не теряют занятия на границах страниц.
                 grouped_params = PARAMS | {"view": "by_day", "limit": "1", "sort": "-date,-pair_number"}
                 grouped_ids = []
@@ -316,6 +338,13 @@ async def test_schedule_from_t2_and_cache(monkeypatch, db_schema) -> None:
                     snapshot_ids.append(UUID(updated_id))
                     scopes.append(f"group:{GROUP}:{START}:{END}")
                     assert all([await app.state.redis.exists(key) == 0 for key in keys])
+                    removed = await client.get("/api/v1/schedule/entries/990100", headers=HEADERS)
+                    assert removed.status_code == 404 and removed.json()["code"] == "not_found"
+                    keys.append(
+                        build_schedule_entry_cache_key(access_scope="lks:snapshot:all:v1", entry_id="990200")
+                    )
+                    new_entry = await client.get("/api/v1/schedule/entries/990200", headers=HEADERS)
+                    assert new_entry.status_code == 200 and new_entry.json()["pair_number"] == 4
                     updated = await client.get(
                         "/api/v1/schedule",
                         params=PARAMS,

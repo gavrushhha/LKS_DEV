@@ -125,6 +125,23 @@ class LksScheduleSource:
         """Принять репозиторий общего пула БД ЛКС."""
         self._repository = repository
 
+    async def fetch_entry(self, entry_id: str) -> ScheduleList:
+        """Получить одно занятие и время публикации через штатный маппинг Т2."""
+        try:
+            async with asyncio.timeout(settings.schedule_source_timeout_seconds):
+                page = await self._repository.read_entry(entry_id)
+        except (SQLAlchemyError, OSError, TimeoutError) as exc:
+            logger.warning("schedule_lks_entry_read_failed", error_type=type(exc).__name__)
+            raise ApiError(503, "schedule_source_unavailable", "БД ЛКС недоступна") from exc
+        if page is None:
+            raise ApiError(503, "schedule_snapshot_missing", "В БД ЛКС ещё нет опубликованного снимка")
+        fetched_at = datetime.now(UTC)
+        return ScheduleList(
+            items=[_entry(row, list(page.links), fetched_at, None, None, None) for row in page.entries],
+            meta=PageMeta(limit=1),
+            data_as_of=page.completed_at,
+        )
+
     async def fetch(
         self,
         *,

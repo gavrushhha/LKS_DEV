@@ -23,7 +23,8 @@ DICTIONARY_ROUTES = frozenset(
         "/api/v1/dictionaries/grading-scales",
     }
 )
-IMPLEMENTED_ROUTES = DICTIONARY_ROUTES | frozenset({"/health", "/ready", "/api/v1/schedule"})
+SCHEDULE_ROUTES = frozenset({"/api/v1/schedule", "/api/v1/schedule/entries/{entry_id}"})
+IMPLEMENTED_ROUTES = DICTIONARY_ROUTES | SCHEDULE_ROUTES | frozenset({"/health", "/ready"})
 _HTTP_METHODS = frozenset({"get", "put", "post", "delete", "options", "head", "patch", "trace"})
 _PARAM_CONSTRAINTS = ("type", "maxLength", "minLength", "minimum", "maximum", "default", "pattern", "enum")
 
@@ -77,6 +78,10 @@ def _verify_response_schema(
     exp_schema: dict[str, Any],
     act_components: dict[str, Any],
 ) -> None:
+    if "$ref" in exp_schema:
+        if act_schema.get("$ref") != exp_schema["$ref"]:
+            raise ValueError(f"{spec_name}: схема ответа 200 не совпадает для {route}")
+        return
     if "anyOf" in exp_schema:
         if act_schema.get("anyOf") != exp_schema["anyOf"]:
             raise ValueError(f"{spec_name}: варианты ответа 200 не совпадают для {route}")
@@ -116,7 +121,7 @@ def verify_openapi_contract(actual: dict[str, Any]) -> None:
                 if route not in IMPLEMENTED_ROUTES:
                     continue
                 exp_op = exp_path_item[method]
-                if route in DICTIONARY_ROUTES or route == "/api/v1/schedule":
+                if route in DICTIONARY_ROUTES or route in SCHEDULE_ROUTES:
                     if act_op.get("operationId") != exp_op.get("operationId"):
                         raise ValueError(f"{spec_path.name}: operationId не совпадает для {route}")
                     if {"bearerAuth": []} not in act_op.get("security", []):
