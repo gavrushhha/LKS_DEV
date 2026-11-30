@@ -23,9 +23,9 @@ DICTIONARY_ROUTES = frozenset(
         "/api/v1/dictionaries/grading-scales",
     }
 )
-IMPLEMENTED_ROUTES = DICTIONARY_ROUTES | frozenset({"/health", "/ready"})
+IMPLEMENTED_ROUTES = DICTIONARY_ROUTES | frozenset({"/health", "/ready", "/api/v1/schedule"})
 _HTTP_METHODS = frozenset({"get", "put", "post", "delete", "options", "head", "patch", "trace"})
-_PARAM_CONSTRAINTS = ("type", "maxLength", "minLength", "minimum", "maximum", "default", "pattern")
+_PARAM_CONSTRAINTS = ("type", "maxLength", "minLength", "minimum", "maximum", "default", "pattern", "enum")
 
 
 def _unwrap_nullable(schema: dict[str, Any]) -> dict[str, Any]:
@@ -77,6 +77,10 @@ def _verify_response_schema(
     exp_schema: dict[str, Any],
     act_components: dict[str, Any],
 ) -> None:
+    if "anyOf" in exp_schema:
+        if act_schema.get("anyOf") != exp_schema["anyOf"]:
+            raise ValueError(f"{spec_name}: варианты ответа 200 не совпадают для {route}")
+        return
     resolved = _resolve_schema(act_schema, act_components)
     if resolved.get("type") != exp_schema.get("type"):
         raise ValueError(f"{spec_name}: тип ответа 200 не совпадает для {route}")
@@ -112,7 +116,7 @@ def verify_openapi_contract(actual: dict[str, Any]) -> None:
                 if route not in IMPLEMENTED_ROUTES:
                     continue
                 exp_op = exp_path_item[method]
-                if route in DICTIONARY_ROUTES:
+                if route in DICTIONARY_ROUTES or route == "/api/v1/schedule":
                     if act_op.get("operationId") != exp_op.get("operationId"):
                         raise ValueError(f"{spec_path.name}: operationId не совпадает для {route}")
                     if {"bearerAuth": []} not in act_op.get("security", []):
@@ -134,6 +138,17 @@ def verify_openapi_contract(actual: dict[str, Any]) -> None:
                 _verify_response_schema(spec_path.name, route, act_schema, exp_schema, act_components)
 
         exp_components = expected["components"]["schemas"]
+        for schema_name in (
+            "ScheduleList",
+            "ScheduleDay",
+            "ScheduleByDay",
+            "ScheduleEntry",
+            "SourceInfo",
+            "PageMeta",
+            "Ref",
+        ):
+            if act_components[schema_name] != exp_components[schema_name]:
+                raise ValueError(f"{spec_path.name}: схема {schema_name} не соответствует контракту")
         for schema_name in ("Problem", "DictionaryItem", "GradingScale"):
             exp_sch = exp_components[schema_name]
             act_sch = act_components[schema_name]

@@ -22,6 +22,7 @@ def build_schedule_cache_key(
     view: Literal["flat", "by_day"] = "flat",
     limit: int = 50,
     cursor: str | None = None,
+    sort: str = "date,pair_number",
 ) -> str:
     """Построить стабильный ключ по области видимости и фильтрам; для резервной копии добавить snapshot:."""
     del user_id, roles
@@ -39,5 +40,8 @@ def build_schedule_cache_key(
         "limit": limit,
         "cursor": cursor,
     }
+    # Сохраняем ключи существующего кэша для сортировки по умолчанию.
+    if sort != "date,pair_number":
+        parameters["sort"] = sort
     serialized = json.dumps(parameters, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return f"schedule:v1:{hashlib.sha256(serialized.encode('utf-8')).hexdigest()}"

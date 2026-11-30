@@ -6,6 +6,7 @@ from typing import Literal, Protocol
 from app.core.errors import ApiError
 from app.core.schedule_cache import ScheduleCache
 from app.core.schedule_cache_keys import build_schedule_cache_key
+from app.core.schedule_sort import DEFAULT_SCHEDULE_SORT, parse_schedule_sort
 from app.schemas.schedule import ScheduleList
 from app.services.schedule_circuit_breaker import ScheduleCircuitBreaker
 from app.services.schedule_fallback import (
@@ -31,6 +32,7 @@ class ScheduleSource(Protocol):
         include_cancelled: bool = False,
         limit: int = 50,
         cursor: str | None = None,
+        sort: str = DEFAULT_SCHEDULE_SORT,
     ) -> ScheduleList:
         """Получить страницу занятий из источника."""
         ...
@@ -72,6 +74,7 @@ class ScheduleService:
         view: Literal["flat", "by_day"] = "flat",
         limit: int = 50,
         cursor: str | None = None,
+        sort: str = DEFAULT_SCHEDULE_SORT,
     ) -> ScheduleList:
         """Получить расписание без изменения интерфейса вызовов Т3.1."""
         result = await self.read_schedule(
@@ -89,6 +92,7 @@ class ScheduleService:
             view=view,
             limit=limit,
             cursor=cursor,
+            sort=sort,
         )
         return result.schedule
 
@@ -109,12 +113,14 @@ class ScheduleService:
         view: Literal["flat", "by_day"] = "flat",
         limit: int = 50,
         cursor: str | None = None,
+        sort: str = DEFAULT_SCHEDULE_SORT,
         snapshots: ScheduleSnapshotStore | None = None,
         breaker: ScheduleCircuitBreaker | None = None,
     ) -> ScheduleReadResult:
         """Получить расписание и признак использования резервной копии."""
         if (snapshots is None) != (breaker is None):
             raise ValueError("Хранилище резервных копий и circuit breaker передаются вместе")
+        parse_schedule_sort(sort)
 
         key = build_schedule_cache_key(
             access_scope=access_scope,
@@ -129,6 +135,7 @@ class ScheduleService:
             view=view,
             limit=limit,
             cursor=cursor,
+            sort=sort,
         )
 
         revision = await self._cache.get_revision()
@@ -150,6 +157,7 @@ class ScheduleService:
                     include_cancelled=include_cancelled,
                     limit=limit,
                     cursor=cursor,
+                    sort=sort,
                 )
             except ApiError as exc:
                 if (
