@@ -37,6 +37,13 @@ class ScheduleEntry(BaseModel):
     cancellation_reason: str | None = None
     source: SourceInfo = SourceInfo()
 
+    @model_validator(mode="after")
+    def validate_interval(self) -> "ScheduleEntry":
+        """Отклонить некорректный интервал, в том числе из прежнего кэша."""
+        if self.starts_at is not None and self.ends_at is not None and self.starts_at >= self.ends_at:
+            raise ValueError("Окончание занятия должно быть позже начала")
+        return self
+
 
 class ScheduleList(BaseModel):
     """Страница занятий расписания с метаданными пагинации."""

@@ -31,6 +31,7 @@ class _Cursor(BaseModel):
 
     snapshot_id: UUID
     snapshot_ids: tuple[UUID, ...] = ()
+    coverage: StrictStr | None = None
     day: date
     pair_number: StrictInt
     entry_id: StrictStr
@@ -103,12 +104,16 @@ def _entry(
         raise ApiError(503, "schedule_data_incomplete", "В Т2 не определено чередование недель занятия")
     if row.pair_number is None or not 1 <= row.pair_number <= 10:
         raise ApiError(503, "schedule_data_incomplete", "В Т2 не определён допустимый номер пары")
+    starts_at = _time(row.start_minutes)
+    ends_at = _time(row.end_minutes)
+    if starts_at is not None and ends_at is not None and starts_at >= ends_at:
+        raise ApiError(503, "schedule_data_incomplete", "Окончание занятия должно быть позже начала")
     return ScheduleEntry(
         id=row.source_id,
         date=row.lesson_date,
         pair_number=row.pair_number,
-        starts_at=_time(row.start_minutes),
-        ends_at=_time(row.end_minutes),
+        starts_at=starts_at,
+        ends_at=ends_at,
         week_parity=parity,
         lesson_type=row.lesson_type,
         discipline=_reference(links, "discipline"),
@@ -232,6 +237,7 @@ class LksScheduleSource:
                     expected_snapshot_ids=(
                         (position.snapshot_ids or (position.snapshot_id,)) if position else None
                     ),
+                    expected_coverage=position.coverage if position else None,
                     after=(position.day, position.pair_number, position.entry_id) if position else None,
                     sort=sort,
                 )
@@ -264,18 +270,19 @@ class LksScheduleSource:
         ]
         next_cursor = None
         if page.next_position is not None:
-            snapshot_ids = page.snapshot_ids or (page.snapshot_id,)
+            snapshot_ids = () if page.coverage else page.snapshot_ids or (page.snapshot_id,)
             next_cursor = (
                 base64.urlsafe_b64encode(
                     _Cursor(
                         snapshot_id=page.snapshot_id,
                         snapshot_ids=snapshot_ids,
+                        coverage=page.coverage,
                         day=page.next_position[0],
                         pair_number=page.next_position[1],
                         entry_id=page.next_position[2],
                         selection=selection,
                     )
-                    .model_dump_json()
+                    .model_dump_json(exclude_defaults=True)
                     .encode()
                 )
                 .decode()
