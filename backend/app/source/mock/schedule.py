@@ -3,9 +3,11 @@
 from datetime import UTC, date, datetime
 from operator import attrgetter
 
+from app.core.errors import ApiError
 from app.core.schedule_sort import DEFAULT_SCHEDULE_SORT, parse_schedule_sort
 from app.schemas.common import PageMeta, Ref
 from app.schemas.schedule import ScheduleEntry, ScheduleList, SourceInfo
+from app.services.bell_schedule_service import BellScheduleResult, catalog_from_intervals
 
 # Идентификаторы групп, первого преподавателя и аудитории совпадают с Т5.1.
 GROUP_101_ID = "9167180b-d48f-4a43-8c7d-34f1ff25c7ee"
@@ -90,6 +92,20 @@ class MockScheduleSource:
     def __init__(self) -> None:
         """Создать доступный тестовый источник."""
         self.available = True
+
+    async def fetch_bells(self) -> BellScheduleResult:
+        """Получить время пар из тех же тестовых занятий без отменённых записей."""
+        if not self.available:
+            raise ApiError(503, "schedule_source_unavailable", "Тестовый источник недоступен")
+        return BellScheduleResult(
+            catalog_from_intervals(
+                [
+                    (e.pair_number, e.starts_at, e.ends_at)
+                    for e in _ENTRIES
+                    if not e.is_cancelled and e.starts_at is not None and e.ends_at is not None
+                ]
+            )
+        )
 
     async def fetch_entry(self, entry_id: str) -> ScheduleList:
         """Получить независимую карточку активного тестового занятия по исходному ID."""

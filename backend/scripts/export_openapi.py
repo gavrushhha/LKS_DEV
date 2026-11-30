@@ -153,6 +153,8 @@ def verify_openapi_contract(actual: dict[str, Any]) -> None:
             "SourceInfo",
             "PageMeta",
             "Ref",
+            "BellPair",
+            "BellSchedule",
         ):
             if act_components[schema_name] != exp_components[schema_name]:
                 raise ValueError(f"{spec_path.name}: схема {schema_name} не соответствует контракту")
