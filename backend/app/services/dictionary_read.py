@@ -2,7 +2,7 @@
 
 from typing import Literal, cast
 
-from sqlalchemy import BigInteger, select
+from sqlalchemy import BigInteger, or_, select
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -35,6 +35,7 @@ async def read_dictionary_page(
     *,
     after_id: str | None = None,
     limit: int = 100,
+    query: str | None = None,
 ) -> tuple[list[DictionaryRecord], str | None]:
     """Прочитать страницу по строковому ID; курсор равен ID последней записи."""
     models: dict[str, type[DictionaryRecord]] = {
@@ -45,6 +46,8 @@ async def read_dictionary_page(
     }
     if kind not in models:
         raise ValueError("Неизвестный справочник")
+    if query is not None and (kind != "discipline" or not isinstance(query, str) or len(query) > 200):
+        raise ValueError("Поиск доступен для дисциплин, длина строки — до 200 символов")
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
         raise ValueError("Размер страницы должен быть от 1 до 200")
     if after_id is not None and (
@@ -58,6 +61,13 @@ async def read_dictionary_page(
     model = models[kind]
     numeric_id = sql_cast(model.source_id, BigInteger)
     statement = select(model).order_by(numeric_id, model.source_id).limit(limit + 1)
+    if query:
+        statement = statement.where(
+            or_(
+                ScheduleDiscipline.title.icontains(query, autoescape=True),
+                ScheduleDiscipline.user_code.icontains(query, autoescape=True),
+            )
+        )
     if after_id is not None:
         statement = statement.where(numeric_id > int(after_id))
     rows = cast(list[DictionaryRecord], list((await session.scalars(statement)).all()))

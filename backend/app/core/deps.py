@@ -3,7 +3,8 @@
 from dataclasses import dataclass
 from typing import Annotated, cast
 
-from fastapi import Depends, Header, Request
+from fastapi import Depends, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.core.config import settings
 from app.core.errors import ApiError
@@ -17,7 +18,12 @@ class User:
     roles: tuple[str, ...]
 
 
-async def get_current_user(authorization: Annotated[str | None, Header()] = None) -> User:
+_bearer = HTTPBearer(auto_error=False, scheme_name="bearerAuth")
+
+
+async def get_current_user(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+) -> User:
     """TODO(T10.1): проверка JWT через identity (JWKS) и кэш ролей.
 
     Пока — заглушка для локальной разработки: при наличии заголовка Authorization
@@ -25,7 +31,7 @@ async def get_current_user(authorization: Annotated[str | None, Header()] = None
     """
     if settings.app_env in {"stage", "prod"}:
         raise ApiError(503, "authentication_unavailable", "Аутентификация не настроена")
-    if not authorization:
+    if credentials is None:
         raise ApiError(401, "unauthorized", "Требуется аутентификация")
     # TODO: разбор и валидация токена
     return User(id="dev", login="dev", roles=("methodist",))
