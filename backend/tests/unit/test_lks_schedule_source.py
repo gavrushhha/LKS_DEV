@@ -25,6 +25,7 @@ from app.models.schedule_snapshot import (
     SnapshotScheduleEntry,
 )
 from app.repositories.schedule_repository import ScheduleRepository
+from app.services.bell_schedule_service import LksBellScheduleSource
 from app.services.lks_schedule_source import LksScheduleSource
 
 START, END = date(2026, 11, 30), date(2026, 12, 2)
@@ -141,6 +142,62 @@ def local_source():
 async def fetch(source, **changes):
     """Прочитать обычную выборку группы с дополнительными параметрами."""
     return await source.fetch(**({"date_from": START, "date_to": END, "group_id": "10"} | changes))
+
+
+async def test_bells_from_published_rows(local_source):
+    """Собрать время из тех же строк Т2 и убрать повторы занятий."""
+    _, source = local_source
+    result = await LksBellScheduleSource(source._repository).fetch_bells()
+    assert result.data_as_of is not None
+    assert [p.model_dump() for p in result.schedules[0].pairs] == [
+        {"number": 1, "starts_at": "09:00", "ends_at": "10:30"}
+    ]
+
+
+async def test_bells_keep_time_variants(local_source):
+    """Не терять подтверждённый вариант времени одинакового номера пары."""
+    db, source = local_source
+    db.query(SnapshotScheduleEntry).filter_by(source_id="2").update(
+        {"start_minutes": 600, "end_minutes": 690}
+    )
+    db.commit()
+    pairs = (await LksBellScheduleSource(source._repository).fetch_bells()).schedules[0].pairs
+    assert len(pairs) == 2 and {p.starts_at for p in pairs} == {"09:00", "10:00"}
+
+
+async def test_bells_ignore_superseded_period(local_source):
+    """Не возвращать уникальное старое время из перекрытой новой публикацией даты."""
+    db, source = local_source
+    db.query(SnapshotScheduleEntry).filter_by(source_id="1").update({"pair_number": 10})
+    db.commit()
+    seed(db, scope="all:2026-11-30:2026-11-30", started_at=datetime(2026, 11, 30, tzinfo=UTC))
+    pairs = (await LksBellScheduleSource(source._repository).fetch_bells()).schedules[0].pairs
+    assert all(p.number != 10 for p in pairs)
+
+
+async def test_bells_empty_and_missing_publication(local_source):
+    """Различить пустой опубликованный снимок и отсутствие публикации."""
+    db, source = local_source
+    db.query(SnapshotScheduleEntry).delete()
+    db.commit()
+    reader = LksBellScheduleSource(source._repository)
+    assert (await reader.fetch_bells()).schedules == []
+    db.query(ActiveScheduleSnapshot).delete()
+    db.commit()
+    with pytest.raises(ApiError) as error:
+        await reader.fetch_bells()
+    assert error.value.code == "schedule_snapshot_missing"
+
+
+@pytest.mark.parametrize("field,value", [("start_minutes", None), ("end_minutes", 500), ("pair_number", 11)])
+async def test_bells_reject_incomplete_time(local_source, field, value):
+    """Не выдумывать время или номер при неполных исходных данных."""
+    db, source = local_source
+    db.query(SnapshotScheduleEntry).filter_by(source_id="1").update({field: value})
+    db.commit()
+    with pytest.raises(ApiError) as error:
+        await LksBellScheduleSource(source._repository).fetch_bells()
+    assert error.value.code == "schedule_data_incomplete"
 
 
 async def test_entry_matches_collection_and_preserves_source_timestamp(local_source):

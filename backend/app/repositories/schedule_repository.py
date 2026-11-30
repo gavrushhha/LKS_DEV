@@ -118,6 +118,44 @@ class ScheduleRepository:
         """Принять фабрику сессий общего пула БД ЛКС."""
         self._sessions = sessions
 
+    async def read_bell_pairs(self) -> tuple[list[tuple[int | None, int | None, int | None]], datetime]:
+        """Прочитать уникальное время пар из активных общих снимков без старых перекрытий."""
+        async with self._sessions() as session:
+            snapshots = await self._active_snapshots(session)
+            bounds = []
+            for snapshot in snapshots:
+                parsed = _parse_scope_bounds(
+                    snapshot.scope, {"group": None, "teacher": None, "room": None, "student": None}
+                )
+                if parsed is not None:
+                    bounds.append((snapshot, parsed[1], parsed[2]))
+            if not bounds:
+                raise ApiError(503, "schedule_snapshot_missing", "Нет опубликованного общего расписания")
+            conditions = []
+            covered: list[tuple[date, date]] = []
+            for snapshot, first, last in bounds:
+                conditions.append(
+                    and_(
+                        SnapshotScheduleEntry.snapshot_id == snapshot.id,
+                        SnapshotScheduleEntry.lesson_date.between(first, last),
+                        *(~SnapshotScheduleEntry.lesson_date.between(a, b) for a, b in covered),
+                    )
+                )
+                covered.append((first, last))
+            rows = (
+                await session.execute(
+                    select(
+                        SnapshotScheduleEntry.pair_number,
+                        SnapshotScheduleEntry.start_minutes,
+                        SnapshotScheduleEntry.end_minutes,
+                    )
+                    .where(or_(*conditions))
+                    .distinct()
+                )
+            ).all()
+            publications = [s.completed_at for s, _, _ in bounds if s.completed_at is not None]
+            return [(row[0], row[1], row[2]) for row in rows], min(publications)
+
     async def _active_snapshots(self, session: AsyncSession) -> list[ScheduleSnapshot]:
         return list(
             (

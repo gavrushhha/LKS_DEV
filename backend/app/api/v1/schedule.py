@@ -13,10 +13,11 @@ from app.core.config import settings
 from app.core.deps import User, require_roles
 from app.core.errors import PROBLEM_CONTENT_TYPE, ApiError, problem_response
 from app.core.logging import get_logger
-from app.core.schedule_deps import get_schedule_service
+from app.core.schedule_deps import get_bell_schedule_service, get_schedule_service
 from app.core.schedule_sort import DEFAULT_SCHEDULE_SORT
 from app.schemas.dictionaries import DICTIONARY_ID_PATTERN
 from app.schemas.schedule import (
+    BellSchedule,
     RoomBusyInterval,
     RoomOccupancy,
     ScheduleByDay,
@@ -25,6 +26,7 @@ from app.schemas.schedule import (
     ScheduleList,
     SourceStatus,
 )
+from app.services.bell_schedule_service import BellScheduleService
 from app.services.schedule_fallback import ScheduleReadResult
 from app.services.schedule_service import ScheduleService
 from app.services.snapshot_source_status import read_snapshot_source_status
@@ -347,10 +349,35 @@ async def get_room_occupancy(
     )
 
 
-@router.get("/bell-schedules", summary="Звонковое расписание")
-async def list_bell_schedules() -> list[dict[str, object]]:
-    """TODO(T4.4)."""
-    raise NotImplementedError
+@router.get(
+    "/bell-schedules",
+    response_model=list[BellSchedule],
+    operation_id="listBellSchedules",
+    summary="Звонковое расписание",
+    description="Уникальные интервалы пар из загруженного расписания ЛКС, без выдуманных пропущенных пар.",
+    response_description="Список звонковых расписаний",
+    responses={code: _SCHEDULE_ERRORS[code] for code in (401, 403, 503)},
+)
+async def list_bell_schedules(
+    request: Request,
+    response: Response,
+    _user: Annotated[User, Depends(require_roles("methodist", "admin"))],
+    service: Annotated[BellScheduleService | None, Depends(get_bell_schedule_service)],
+) -> list[BellSchedule]:
+    """Получить подтверждённое время пар из общего снимка с кэшированием."""
+    if service is None:
+        raise ApiError(503, "schedule_source_unavailable", "Источник времени пар ещё не подключён")
+    result = await service.read()
+    await _set_freshness_header(
+        request,
+        response,
+        ScheduleReadResult(
+            schedule=ScheduleList(data_as_of=result.data_as_of),
+            is_stale=False,
+        ),
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return result.schedules
 
 
 @source_status_router.get(

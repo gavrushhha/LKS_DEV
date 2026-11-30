@@ -388,18 +388,42 @@ paths:
 
   /api/v1/schedule/bell-schedules:
     get:
-      tags: [Schedule]
+      tags:
+      - Schedule
+      summary: Звонковое расписание
+      description: Уникальные интервалы пар из загруженного расписания ЛКС, без выдуманных
+        пропущенных пар.
       operationId: listBellSchedules
-      summary: "Звонковое расписание"
-      description: "Только чтение: наборы пар с временем начала и окончания из источника."
       responses:
-        "200":
-          description: "Список звонковых расписаний"
+        '200':
+          description: Список звонковых расписаний
           content:
             application/json:
               schema:
+                items:
+                  $ref: '#/components/schemas/BellSchedule'
                 type: array
-                items: {$ref: "#/components/schemas/BellSchedule"}
+                title: Response Listbellschedules
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Источник недоступен или данные снимка неполны
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
 
   /api/v1/schedule/source-status:
     get:
@@ -1122,19 +1146,48 @@ components:
         source_schema_version: {type: string, nullable: true}
         last_error: {type: string, nullable: true}
 
-    BellSchedule:
-      type: object
+    BellPair:
       properties:
-        id: {type: string}
-        name: {type: string}
+        number:
+          type: integer
+          maximum: 10.0
+          minimum: 1.0
+          title: Number
+        starts_at:
+          type: string
+          pattern: ^(?:[01][0-9]|2[0-3]):[0-5][0-9]$
+          title: Starts At
+        ends_at:
+          type: string
+          pattern: ^(?:[01][0-9]|2[0-3]):[0-5][0-9]$
+          title: Ends At
+      type: object
+      required:
+      - number
+      - starts_at
+      - ends_at
+      title: BellPair
+      description: Подтверждённые номер пары и время из загруженных занятий.
+    BellSchedule:
+      properties:
+        id:
+          type: string
+          title: Id
+        name:
+          type: string
+          title: Name
         pairs:
-          type: array
           items:
-            type: object
-            properties:
-              number: {type: integer}
-              starts_at: {type: string, example: "09:00"}
-              ends_at: {type: string, example: "10:30"}
+            $ref: '#/components/schemas/BellPair'
+          type: array
+          title: Pairs
+      type: object
+      required:
+      - id
+      - name
+      - pairs
+      title: BellSchedule
+      description: Набор уникальных интервалов пар из опубликованного расписания ЛКС.
 
     Offering:
       type: object

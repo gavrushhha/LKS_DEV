@@ -249,6 +249,12 @@ async def test_schedule_from_t2_and_cache(monkeypatch, db_schema) -> None:
                 assert second.status_code == 200
                 assert second.json()["items"][0]["id"] != page.json()["items"][0]["id"]
                 assert all(command == "SELECT" for command in statements)
+                bells = await client.get("/api/v1/schedule/bell-schedules", headers=HEADERS)
+                assert bells.status_code == 200, bells.text
+                assert bells.json()[0]["pairs"] == [{"number": 1, "starts_at": "09:00", "ends_at": "10:30"}]
+                after_bells = len(statements)
+                repeated_bells = await client.get("/api/v1/schedule/bell-schedules", headers=HEADERS)
+                assert repeated_bells.json() == bells.json() and len(statements) == after_bells
                 # Карточка использует тот же реальный снимок Т2 и отдельный ключ Redis.
                 for entry_id, expected_status in (("990100", 200), ("missing-id", 404)):
                     entry_key = build_schedule_entry_cache_key(

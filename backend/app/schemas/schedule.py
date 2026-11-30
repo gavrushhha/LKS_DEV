@@ -3,7 +3,7 @@
 from datetime import date, datetime, timedelta
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 from app.core.config import settings
@@ -45,6 +45,29 @@ class ScheduleList(BaseModel):
     meta: PageMeta = PageMeta()
     # Подтверждённое время актуальности. Нужно для статуса источника.
     data_as_of: datetime | None = Field(default=None, exclude=True, repr=False)
+
+
+class BellPair(BaseModel):
+    """Подтверждённые номер пары и время из загруженных занятий."""
+
+    number: int = Field(ge=1, le=10)
+    starts_at: str = Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+    ends_at: str = Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+
+    @model_validator(mode="after")
+    def validate_interval(self) -> "BellPair":
+        """Проверить положительную длительность пары в пределах суток."""
+        if self.starts_at >= self.ends_at:
+            raise ValueError("Окончание пары должно быть позже начала")
+        return self
+
+
+class BellSchedule(BaseModel):
+    """Набор уникальных интервалов пар из опубликованного расписания ЛКС."""
+
+    id: str
+    name: str
+    pairs: list[BellPair]
 
 
 class RoomBusyInterval(BaseModel):
