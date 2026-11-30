@@ -373,7 +373,7 @@ async def list_bell_schedules(
         response,
         ScheduleReadResult(
             schedule=ScheduleList(data_as_of=result.data_as_of),
-            is_stale=False,
+            is_stale=result.is_stale,
         ),
     )
     response.headers["Cache-Control"] = "no-store"

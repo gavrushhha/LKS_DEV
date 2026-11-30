@@ -40,6 +40,11 @@ def bells(monkeypatch):
     redis = Mock(spec=Redis)
     redis.get = AsyncMock(side_effect=lambda key: stored.get(key))
 
+    async def save_backup(key, value, **kwargs):
+        stored[key] = value
+
+    redis.set = AsyncMock(side_effect=save_backup)
+
     async def write(_lua, _count, key, revision_key, revision, value, ttl):
         assert 0 < int(ttl) <= 60
         if stored[revision_key] == revision:
@@ -129,3 +134,16 @@ async def test_stale_publication(client, bells, monkeypatch):
 def test_contract():
     """Сверить маршрут и авторизацию с двумя эталонными спецификациями."""
     verify_openapi_contract(app.openapi())
+
+
+async def test_bell_backup_on_source_failure(client, bells):
+    """Вернуть резерв с явным stale при отказе БД после истечения свежего кэша."""
+    first = await client.get(URL, headers=AUTH)
+    for key in list(bells[2]):
+        if key.startswith("schedule:v1:"):
+            del bells[2][key]
+    bells[0].available = False
+    response = await client.get(URL, headers=AUTH)
+    assert response.status_code == 200
+    assert response.json() == first.json()
+    assert response.headers["X-Data-Stale"] == "true"
