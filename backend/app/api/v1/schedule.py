@@ -356,7 +356,13 @@ async def get_schedule_entry(
     summary="Занятость аудитории за день",
     description="Только чтение. Свободные пары — незанятые номера из диапазона 1–10 по данным снимка.",
     response_description="Интервалы занятости",
-    responses=_SCHEDULE_ERRORS,
+    responses=_SCHEDULE_ERRORS
+    | {
+        404: {
+            "description": "Аудитория не найдена",
+            "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
+        }
+    },
 )
 async def get_room_occupancy(
     request: Request,

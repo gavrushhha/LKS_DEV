@@ -149,6 +149,7 @@ async def test_schedule_from_t2_and_cache(monkeypatch, db_schema) -> None:
     monkeypatch.setattr(settings, "schedule_mock_enabled", False)
     monkeypatch.setattr(settings, "tandem_mode", "snapshot")
     monkeypatch.setattr(settings, "schedule_db_schema", db_schema)
+    monkeypatch.setattr(settings, "dictionary_db_schema", db_schema)
     monkeypatch.setattr(settings, "lks_db_dsn", SecretStr(dsn))
     monkeypatch.setattr(
         settings,
@@ -250,6 +251,19 @@ async def test_schedule_from_t2_and_cache(monkeypatch, db_schema) -> None:
                 assert second.status_code == 200
                 assert second.json()["items"][0]["id"] != page.json()["items"][0]["id"]
                 assert all(command == "SELECT" for command in statements)
+                occupancy = await client.get(
+                    "/api/v1/schedule/rooms/990030/occupancy",
+                    params={"date": START.isoformat()},
+                    headers=HEADERS,
+                )
+                assert occupancy.status_code == 200 and occupancy.json()["busy"]
+                missing_room = await client.get(
+                    "/api/v1/schedule/rooms/999999/occupancy",
+                    params={"date": START.isoformat()},
+                    headers=HEADERS,
+                )
+                assert missing_room.status_code == 404
+
                 bells = await client.get("/api/v1/schedule/bell-schedules", headers=HEADERS)
                 assert bells.status_code == 200, bells.text
                 assert bells.json()[0]["pairs"] == [{"number": 1, "starts_at": "09:00", "ends_at": "10:30"}]
