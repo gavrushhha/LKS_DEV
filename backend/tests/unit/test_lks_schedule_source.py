@@ -143,6 +143,100 @@ async def fetch(source, **changes):
     return await source.fetch(**({"date_from": START, "date_to": END, "group_id": "10"} | changes))
 
 
+async def test_entry_matches_collection_and_preserves_source_timestamp(local_source):
+    """Вернуть одну карточку без преобразования ID, используя тот же маппинг, что и список."""
+    db, source = local_source
+    updated = datetime(2026, 11, 28, 9, tzinfo=UTC)
+    db.query(SnapshotScheduleEntry).filter_by(source_id="1").update({"source_updated_at": updated})
+    db.commit()
+    card = await source.fetch_entry("1")
+    listed = (await fetch(source)).items[0]
+    assert card.meta.limit == 1 and card.meta.next_cursor is None
+    assert card.items[0].model_dump(exclude={"source"}) == listed.model_dump(exclude={"source"})
+    assert card.items[0].source.updated_at.replace(tzinfo=UTC) == updated
+    assert card.items[0].source.fetched_at is not None
+    assert card.data_as_of is not None
+
+
+@pytest.mark.parametrize("entry_id", ["unknown", "01", "1' OR '1'='1"])
+async def test_entry_lookup_is_exact_and_parameterized(local_source, entry_id):
+    """Не преобразовывать строковый ID в число и не выполнять его как SQL."""
+    _, source = local_source
+    assert (await source.fetch_entry(entry_id)).items == []
+
+
+async def test_entry_needs_published_snapshot(local_source):
+    """Различить отсутствие готовых публикаций и отсутствие ID в готовой публикации."""
+    db, source = local_source
+    db.query(ActiveScheduleSnapshot).delete()
+    db.commit()
+    with pytest.raises(ApiError) as error:
+        await source.fetch_entry("1")
+    assert error.value.code == "schedule_snapshot_missing"
+
+
+async def test_entry_ignores_unpublished_version(local_source):
+    """Не читать более новую, но ещё не опубликованную версию занятия."""
+    db, source = local_source
+    original = db.get(ActiveScheduleSnapshot, SCOPE).snapshot_id
+    seed(db, started_at=datetime(2026, 11, 30, tzinfo=UTC))
+    db.get(ActiveScheduleSnapshot, SCOPE).snapshot_id = original
+    db.query(SnapshotScheduleEntry).filter_by(snapshot_id=original, source_id="1").update({"pair_number": 3})
+    db.commit()
+    assert (await source.fetch_entry("1")).items[0].pair_number == 3
+
+
+@pytest.mark.parametrize("scope", ["all:2026-11-30:2026-11-30", "group:10:2026-11-30:2026-11-30"])
+async def test_entry_removed_from_newer_overlapping_scope(local_source, scope):
+    """Не воскрешать занятие из старой активной области после подтверждённого удаления."""
+    db, source = local_source
+    newer = seed(db, scope=scope, started_at=datetime(2026, 11, 30, tzinfo=UTC))
+    db.query(SnapshotScheduleEntry).filter_by(snapshot_id=newer, source_id="1").delete()
+    db.commit()
+    assert (await source.fetch_entry("1")).items == []
+
+
+async def test_entry_uses_latest_snapshot_and_matching_links(local_source):
+    """Взять поля и связи одной новой публикации, не смешав их со старой."""
+    db, source = local_source
+    newer = seed(db, scope="all:2026-11-30:2026-11-30", started_at=datetime(2026, 11, 30, tzinfo=UTC))
+    db.query(SnapshotScheduleEntry).filter_by(snapshot_id=newer, source_id="1").update({"pair_number": 2})
+    db.query(SnapshotEntryTeacher).filter_by(snapshot_id=newer, entry_id="1").update({"teacher_id": "21"})
+    db.commit()
+    item = (await source.fetch_entry("1")).items[0]
+    assert item.pair_number == 2 and item.teacher.id == "21"
+
+
+async def test_entry_not_hidden_by_unrelated_newer_scope(local_source):
+    """Не считать удалением пустую выборку другой группы или другого дня."""
+    db, source = local_source
+    newer = seed(db, scope="group:11:2026-11-30:2026-11-30", started_at=datetime(2026, 11, 30, tzinfo=UTC))
+    db.query(SnapshotScheduleEntry).filter_by(snapshot_id=newer, source_id="1").delete()
+    db.commit()
+    assert (await source.fetch_entry("1")).items[0].id == "1"
+    assert (await source.fetch_entry("2")).items[0].id == "2"
+
+
+@pytest.mark.parametrize("field,value", [("pair_number", None), ("week_parity", "unknown")])
+async def test_incomplete_entry_returns_domain_error(local_source, field, value):
+    """Не превращать неполные поля источника в выдуманные значения карточки."""
+    db, source = local_source
+    db.query(SnapshotScheduleEntry).filter_by(source_id="1").update({field: value})
+    db.commit()
+    with pytest.raises(ApiError) as error:
+        await source.fetch_entry("1")
+    assert error.value.status_code == 503 and error.value.code == "schedule_data_incomplete"
+
+
+async def test_entry_database_failure_is_503():
+    """Преобразовать ошибку БД карточки в ожидаемый ответ недоступного источника."""
+    repository = AsyncMock(spec=ScheduleRepository)
+    repository.read_entry.side_effect = SQLAlchemyError("test connection failure")
+    with pytest.raises(ApiError) as error:
+        await LksScheduleSource(repository).fetch_entry("1")
+    assert error.value.code == "schedule_source_unavailable"
+
+
 async def test_maps_real_t2_ids_names_and_times(local_source):
     """Преобразовать строки и справочники Т2 без тестовых UUID."""
     _, source = local_source

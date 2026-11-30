@@ -279,14 +279,43 @@ paths:
         - name: entry_id
           in: path
           required: true
-          schema: {type: string}
+          schema: {type: string, minLength: 1, maxLength: 64}
       responses:
         "200":
           description: "Занятие"
           content:
             application/json:
               schema: {$ref: "#/components/schemas/ScheduleEntry"}
-        "404": {$ref: "#/components/responses/NotFound"}
+          headers:
+            Cache-Control:
+              schema: {type: string}
+            X-Data-Stale:
+              schema: {type: string, enum: ['true', 'false']}
+        "400":
+          description: "Некорректные параметры расписания"
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
+        "401":
+          description: "Требуется аутентификация"
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
+        "403":
+          description: "Недостаточно прав"
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
+        "404":
+          description: "Занятие не найдено"
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
+        "503":
+          description: "Источник недоступен или данные снимка неполны"
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
 
   /api/v1/schedule/rooms/{room_id}/occupancy:
     get:

@@ -6,17 +6,18 @@ import re
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from fastapi import APIRouter, Depends, Header, Path, Query, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.core.config import settings
 from app.core.deps import User, require_roles
-from app.core.errors import PROBLEM_CONTENT_TYPE, ApiError
+from app.core.errors import PROBLEM_CONTENT_TYPE, ApiError, problem_response
 from app.core.logging import get_logger
 from app.core.schedule_deps import get_schedule_service
 from app.core.schedule_sort import DEFAULT_SCHEDULE_SORT
 from app.schemas.dictionaries import DICTIONARY_ID_PATTERN
 from app.schemas.schedule import ScheduleByDay, ScheduleDay, ScheduleEntry, ScheduleList, SourceStatus
+from app.services.schedule_fallback import ScheduleReadResult
 from app.services.schedule_service import ScheduleService
 from app.services.snapshot_source_status import read_snapshot_source_status
 
@@ -193,6 +194,27 @@ async def get_schedule(
             "Источник расписания недоступен",
         ) from exc
 
+    await _set_freshness_header(request, response, result)
+    etag = _schedule_etag(result.schedule, view)
+    response.headers["ETag"] = etag
+    response.headers["Cache-Control"] = "private, no-cache"
+    # HTTP допускает несколько строк одного заголовка со списком валидаторов.
+    validators = ",".join(request.headers.getlist("if-none-match")) if if_none_match is not None else None
+    if _etag_matches(validators, etag):
+        return Response(status_code=304, headers=dict(response.headers))
+    if view == "by_day":
+        days: dict[date, list[ScheduleEntry]] = {}
+        for item in result.schedule.items:
+            days.setdefault(item.date, []).append(item)
+        return ScheduleByDay(
+            items=[ScheduleDay(date=day, items=items) for day, items in days.items()],
+            meta=result.schedule.meta,
+        )
+    return result.schedule
+
+
+async def _set_freshness_header(request: Request, response: Response, result: ScheduleReadResult) -> None:
+    """Выставить общий для списка и карточки признак устаревания расписания."""
     is_stale = result.is_stale
     if settings.tandem_mode == "snapshot":
         # Известный сбой синхронизации или устаревание снимка > 24 часов переводит ответ в stale.
@@ -223,28 +245,60 @@ async def get_schedule(
                     data_as_of = data_as_of.replace(tzinfo=UTC)
                 is_stale = is_stale or (datetime.now(UTC) - data_as_of > timedelta(hours=24))
     response.headers["X-Data-Stale"] = "true" if is_stale else "false"
-    etag = _schedule_etag(result.schedule, view)
-    response.headers["ETag"] = etag
-    response.headers["Cache-Control"] = "private, no-cache"
-    # HTTP допускает несколько строк одного заголовка со списком валидаторов.
-    validators = ",".join(request.headers.getlist("if-none-match")) if if_none_match is not None else None
-    if _etag_matches(validators, etag):
-        return Response(status_code=304, headers=dict(response.headers))
-    if view == "by_day":
-        days: dict[date, list[ScheduleEntry]] = {}
-        for item in result.schedule.items:
-            days.setdefault(item.date, []).append(item)
-        return ScheduleByDay(
-            items=[ScheduleDay(date=day, items=items) for day, items in days.items()],
-            meta=result.schedule.meta,
-        )
-    return result.schedule
 
 
-@router.get("/entries/{entry_id}", response_model=ScheduleEntry, summary="Карточка занятия")
-async def get_schedule_entry(entry_id: str) -> ScheduleEntry:
-    """TODO(T4.2)."""
-    raise NotImplementedError(entry_id)
+_ENTRY_RESPONSES: dict[int | str, dict[str, Any]] = {
+    code: _SCHEDULE_ERRORS[code] for code in (400, 401, 403, 503)
+}
+_ENTRY_RESPONSES.update(
+    {
+        200: {
+            "headers": {
+                "Cache-Control": {"schema": {"type": "string"}},
+                "X-Data-Stale": {"schema": {"type": "string", "enum": ["true", "false"]}},
+            }
+        },
+        404: {
+            "description": "Занятие не найдено",
+            "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
+        },
+    }
+)
+
+
+@router.get(
+    "/entries/{entry_id}",
+    response_model=ScheduleEntry,
+    operation_id="getScheduleEntry",
+    summary="Карточка занятия",
+    description="entry_id — идентификатор занятия в источнике, передаётся как есть.",
+    response_description="Занятие",
+    responses=_ENTRY_RESPONSES,
+)
+async def get_schedule_entry(
+    request: Request,
+    response: Response,
+    entry_id: Annotated[str, Path(min_length=1, max_length=64)],
+    _user: Annotated[User, Depends(require_roles("methodist", "admin"))],
+    service: Annotated[ScheduleService | None, Depends(get_schedule_service)],
+) -> ScheduleEntry | Response:
+    """Получить карточку занятия по исходному ID или вернуть 404 при его отсутствии."""
+    # TODO(T4.5): разрешить остальные роли после подключения реальных правил видимости.
+    if service is None:
+        raise ApiError(503, "schedule_source_unavailable", "Источник расписания ещё не подключён")
+    result = await service.read_entry(
+        entry_id,
+        snapshots=request.app.state.schedule_snapshots,
+        breaker=request.app.state.schedule_breaker,
+    )
+    if not result.schedule.items:
+        missing = problem_response(404, "not_found", "Занятие не найдено", trace_id=request.state.trace_id)
+        # HTTP-кэш не должен сохранять отрицательный ответ после публикации Т2.
+        missing.headers["Cache-Control"] = "no-store"
+        return missing
+    response.headers["Cache-Control"] = "no-store"
+    await _set_freshness_header(request, response, result)
+    return result.schedule.items[0]
 
 
 @router.get("/rooms/{room_id}/occupancy", summary="Занятость аудитории за день")

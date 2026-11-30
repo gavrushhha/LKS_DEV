@@ -91,6 +91,18 @@ class MockScheduleSource:
         """Создать доступный тестовый источник."""
         self.available = True
 
+    async def fetch_entry(self, entry_id: str) -> ScheduleList:
+        """Получить независимую карточку активного тестового занятия по исходному ID."""
+        if not self.available:
+            raise ConnectionError("Тестовый источник расписания недоступен")
+        item = next((item for item in _ENTRIES if item.id == entry_id and not item.is_cancelled), None)
+        items = []
+        if item is not None:
+            copied = item.model_copy(deep=True)
+            copied.source.fetched_at = datetime.now(UTC)
+            items.append(copied)
+        return ScheduleList(items=items, meta=PageMeta(limit=1))
+
     async def fetch(
         self,
         *,

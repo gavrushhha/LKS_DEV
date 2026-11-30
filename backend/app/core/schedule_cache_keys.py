@@ -6,6 +6,12 @@ from datetime import date
 from typing import Literal
 
 
+def build_schedule_entry_cache_key(*, access_scope: str, entry_id: str) -> str:
+    """Отделить карточку занятия от страниц, сохранив общую инвалидацию Т3."""
+    serialized = json.dumps(["entry", access_scope, entry_id], ensure_ascii=False)
+    return f"schedule:v1:{hashlib.sha256(serialized.encode('utf-8')).hexdigest()}"
+
+
 def build_schedule_cache_key(
     *,
     access_scope: str,

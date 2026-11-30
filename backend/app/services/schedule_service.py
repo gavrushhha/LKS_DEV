@@ -1,11 +1,12 @@
 """Чтение расписания: свежий кэш, источник Т2 и резервная копия."""
 
+from collections.abc import Awaitable, Callable
 from datetime import date
 from typing import Literal, Protocol
 
 from app.core.errors import ApiError
 from app.core.schedule_cache import ScheduleCache
-from app.core.schedule_cache_keys import build_schedule_cache_key
+from app.core.schedule_cache_keys import build_schedule_cache_key, build_schedule_entry_cache_key
 from app.core.schedule_sort import DEFAULT_SCHEDULE_SORT, parse_schedule_sort
 from app.schemas.schedule import ScheduleList
 from app.services.schedule_circuit_breaker import ScheduleCircuitBreaker
@@ -18,6 +19,10 @@ from app.services.schedule_fallback import (
 
 class ScheduleSource(Protocol):
     """Контракт источника отфильтрованной страницы расписания."""
+
+    async def fetch_entry(self, entry_id: str) -> ScheduleList:
+        """Получить карточку или пустую выборку с временем публикации источника."""
+        ...
 
     async def fetch(
         self,
@@ -138,27 +143,60 @@ class ScheduleService:
             sort=sort,
         )
 
+        async def read_source() -> ScheduleList:
+            """Прочитать страницу Т2 с заданными фильтрами."""
+            return await self._source.fetch(
+                date_from=date_from,
+                date_to=date_to,
+                group_id=group_id,
+                teacher_id=teacher_id,
+                room_id=room_id,
+                student_id=student_id,
+                lesson_type=lesson_type,
+                include_cancelled=include_cancelled,
+                limit=limit,
+                cursor=cursor,
+                sort=sort,
+            )
+
+        return await self._read_cached(key, read_source, snapshots, breaker)
+
+    async def read_entry(
+        self,
+        entry_id: str,
+        *,
+        snapshots: ScheduleSnapshotStore | None = None,
+        breaker: ScheduleCircuitBreaker | None = None,
+    ) -> ScheduleReadResult:
+        """Прочитать одно занятие с общими кэшем, инвалидацией и резервной копией Т3."""
+        if not 1 <= len(entry_id) <= 64:
+            raise ValueError("Длина идентификатора занятия должна быть от 1 до 64 символов")
+        key = build_schedule_entry_cache_key(access_scope=self.access_scope, entry_id=entry_id)
+
+        async def read_source() -> ScheduleList:
+            """Прочитать карточку по исходному ID без преобразования."""
+            return await self._source.fetch_entry(entry_id)
+
+        return await self._read_cached(key, read_source, snapshots, breaker)
+
+    async def _read_cached(
+        self,
+        key: str,
+        fetch: Callable[[], Awaitable[ScheduleList]],
+        snapshots: ScheduleSnapshotStore | None,
+        breaker: ScheduleCircuitBreaker | None,
+    ) -> ScheduleReadResult:
+        if (snapshots is None) != (breaker is None):
+            raise ValueError("Хранилище резервных копий и circuit breaker передаются вместе")
         revision = await self._cache.get_revision()
         cached = await self._cache.get(key, revision) if revision is not None else None
         if cached is not None:
             return ScheduleReadResult(schedule=cached, is_stale=False)
 
         async def read_source() -> ScheduleList:
-            """Прочитать Т2 и передать сбой подключения механизму Т3.3."""
+            """Передать сбой подключения механизму резервирования Т3.3."""
             try:
-                return await self._source.fetch(
-                    date_from=date_from,
-                    date_to=date_to,
-                    group_id=group_id,
-                    teacher_id=teacher_id,
-                    room_id=room_id,
-                    student_id=student_id,
-                    lesson_type=lesson_type,
-                    include_cancelled=include_cancelled,
-                    limit=limit,
-                    cursor=cursor,
-                    sort=sort,
-                )
+                return await fetch()
             except ApiError as exc:
                 if (
                     snapshots is not None
