@@ -13,6 +13,7 @@ from app.core.config import settings
 from app.core.deps import User, require_roles
 from app.core.errors import PROBLEM_CONTENT_TYPE, ApiError, problem_response
 from app.core.logging import get_logger
+from app.core.schedule_access import authorize_schedule, can_read_entry, unrestricted
 from app.core.schedule_deps import get_bell_schedule_service, get_schedule_service
 from app.core.schedule_sort import DEFAULT_SCHEDULE_SORT
 from app.schemas.dictionaries import DICTIONARY_ID_PATTERN
@@ -137,13 +138,7 @@ async def get_schedule(
             "Нужен фильтр группы, преподавателя, аудитории или студента",
         )
 
-    # TODO(T4.5): получить реальную область видимости пользователя.
-    if not {"methodist", "admin"}.intersection(user.roles):
-        raise ApiError(
-            403,
-            "insufficient_scope",
-            "До подключения правил видимости нужна роль методиста или администратора",
-        )
+    authorize_schedule(user, group_id, teacher_id, student_id)
 
     known_parameters = {
         "date_from",
@@ -289,11 +284,14 @@ async def get_schedule_entry(
     request: Request,
     response: Response,
     entry_id: Annotated[str, Path(min_length=1, max_length=64)],
-    _user: Annotated[User, Depends(require_roles("methodist", "admin"))],
+    user: Annotated[User, Depends(require_roles("student", "teacher", "parent", "methodist", "admin"))],
     service: Annotated[ScheduleService | None, Depends(get_schedule_service)],
 ) -> ScheduleEntry | Response:
     """Получить карточку занятия по исходному ID или вернуть 404 при его отсутствии."""
-    # TODO(T4.5): разрешить остальные роли после подключения реальных правил видимости.
+    if not unrestricted(user) and not (
+        user.schedule_group_ids or user.schedule_teacher_id or user.schedule_child_ids
+    ):
+        raise ApiError(403, "insufficient_scope", "Нет подтверждённой области расписания")
     if service is None:
         raise ApiError(503, "schedule_source_unavailable", "Источник расписания ещё не подключён")
     result = await service.read_entry(
@@ -301,6 +299,37 @@ async def get_schedule_entry(
         snapshots=request.app.state.schedule_snapshots,
         breaker=request.app.state.schedule_breaker,
     )
+    if not unrestricted(user):
+        permitted = bool(result.schedule.items and can_read_entry(user, result.schedule.items[0]))
+        if not permitted and result.schedule.items and "parent" in user.roles:
+            day = result.schedule.items[0].date
+            for child_id in user.schedule_child_ids:
+                cursor = None
+                seen: set[str] = set()
+                for _ in range(100):
+                    page = await service.read_schedule(
+                        user_id=user.id,
+                        roles=user.roles,
+                        access_scope=service.access_scope,
+                        date_from=day,
+                        date_to=day,
+                        student_id=child_id,
+                        limit=200,
+                        cursor=cursor,
+                        snapshots=request.app.state.schedule_snapshots,
+                        breaker=request.app.state.schedule_breaker,
+                    )
+                    permitted = any(item.id == entry_id for item in page.schedule.items)
+                    cursor = page.schedule.meta.next_cursor
+                    if permitted or cursor is None:
+                        break
+                    if cursor in seen:
+                        raise ApiError(503, "schedule_data_incomplete", "Повтор курсора расписания")
+                    seen.add(cursor)
+                if permitted:
+                    break
+        if not permitted:
+            raise ApiError(403, "insufficient_scope", "Занятие вне разрешённой области")
     if not result.schedule.items:
         missing = problem_response(404, "not_found", "Занятие не найдено", trace_id=request.state.trace_id)
         # HTTP-кэш не должен сохранять отрицательный ответ после публикации Т2.
