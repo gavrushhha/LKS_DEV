@@ -13,7 +13,7 @@
 * постраничная загрузка полного периода (`sync_all_schedule_snapshot`) с курсором `(lesson_date, source_id)`, защитой от гонок при обновлении `ActiveScheduleSnapshot` (`ON CONFLICT (scope) DO UPDATE` и проверка актуальности указателя) и фиксацией статуса `failed` при ошибках и отмене (`CancelledError`);
 * пакетная загрузка справочников (`sync_dictionary_page`, `sync_dictionary_batch`) и CLI-скрипты (`scripts/sync_all_schedule.py` с `--resume` и отдельной сессией на период, `scripts/sync_dictionaries.py`, `scripts/sync_schedule.py`, а также фоновый `scripts/refresh_schedule.py` с начальным заполнением через `fetch_bounds()` при пустой БД, корректной остановкой по `CancelledError` и очисткой устаревших `ready`, `failed` и зависших `loading` снимков в `delete_old_snapshots`).
 
-Слой чтения реализован в `app/services/snapshot_read.py` (курсорная пагинация по `(lesson_date, source_id)` и `read_snapshot_links` с фильтрацией по `entry_ids`) и `app/services/dictionary_read.py` (ключевая пагинация по функциональным индексам `CAST(source_id AS BIGINT)`). Подключение к HTTP-роутам API выполняется на следующем этапе.
+Слой чтения реализован в `app/services/snapshot_read.py` (курсорная пагинация по `(lesson_date, source_id)` и `read_snapshot_links` с фильтрацией по `entry_ids`) и `app/repositories/dictionary_read.py` (ключевая пагинация по функциональным индексам `CAST(source_id AS BIGINT)`). Подключение к HTTP-роутам API выполняется на следующем этапе.
 
 ```mermaid
 erDiagram

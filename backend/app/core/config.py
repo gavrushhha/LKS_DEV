@@ -1,6 +1,7 @@
 """Настройки приложения (pydantic-settings)."""
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, SecretStr, model_validator
@@ -9,7 +10,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env", env_file_encoding="utf-8", secrets_dir="/run/secrets", extra="ignore"
+        env_file=".env",
+        env_file_encoding="utf-8",
+        secrets_dir="/run/secrets" if Path("/run/secrets").is_dir() else None,
+        extra="ignore",
     )
 
     app_env: Literal["dev", "stage", "prod"] = "dev"
@@ -29,6 +33,10 @@ class Settings(BaseSettings):
     redis_dsn: SecretStr = SecretStr("redis://localhost:6379/0")
     rabbitmq_dsn: SecretStr = SecretStr("amqp://guest:guest@localhost:5672/")
     schedule_cache_ttl_seconds: int = 60
+    dictionary_cache_ttl_seconds: int = Field(default=60, ge=1, le=60)
+    dictionary_db_schema: Literal["education", "public"] = "education"
+    dictionary_source_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    dictionary_max_records: int = Field(default=100_000, ge=1)
 
     identity_jwks_url: str = ""
     access_base_url: str = ""

@@ -1,9 +1,11 @@
 """Зависимости FastAPI: текущий пользователь и проверка ролей."""
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Annotated, cast
 
-from fastapi import Depends, Header, Request
+from fastapi import Depends, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.core.config import settings
 from app.core.errors import ApiError
@@ -12,12 +14,19 @@ from app.source.tandem.client import TandemClient
 
 @dataclass(frozen=True)
 class User:
+    """Текущий аутентифицированный пользователь и его роли."""
+
     id: str
     login: str
     roles: tuple[str, ...]
 
 
-async def get_current_user(authorization: Annotated[str | None, Header()] = None) -> User:
+_bearer = HTTPBearer(auto_error=False, scheme_name="bearerAuth")
+
+
+async def get_current_user(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+) -> User:
     """TODO(T10.1): проверка JWT через identity (JWKS) и кэш ролей.
 
     Пока — заглушка для локальной разработки: при наличии заголовка Authorization
@@ -25,7 +34,7 @@ async def get_current_user(authorization: Annotated[str | None, Header()] = None
     """
     if settings.app_env in {"stage", "prod"}:
         raise ApiError(503, "authentication_unavailable", "Аутентификация не настроена")
-    if not authorization:
+    if credentials is None:
         raise ApiError(401, "unauthorized", "Требуется аутентификация")
     # TODO: разбор и валидация токена
     return User(id="dev", login="dev", roles=("methodist",))
@@ -34,7 +43,9 @@ async def get_current_user(authorization: Annotated[str | None, Header()] = None
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
-def require_roles(*allowed: str):  # type: ignore[no-untyped-def]
+def require_roles(*allowed: str) -> Callable[[User], Awaitable[User]]:
+    """Создать зависимость проверки наличия хотя бы одной разрешённой роли."""
+
     async def _dep(user: CurrentUser) -> User:
         if not set(allowed) & set(user.roles):
             raise ApiError(

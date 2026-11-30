@@ -1,13 +1,16 @@
-"""Проверки применения миграций расписания к временной базе."""
+"""Проверки применения миграций расписания и шкал к временной базе."""
 
 import importlib.util
 from pathlib import Path
 
+from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect, text
 
 from app.models.base import Base
+from app.models.grading_scale import GradingScale
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleRoom, ScheduleTeacher
 from app.models.schedule_snapshot import (
     ActiveScheduleSnapshot,
@@ -20,7 +23,8 @@ from app.models.schedule_snapshot import (
     SnapshotScheduleEntry,
 )
 
-VERSIONS = Path(__file__).resolve().parents[2] / "migrations" / "versions"
+BACKEND = Path(__file__).resolve().parents[2]
+VERSIONS = BACKEND / "migrations" / "versions"
 MODELS = (
     ScheduleSnapshot,
     SnapshotScheduleEntry,
@@ -34,6 +38,7 @@ MODELS = (
     SnapshotEntryStudyGroup,
     SnapshotEntryDiscipline,
     SnapshotEntryAcademicGroup,
+    GradingScale,
 )
 
 
@@ -46,10 +51,18 @@ def load_revision(filename):
 
 
 def test_migrations_create_expected_columns_and_are_reversible():
+    config = Config(str(BACKEND / "alembic.ini"))
+    config.set_main_option("script_location", str(BACKEND / "migrations"))
+    scripts = ScriptDirectory.from_config(config)
+    assert scripts.get_heads() == ["7b44e6b809df"]
+
     first = load_revision("20261127_01_schedule_snapshot.py")
+    second = load_revision("7b44e6b809df_add_grading_scales.py")
     assert first.down_revision is None
+    assert second.down_revision == "20261127_01"
     assert Base.metadata.schema == "education"
     assert all(table.schema == "education" for table in Base.metadata.tables.values())
+
     engine = create_engine(
         "sqlite:///:memory:", execution_options={"schema_translate_map": {"education": None}}
     )
@@ -57,6 +70,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
         context = MigrationContext.configure(connection)
         with Operations.context(context):
             first.upgrade()
+            second.upgrade()
         inspector = inspect(connection)
         assert set(inspector.get_table_names()) == {model.__tablename__ for model in MODELS}
         for model in MODELS:
@@ -72,7 +86,11 @@ def test_migrations_create_expected_columns_and_are_reversible():
             index_name = f"ix_{table}_numeric_id"
             assert index_name in indexes
             assert "CAST(source_id AS BIGINT)" in indexes[index_name]
+        # Миграция добавляет две базовые шкалы оценивания («Пятибалльная» и «Зачётная»).
+        names = set(connection.execute(text("SELECT name FROM grading_scale")).scalars().all())
+        assert names == {"Пятибалльная", "Зачётная"}
         with Operations.context(context):
+            second.downgrade()
             first.downgrade()
         assert inspect(connection).get_table_names() == []
     engine.dispose()

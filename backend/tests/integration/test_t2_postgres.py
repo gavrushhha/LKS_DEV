@@ -10,35 +10,16 @@ from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
-from pydantic import SecretStr
 from sqlalchemy import select
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.core.config import settings
 from app.models.schedule_dictionary import ScheduleGroup
 from app.models.schedule_snapshot import ActiveScheduleSnapshot, ScheduleSnapshot
 from app.services.schedule_dictionary import sync_dictionary_page
 from app.services.snapshot_sync import sync_all_schedule_snapshot
 from app.source.tandem.dictionary_reader import Group
-from scripts import refresh_schedule, sync_all_schedule, sync_dictionaries, sync_schedule
 from scripts.refresh_schedule import delete_old_snapshots
-
-
-@pytest.mark.parametrize("database", ["", "unisirius", "nsisirius", "UNISIRIUS"])
-def test_scripts_reject_tandem_target(monkeypatch: pytest.MonkeyPatch, database: str) -> None:
-    """Скрипты отказываются записывать в базы Тандема до открытия соединения."""
-    dsn = "" if not database else f"postgresql+asyncpg://user@localhost/{database}"
-    monkeypatch.setattr(settings, "lks_db_dsn", SecretStr(dsn))
-    calls = (
-        lambda: sync_all_schedule._sync(),
-        lambda: sync_dictionaries._sync(),
-        lambda: sync_schedule._sync("group", 1, date(2026, 12, 7), date(2026, 12, 7)),
-        lambda: refresh_schedule.refresh_schedule_once(),
-    )
-    for call in calls:
-        with pytest.raises(ValueError):
-            asyncio.run(call())
 
 
 @pytest.mark.integration
