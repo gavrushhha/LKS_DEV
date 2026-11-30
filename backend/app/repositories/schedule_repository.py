@@ -9,6 +9,7 @@ from sqlalchemy import and_, func, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.sql.elements import ColumnElement
 
+from app.core.deps import User
 from app.core.errors import ApiError
 from app.core.schedule_sort import DEFAULT_SCHEDULE_SORT, parse_schedule_sort
 from app.models.schedule_snapshot import (
@@ -172,7 +173,7 @@ class ScheduleRepository:
             ).all()
         )
 
-    async def read_entry(self, entry_id: str) -> ScheduleSnapshotPage | None:
+    async def read_entry(self, entry_id: str, *, user: User | None = None) -> ScheduleSnapshotPage | None:
         """Найти исходный ID в опубликованных снимках, не возвращая удалённую старую версию."""
         async with self._sessions() as session:
             snapshots = await self._active_snapshots(session)
@@ -189,28 +190,64 @@ class ScheduleRepository:
             snapshots = [snapshot for snapshot in snapshots if snapshot.id in bounds]
             if not snapshots:
                 return None
-            rows = (
-                await session.scalars(
-                    select(SnapshotScheduleEntry)
-                    .join(ScheduleSnapshot, ScheduleSnapshot.id == SnapshotScheduleEntry.snapshot_id)
-                    .where(
-                        SnapshotScheduleEntry.source_id == entry_id,
-                        or_(
-                            *(
-                                and_(
-                                    SnapshotScheduleEntry.snapshot_id == snapshot.id,
-                                    SnapshotScheduleEntry.lesson_date.between(
-                                        bounds[snapshot.id][1], bounds[snapshot.id][2]
-                                    ),
-                                )
-                                for snapshot in snapshots
+            candidate = (
+                select(SnapshotScheduleEntry.snapshot_id, SnapshotScheduleEntry.source_id)
+                .join(ScheduleSnapshot, ScheduleSnapshot.id == SnapshotScheduleEntry.snapshot_id)
+                .where(
+                    SnapshotScheduleEntry.source_id == entry_id,
+                    or_(
+                        *(
+                            and_(
+                                SnapshotScheduleEntry.snapshot_id == snapshot.id,
+                                SnapshotScheduleEntry.lesson_date.between(
+                                    bounds[snapshot.id][1], bounds[snapshot.id][2]
+                                ),
                             )
-                        ),
-                    )
-                    .order_by(ScheduleSnapshot.started_at.desc(), ScheduleSnapshot.id.desc())
-                    .limit(1)
+                            for snapshot in snapshots
+                        )
+                    ),
                 )
-            ).all()
+                .order_by(ScheduleSnapshot.started_at.desc(), ScheduleSnapshot.id.desc())
+                .limit(1)
+            ).subquery()
+            query = select(SnapshotScheduleEntry).join(
+                candidate,
+                (candidate.c.snapshot_id == SnapshotScheduleEntry.snapshot_id)
+                & (candidate.c.source_id == SnapshotScheduleEntry.source_id),
+            )
+            if user is not None:
+                permitted: list[ColumnElement[bool]] = []
+                if {"student", "curator"}.intersection(user.roles) and user.schedule_group_ids:
+                    permitted.append(
+                        select(SnapshotEntryAcademicGroup.entry_id)
+                        .where(
+                            SnapshotEntryAcademicGroup.snapshot_id == SnapshotScheduleEntry.snapshot_id,
+                            SnapshotEntryAcademicGroup.entry_id == SnapshotScheduleEntry.source_id,
+                            SnapshotEntryAcademicGroup.group_id.in_(user.schedule_group_ids),
+                        )
+                        .exists()
+                    )
+                if "teacher" in user.roles and user.schedule_teacher_id:
+                    permitted.append(
+                        select(SnapshotEntryTeacher.entry_id)
+                        .where(
+                            SnapshotEntryTeacher.snapshot_id == SnapshotScheduleEntry.snapshot_id,
+                            SnapshotEntryTeacher.entry_id == SnapshotScheduleEntry.source_id,
+                            SnapshotEntryTeacher.teacher_id == user.schedule_teacher_id,
+                        )
+                        .exists()
+                    )
+                if "parent" in user.roles:
+                    permitted.extend(
+                        SnapshotScheduleEntry.snapshot_id.in_(
+                            [snap.id for snap in snapshots if snap.scope.startswith(f"student:{child}:")]
+                        )
+                        for child in user.schedule_child_ids
+                    )
+                if not permitted:
+                    raise ApiError(403, "insufficient_scope", "Нет подтверждённой области расписания")
+                query = query.where(or_(*permitted))
+            rows = (await session.scalars(query)).all()
             current = snapshots[0]
             entries: tuple[SnapshotScheduleEntry, ...] = ()
             links: tuple[SnapshotEntryLink, ...] = ()

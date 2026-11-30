@@ -16,6 +16,7 @@ from sqlalchemy import delete, event
 from sqlalchemy.engine import make_url
 
 from app.core.config import settings
+from app.core.deps import User, get_current_user
 from app.core.schedule_cache import ScheduleCache
 from app.core.schedule_cache_keys import build_schedule_cache_key, build_schedule_entry_cache_key
 from app.main import app, lifespan
@@ -309,6 +310,29 @@ async def test_schedule_from_t2_and_cache(monkeypatch, db_schema) -> None:
                     if grouped_cursor is None:
                         break
                 assert grouped_ids == [item["id"] for item in reversed(first.json()["items"])]
+                # Т4.5: тот же прогретый Redis не предоставляет чужую область.
+                previous_user = app.dependency_overrides.get(get_current_user)
+                app.dependency_overrides[get_current_user] = lambda: User(
+                    "student", "student", ("student",), schedule_group_ids=(GROUP,)
+                )
+                try:
+                    own = await client.get("/api/v1/schedule", params=PARAMS, headers=HEADERS)
+                    assert own.status_code == 200
+                    denied = await client.get(
+                        "/api/v1/schedule", params=PARAMS | {"group_id": "990099"}, headers=HEADERS
+                    )
+                    assert denied.status_code == 403
+                    app.dependency_overrides[get_current_user] = lambda: User(
+                        "other", "other", ("student",), schedule_group_ids=("990099",)
+                    )
+                    denied_card = await client.get("/api/v1/schedule/entries/990100", headers=HEADERS)
+                    assert denied_card.status_code in {403, 404}
+                finally:
+                    if previous_user is None:
+                        app.dependency_overrides.pop(get_current_user, None)
+                    else:
+                        app.dependency_overrides[get_current_user] = previous_user
+
                 wrong_sort = await client.get(
                     "/api/v1/schedule",
                     params=PARAMS | {"cursor": cursor, "sort": "-date"},
