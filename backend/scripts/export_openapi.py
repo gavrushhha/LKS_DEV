@@ -23,7 +23,9 @@ DICTIONARY_ROUTES = frozenset(
         "/api/v1/dictionaries/grading-scales",
     }
 )
-SCHEDULE_ROUTES = frozenset({"/api/v1/schedule", "/api/v1/schedule/entries/{entry_id}"})
+SCHEDULE_ROUTES = frozenset(
+    {"/api/v1/schedule", "/api/v1/schedule/entries/{entry_id}", "/api/v1/schedule/rooms/{room_id}/occupancy"}
+)
 IMPLEMENTED_ROUTES = DICTIONARY_ROUTES | SCHEDULE_ROUTES | frozenset({"/health", "/ready"})
 _HTTP_METHODS = frozenset({"get", "put", "post", "delete", "options", "head", "patch", "trace"})
 _PARAM_CONSTRAINTS = ("type", "maxLength", "minLength", "minimum", "maximum", "default", "pattern", "enum")

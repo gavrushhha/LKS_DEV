@@ -1,5 +1,6 @@
 """Чтение расписания: свежий кэш, источник Т2 и резервная копия."""
 
+import hashlib
 from collections.abc import Awaitable, Callable
 from datetime import date
 from typing import Literal, Protocol
@@ -8,7 +9,7 @@ from app.core.errors import ApiError
 from app.core.schedule_cache import ScheduleCache
 from app.core.schedule_cache_keys import build_schedule_cache_key, build_schedule_entry_cache_key
 from app.core.schedule_sort import DEFAULT_SCHEDULE_SORT, parse_schedule_sort
-from app.schemas.schedule import ScheduleList
+from app.schemas.schedule import ScheduleEntry, ScheduleList
 from app.services.schedule_circuit_breaker import ScheduleCircuitBreaker
 from app.services.schedule_fallback import (
     ScheduleReadResult,
@@ -176,6 +177,45 @@ class ScheduleService:
         async def read_source() -> ScheduleList:
             """Прочитать карточку по исходному ID без преобразования."""
             return await self._source.fetch_entry(entry_id)
+
+        return await self._read_cached(key, read_source, snapshots, breaker)
+
+    async def read_occupancy(
+        self,
+        room_id: str,
+        day: date,
+        *,
+        snapshots: ScheduleSnapshotStore | None = None,
+        breaker: ScheduleCircuitBreaker | None = None,
+    ) -> ScheduleReadResult:
+        """Прочитать все страницы аудитории за день в одну кэшируемую выборку."""
+        key = (
+            "schedule:v1:"
+            + hashlib.sha256(
+                repr(("occupancy", self.access_scope, room_id, day.isoformat())).encode()
+            ).hexdigest()
+        )
+
+        async def read_source() -> ScheduleList:
+            """Собрать страницы одной версии до вычисления свободных пар."""
+            items: list[ScheduleEntry] = []
+            cursor = None
+            seen: set[str] = set()
+            publications = []
+            for _ in range(100):
+                page = await self._source.fetch(
+                    date_from=day, date_to=day, room_id=room_id, limit=200, cursor=cursor
+                )
+                items.extend(item for item in page.items if not item.is_cancelled)
+                if page.data_as_of is not None:
+                    publications.append(page.data_as_of)
+                cursor = page.meta.next_cursor
+                if cursor is None:
+                    return ScheduleList(items=items, data_as_of=min(publications) if publications else None)
+                if cursor in seen:
+                    break
+                seen.add(cursor)
+            raise ApiError(503, "schedule_data_incomplete", "Не удалось прочитать все занятия аудитории")
 
         return await self._read_cached(key, read_source, snapshots, breaker)
 
