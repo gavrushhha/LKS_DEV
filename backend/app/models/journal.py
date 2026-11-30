@@ -4,7 +4,21 @@ import uuid
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import JSON, Boolean, Date, DateTime, ForeignKey, Index, Integer, Numeric, String, Uuid, text
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Date,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    UniqueConstraint,
+    Uuid,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
@@ -27,6 +41,7 @@ class Lesson(Base):
     """Занятие журнала, при наличии связанное с записью расписания."""
 
     __tablename__ = "lesson"
+    __table_args__ = (UniqueConstraint("id", "offering_id", name="uq_lesson_id_offering"),)
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     offering_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("education.offering.id"))
@@ -44,6 +59,11 @@ class Grade(Base):
 
     __tablename__ = "grade"
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["lesson_id", "offering_id"],
+            ["education.lesson.id", "education.lesson.offering_id"],
+            name="fk_grade_lesson_offering",
+        ),
         Index(
             "uq_grade_with_lesson",
             "offering_id",
@@ -51,8 +71,8 @@ class Grade(Base):
             "lesson_id",
             "grade_type",
             unique=True,
-            postgresql_where=text("lesson_id IS NOT NULL"),
-            sqlite_where=text("lesson_id IS NOT NULL"),
+            postgresql_where=text("lesson_id IS NOT NULL AND deleted_at IS NULL"),
+            sqlite_where=text("lesson_id IS NOT NULL AND deleted_at IS NULL"),
         ),
         Index(
             "uq_grade_without_lesson",
@@ -60,8 +80,8 @@ class Grade(Base):
             "student_id",
             "grade_type",
             unique=True,
-            postgresql_where=text("lesson_id IS NULL"),
-            sqlite_where=text("lesson_id IS NULL"),
+            postgresql_where=text("lesson_id IS NULL AND deleted_at IS NULL"),
+            sqlite_where=text("lesson_id IS NULL AND deleted_at IS NULL"),
         ),
         Index("ix_grade_offering_student", "offering_id", "student_id"),
         Index("ix_grade_offering_lesson", "offering_id", "lesson_id"),
@@ -78,17 +98,29 @@ class Grade(Base):
     created_by: Mapped[uuid.UUID] = mapped_column(Uuid)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Attendance(Base):
     """Отметка посещаемости студента на занятии."""
 
     __tablename__ = "attendance"
+    __table_args__ = (
+        Index(
+            "uq_attendance_active",
+            "lesson_id",
+            "student_id",
+            unique=True,
+            postgresql_where=text("deleted_at IS NULL"),
+            sqlite_where=text("deleted_at IS NULL"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     lesson_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("education.lesson.id"))
     student_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     status: Mapped[str] = mapped_column(String(32))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Statement(Base):
