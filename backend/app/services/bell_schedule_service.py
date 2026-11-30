@@ -34,6 +34,7 @@ class BellScheduleResult:
 
     schedules: list[BellSchedule]
     data_as_of: datetime | None = None
+    is_stale: bool = False
 
 
 def catalog_from_intervals(intervals: list[tuple[int, str, str]]) -> list[BellSchedule]:
@@ -111,7 +112,24 @@ class BellScheduleService:
                         )
             except (RedisError, ValueError, KeyError, TypeError) as exc:
                 logger.warning("bell_schedule_cache_read_failed", error_type=type(exc).__name__)
-        result = await self._source.fetch_bells()
+        try:
+            result = await self._source.fetch_bells()
+        except ApiError as exc:
+            if exc.code != "schedule_source_unavailable":
+                raise
+            try:
+                saved = await self._redis.get("snapshot:" + self._key)
+                if saved:
+                    payload = json.loads(saved)
+                    schedules = _CATALOG.validate_python(payload["schedules"])
+                    publication = payload.get("data_as_of")
+                    return BellScheduleResult(
+                        schedules, datetime.fromisoformat(publication) if publication else None, True
+                    )
+            except (RedisError, ValueError, KeyError, TypeError):
+                logger.warning("bell_schedule_backup_unavailable")
+            raise
+
         if revision is not None:
             payload = json.dumps(
                 {
@@ -122,6 +140,7 @@ class BellScheduleService:
                 ensure_ascii=False,
             )
             try:
+                await self._redis.set("snapshot:" + self._key, payload, ex=48 * 60 * 60)
                 await self._redis.eval(
                     _STORE,
                     2,
