@@ -139,6 +139,11 @@ def test_all_five_routes_match_reference_contract():
         }
         for name in ("group_id", "teacher_id", "room_id"):
             assert schedule_params[name]["schema"]["pattern"] == expected_id_pattern
+        occupancy_params = {
+            item["name"]: item
+            for item in contract["paths"]["/api/v1/schedule/rooms/{room_id}/occupancy"]["get"]["parameters"]
+        }
+        assert occupancy_params["room_id"]["schema"]["pattern"] == expected_id_pattern
 
         for scale_schema in (
             schemas["GradingScale"],

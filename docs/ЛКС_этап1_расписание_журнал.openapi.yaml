@@ -157,7 +157,10 @@ paths:
         - name: room_id
           in: path
           required: true
-          schema: {type: string, format: uuid}
+          description: "Идентификатор аудитории из /api/v1/dictionaries/rooms (bigint или UUID)"
+          schema:
+            type: string
+            pattern: '^(?:[1-9][0-9]{0,18}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$'
         - name: date
           in: query
           required: true
@@ -803,6 +806,9 @@ components:
               field: {type: string}
               message: {type: string}
               code: {type: string}
+        checks:
+          type: object
+          additionalProperties: {type: string}
 
     PageMeta:
       type: object
@@ -1014,6 +1020,7 @@ components:
 
     GradingScale:
       type: object
+      required: [id, name, values]
       properties:
         id: {type: string, format: uuid}
         name: {type: string, example: "Пятибалльная"}
@@ -1029,6 +1036,7 @@ components:
             - type: array
               items:
                 type: object
+                required: [min_points, grade]
                 properties:
                   min_points: {type: number}
                   grade: {type: string}
@@ -1076,6 +1084,7 @@ components:
 
     DictionaryItem:
       type: object
+      required: [id, name, source_system]
       properties:
         id:
           type: string
