@@ -176,6 +176,18 @@ async def test_bells_ignore_superseded_period(local_source):
     assert all(p.number != 10 for p in pairs)
 
 
+async def test_bells_ignore_freshness_of_fully_superseded_snapshots(local_source):
+    """Вычислить актуальность по снимкам, которые ещё определяют результат."""
+    db, source = local_source
+    newer = seed(db, scope="all:2026-10-01:2027-01-01", started_at=datetime(2026, 11, 30, tzinfo=UTC))
+    confirmed = datetime(2026, 11, 30, 2)
+    db.query(ScheduleSnapshot).filter_by(id=newer).update({"completed_at": confirmed})
+    db.commit()
+
+    catalog = await LksBellScheduleSource(source._repository).fetch_bells()
+    assert catalog.data_as_of == confirmed
+
+
 async def test_bells_empty_and_missing_publication(local_source):
     """Различить пустой опубликованный снимок и отсутствие публикации."""
     db, source = local_source
