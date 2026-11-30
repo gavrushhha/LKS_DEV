@@ -2,7 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -544,6 +544,83 @@ async def test_sorted_pages_have_no_gaps_or_duplicates(local_source, sort, expec
             break
     assert cursor is None
     assert ids == expected
+
+
+async def test_newer_partial_snapshot_wins_in_long_period(local_source):
+    """Исключить удалённое занятие и в списке на день, и в длинном периоде."""
+    db, source = local_source
+    newer = seed(db, scope=f"all:{START}:{START}", started_at=datetime(2026, 11, 30, tzinfo=UTC))
+    db.query(SnapshotScheduleEntry).filter_by(snapshot_id=newer).delete()
+    db.commit()
+
+    assert (await fetch(source, date_to=START)).items == []
+    result = await fetch(source)
+    assert [item.id for item in result.items] == ["2", "3"]
+    assert (await source.fetch_entry("1")).items == []
+
+
+async def test_cursor_is_compact_for_many_slices(local_source):
+    """Продолжить чтение периода из 41 отдельного опубликованного дня."""
+    db, source = local_source
+    first = date(2027, 1, 1)
+    for position in range(41):
+        day = first + timedelta(days=position)
+        snapshot_id = uuid4()
+        db.add(
+            ScheduleSnapshot(
+                id=snapshot_id,
+                scope=f"all:{day}:{day}",
+                status="ready",
+                started_at=datetime(2026, 11, 30, tzinfo=UTC),
+                completed_at=datetime(2026, 11, 30, 1, tzinfo=UTC),
+            )
+        )
+        db.add(ActiveScheduleSnapshot(scope=f"all:{day}:{day}", snapshot_id=snapshot_id))
+        entry_id = str(position)
+        db.add(
+            SnapshotScheduleEntry(
+                snapshot_id=snapshot_id,
+                source_id=entry_id,
+                lesson_date=day,
+                pair_number=1,
+                week_parity="every",
+                lesson_type="lecture",
+            )
+        )
+        db.add(SnapshotEntryAcademicGroup(snapshot_id=snapshot_id, entry_id=entry_id, group_id="10"))
+    db.commit()
+    args = {"date_from": first, "date_to": first + timedelta(days=40), "limit": 1}
+    page = await fetch(source, **args)
+    assert page.meta.next_cursor is not None and len(page.meta.next_cursor) <= 2048
+    second = await fetch(source, **args, cursor=page.meta.next_cursor)
+    assert [item.id for item in second.items] == ["1"]
+
+
+@pytest.mark.parametrize("end_minutes", [500, 540])
+async def test_invalid_interval_in_list_and_card(local_source, end_minutes):
+    """Отклонить отрицательную и нулевую длительность занятия."""
+    db, source = local_source
+    db.query(SnapshotScheduleEntry).filter_by(source_id="1").update({"end_minutes": end_minutes})
+    db.commit()
+    with pytest.raises(ApiError, match="Окончание"):
+        await fetch(source)
+    with pytest.raises(ApiError, match="Окончание"):
+        await source.fetch_entry("1")
+
+
+async def test_personal_snapshot_slices_never_use_common_data(local_source):
+    """Собрать период из двух личных снимков и не подменить пропуск общим."""
+    db, source = local_source
+    seed(db, scope=f"student:77:{START}:{START}")
+    tail = f"student:77:{START + timedelta(days=1)}:{END}"
+    seed(db, scope=tail)
+    result = await fetch(source, student_id="77")
+    assert [item.id for item in result.items] == ["1", "2", "3"]
+    db.query(ActiveScheduleSnapshot).filter_by(scope=tail).delete()
+    db.commit()
+    with pytest.raises(ApiError) as error:
+        await fetch(source, student_id="77")
+    assert error.value.code == "schedule_snapshot_missing"
 
 
 async def test_cursor_cannot_change_sort_order(local_source):

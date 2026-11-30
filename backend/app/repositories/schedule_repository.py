@@ -1,5 +1,6 @@
 """Выборки расписания из опубликованных снимков Т2 в БД ЛКС."""
 
+import hashlib
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -36,6 +37,7 @@ class ScheduleSnapshotPage:
     next_position: tuple[date, int, str] | None
     snapshot_ids: tuple[UUID, ...] = ()
     links_by_snapshot_entry: tuple[tuple[UUID, SnapshotEntryLink], ...] = ()
+    coverage: str | None = None
 
 
 def _parse_scope_bounds(scope: str, filters: dict[str, str | None]) -> tuple[str, date, date] | None:
@@ -61,55 +63,36 @@ def _parse_scope_bounds(scope: str, filters: dict[str, str | None]) -> tuple[str
     return (kind, first, last) if first <= last else None
 
 
-def _covers_request(scope: str, date_from: date, date_to: date, filters: dict[str, str | None]) -> bool:
-    """Проверить покрытие всего периода одним снимком и принадлежность области нужным фильтрам."""
-    parsed = _parse_scope_bounds(scope, filters)
-    if parsed is None:
-        return False
-    _, first, last = parsed
-    return first <= date_from <= date_to <= last
-
-
 def _select_covering_snapshots(
     snapshots: list[ScheduleSnapshot],
     date_from: date,
     date_to: date,
     filters: dict[str, str | None],
 ) -> tuple[tuple[ScheduleSnapshot, date, date], ...] | None:
-    """Выбрать один покрывающий снимок или непересекающуюся цепочку общих снимков all:*."""
-    single = next((s for s in snapshots if _covers_request(s.scope, date_from, date_to, filters)), None)
-    if single is not None:
-        return ((single, date_from, date_to),)
-    all_candidates: list[tuple[date, date, ScheduleSnapshot]] = []
-    for snapshot in snapshots:
-        parsed = _parse_scope_bounds(snapshot.scope, filters)
-        if parsed is None or parsed[0] != "all":
-            continue
-        _, first, last = parsed
-        if last < date_from or first > date_to:
-            continue
-        all_candidates.append((first, last, snapshot))
-    if not all_candidates:
-        return None
+    """Выбрать самый новый подходящий снимок для каждого дня периода."""
+    candidates = []
+    for candidate in snapshots:
+        parsed = _parse_scope_bounds(candidate.scope, filters)
+        if parsed is not None and parsed[1] <= date_to and parsed[2] >= date_from:
+            candidates.append((candidate, parsed[1], parsed[2]))
 
-    def find_chain(
-        cursor: date, used_ids: frozenset[UUID]
-    ) -> tuple[tuple[ScheduleSnapshot, date, date], ...] | None:
-        if cursor > date_to:
-            return ()
-        covering = [
-            (first, last, snap)
-            for first, last, snap in all_candidates
-            if snap.id not in used_ids and first <= cursor <= last
-        ]
-        for _, last, snap in covering:
-            slice_end = min(last, date_to)
-            rest = find_chain(slice_end + timedelta(days=1), used_ids | {snap.id})
-            if rest is not None:
-                return ((snap, cursor, slice_end), *rest)
-        return None
+    slices: list[tuple[ScheduleSnapshot, date, date]] = []
+    for offset in range((date_to - date_from).days + 1):
+        day = date_from + timedelta(days=offset)
+        snapshot = next((snap for snap, first, last in candidates if first <= day <= last), None)
+        if snapshot is None:
+            return None
+        if slices and slices[-1][0].id == snapshot.id:
+            slices[-1] = (snapshot, slices[-1][1], day)
+        else:
+            slices.append((snapshot, day, day))
+    return tuple(slices)
 
-    return find_chain(date_from, frozenset())
+
+def _coverage_signature(slices: tuple[tuple[ScheduleSnapshot, date, date], ...]) -> str:
+    """Связать курсор с точным набором версий и их границами."""
+    payload = "\n".join(f"{snap.id}:{first.isoformat()}:{last.isoformat()}" for snap, first, last in slices)
+    return hashlib.sha256(payload.encode("ascii")).hexdigest()
 
 
 class ScheduleRepository:
@@ -305,6 +288,7 @@ class ScheduleRepository:
         limit: int,
         expected_snapshot_id: UUID | None = None,
         expected_snapshot_ids: tuple[UUID, ...] | None = None,
+        expected_coverage: str | None = None,
         after: tuple[date, int, str] | tuple[date, str] | None = None,
         sort: str = DEFAULT_SCHEDULE_SORT,
     ) -> ScheduleSnapshotPage | None:
@@ -314,15 +298,26 @@ class ScheduleRepository:
             snapshots = await self._active_snapshots(session)
             covering_slices = _select_covering_snapshots(snapshots, date_from, date_to, filters)
             if covering_slices is None:
+                if expected_coverage is not None or expected_snapshot_id is not None or expected_snapshot_ids:
+                    raise ApiError(
+                        409, "schedule_snapshot_changed", "Расписание обновилось; начните с первой страницы"
+                    )
                 return None
-            covering = tuple(snap for snap, _, _ in covering_slices)
-            covering_ids = tuple(s.id for s in covering)
+            covering_by_id = {snap.id: snap for snap, _, _ in covering_slices}
+            covering = tuple(covering_by_id.values())
+            covering_ids = tuple(covering_by_id)
+            coverage = _coverage_signature(covering_slices)
             expected_ids = (
                 expected_snapshot_ids
                 if expected_snapshot_ids is not None
                 else ((expected_snapshot_id,) if expected_snapshot_id is not None else None)
             )
-            if expected_ids is not None and covering_ids != expected_ids:
+            changed = (
+                coverage != expected_coverage
+                if expected_coverage is not None
+                else expected_ids is not None and covering_ids != expected_ids
+            )
+            if changed:
                 raise ApiError(
                     409, "schedule_snapshot_changed", "Расписание обновилось; начните с первой страницы"
                 )
@@ -413,4 +408,5 @@ class ScheduleRepository:
                 next_position,
                 covering_ids,
                 tuple(scoped_links),
+                coverage,
             )
