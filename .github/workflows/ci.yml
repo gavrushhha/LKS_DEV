@@ -1,11 +1,6 @@
 name: CI
 
 on:
-  push:
-    paths:
-      - "**/*.py"
-      - "backend/**"
-      - ".github/workflows/**"
   pull_request:
     paths:
       - "**/*.py"
