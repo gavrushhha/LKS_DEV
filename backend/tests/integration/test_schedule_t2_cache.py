@@ -199,11 +199,21 @@ async def test_schedule_from_t2_and_cache(monkeypatch, db_schema) -> None:
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
                 first = await client.get("/api/v1/schedule", params=PARAMS, headers=HEADERS)
                 assert first.status_code == 200, first.text
+                latest = first
                 assert first.json()["items"][0]["source"]["system"] == "tandem"
                 assert first.json()["items"][0]["group"] == {"id": GROUP, "name": "ИОП-ИТ-24/1"}
                 assert 0 < await app.state.redis.ttl(keys[0]) <= 60
                 first_queries = len(statements)
                 assert first_queries > 0
+                conditional = await client.get(
+                    "/api/v1/schedule",
+                    params=PARAMS,
+                    headers=HEADERS | {"If-None-Match": first.headers["ETag"]},
+                )
+                assert conditional.status_code == 304
+                assert conditional.content == b""
+                assert conditional.headers["ETag"] == first.headers["ETag"]
+                assert len(statements) == first_queries
                 for _ in range(9):
                     repeat = await client.get("/api/v1/schedule", params=PARAMS, headers=HEADERS)
                     assert repeat.status_code == 200 and repeat.json() == first.json()
@@ -268,8 +278,14 @@ async def test_schedule_from_t2_and_cache(monkeypatch, db_schema) -> None:
                     snapshot_ids.append(UUID(updated_id))
                     scopes.append(f"group:{GROUP}:{START}:{END}")
                     assert all([await app.state.redis.exists(key) == 0 for key in keys])
-                    updated = await client.get("/api/v1/schedule", params=PARAMS, headers=HEADERS)
+                    updated = await client.get(
+                        "/api/v1/schedule",
+                        params=PARAMS,
+                        headers=HEADERS | {"If-None-Match": first.headers["ETag"]},
+                    )
                     assert updated.status_code == 200
+                    assert updated.headers["ETag"] != first.headers["ETag"]
+                    latest = updated
                     assert len(updated.json()["items"]) == 1
                     assert updated.json()["items"][0]["pair_number"] == 4
                     assert "_schedule_cache_revision" not in updated.json()
@@ -279,9 +295,22 @@ async def test_schedule_from_t2_and_cache(monkeypatch, db_schema) -> None:
                     assert old_page.status_code == 409
                 await app.state.redis.delete(keys[0])
                 before = len(statements)
+                revalidated = await client.get(
+                    "/api/v1/schedule",
+                    params=PARAMS,
+                    headers=HEADERS | {"If-None-Match": latest.headers["ETag"]},
+                )
+                assert revalidated.status_code == 304
+                assert revalidated.content == b""
+                assert revalidated.headers["ETag"] == latest.headers["ETag"]
+                assert len(statements) > before
                 reread = await client.get("/api/v1/schedule", params=PARAMS, headers=HEADERS)
                 assert reread.status_code == 200
-                assert len(statements) > before
+                assert reread.headers["ETag"] == latest.headers["ETag"]
+                assert (
+                    reread.json()["items"][0]["source"]["fetched_at"]
+                    != latest.json()["items"][0]["source"]["fetched_at"]
+                )
                 # Нет опубликованного снимка — используем резервную выборку Redis.
                 async with app.state.schedule_db_sessions() as session, session.begin():
                     await session.execute(

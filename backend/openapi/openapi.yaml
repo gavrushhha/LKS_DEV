@@ -56,7 +56,15 @@ paths:
         Данные отдаются из кэша ЛКС; актуальность — не более 60 секунд от момента чтения
         источника. Если источник недоступен, ответ отдаётся из последнего успешного снимка
         с заголовком X-Data-Stale: true.
+        Повторный запрос может передать ETag в If-None-Match; при совпадении ответ — 304.
+        Служебное время чтения source.fetched_at не влияет на ETag.
+        Пока свежая выборка есть в кэше, источник повторно не читается. После истечения
+        срока кэша или при его недоступности источник читается для проверки актуальности.
       parameters:
+        - name: If-None-Match
+          in: header
+          description: "ETag предыдущего ответа, список ETag или *"
+          schema: {type: string}
         - name: group_id
           in: query
           schema: {type: string, format: uuid}
@@ -101,7 +109,7 @@ paths:
             ETag:
               schema: {type: string}
             Cache-Control:
-              schema: {type: string, example: "private, max-age=60"}
+              schema: {type: string, example: "private, no-cache"}
             X-Data-Stale:
               description: "true, если источник недоступен и данные из снимка"
               schema: {type: string, enum: ["true", "false"]}
@@ -114,6 +122,15 @@ paths:
                     type: array
                     items: {$ref: "#/components/schemas/ScheduleEntry"}
                   meta: {$ref: "#/components/schemas/PageMeta"}
+        "304":
+          description: "Расписание не изменилось; тело ответа отсутствует"
+          headers:
+            ETag:
+              schema: {type: string}
+            Cache-Control:
+              schema: {type: string, example: "private, no-cache"}
+            X-Data-Stale:
+              schema: {type: string, enum: ["true", "false"]}
         "400": {$ref: "#/components/responses/BadRequest"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}

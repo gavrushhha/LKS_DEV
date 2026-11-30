@@ -1,9 +1,11 @@
 """Расписание — чтение снимков Т2 в БД ЛКС с кэшированием."""
 
+import hashlib
+import re
 from datetime import UTC, date, datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 
 from app.core.config import settings
 from app.core.deps import User, require_roles
@@ -16,13 +18,51 @@ from app.services.snapshot_source_status import read_snapshot_source_status
 router = APIRouter(prefix="/schedule", tags=["Schedule"])
 source_status_router = APIRouter(prefix="/schedule", tags=["System"])
 
+_ENTITY_TAG = r'(?:W/)?"[\x21\x23-\x7e\x80-\xff]*"'
+_ENTITY_TAG_LIST = re.compile(rf"(?:{_ENTITY_TAG}[ \t]*)?(?:,[ \t]*(?:{_ENTITY_TAG}[ \t]*)?)*")
+
+
+def _schedule_etag(schedule: ScheduleList) -> str:
+    """Получить слабый валидатор публичного представления страницы."""
+    # Время чтения меняется при каждом промахе кэша, даже для того же снимка.
+    payload = schedule.model_dump_json(exclude={"items": {"__all__": {"source": {"fetched_at"}}}})
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    return f'W/"{digest}"'
+
+
+def _etag_matches(if_none_match: str | None, etag: str) -> bool:
+    """Сравнить валидаторы GET по правилам слабого сравнения."""
+    if if_none_match is None:
+        return False
+    value = if_none_match.strip(" \t")
+    if value == "*":
+        return True
+    if _ENTITY_TAG_LIST.fullmatch(value) is None:
+        return False
+    opaque_tag = etag.removeprefix("W/")
+    return any(tag.removeprefix("W/") == opaque_tag for tag in re.findall(_ENTITY_TAG, value))
+
 
 @router.get(
     "",
     response_model=ScheduleList,
     summary="Расписание за период",
     responses={
-        200: {"headers": {"X-Data-Stale": {"schema": {"type": "string", "enum": ["true", "false"]}}}},
+        200: {
+            "headers": {
+                "ETag": {"schema": {"type": "string"}},
+                "Cache-Control": {"schema": {"type": "string"}},
+                "X-Data-Stale": {"schema": {"type": "string", "enum": ["true", "false"]}},
+            }
+        },
+        304: {
+            "description": "Расписание не изменилось",
+            "headers": {
+                "ETag": {"schema": {"type": "string"}},
+                "Cache-Control": {"schema": {"type": "string"}},
+                "X-Data-Stale": {"schema": {"type": "string", "enum": ["true", "false"]}},
+            },
+        },
         503: {
             "description": "Источник расписания недоступен и снимок отсутствует",
             "content": {
@@ -62,7 +102,8 @@ async def get_schedule(
     view: Literal["flat", "by_day"] = "flat",
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     cursor: str | None = None,
-) -> ScheduleList:
+    if_none_match: Annotated[str | None, Header()] = None,
+) -> ScheduleList | Response:
     """Получить расписание из свежего кэша, Т2 или резервной копии."""
     if date_from > date_to or (date_to - date_from).days + 1 > settings.allowed_period_days:
         raise ApiError(400, "validation_error", "Недопустимый период расписания")
@@ -131,6 +172,13 @@ async def get_schedule(
         sync_status = await request.app.state.schedule_source_status.load()
         is_stale = is_stale or bool(sync_status and sync_status.get("last_error"))
     response.headers["X-Data-Stale"] = "true" if is_stale else "false"
+    etag = _schedule_etag(result.schedule)
+    response.headers["ETag"] = etag
+    response.headers["Cache-Control"] = "private, no-cache"
+    # HTTP допускает несколько строк одного заголовка со списком валидаторов.
+    validators = ",".join(request.headers.getlist("if-none-match")) if if_none_match is not None else None
+    if _etag_matches(validators, etag):
+        return Response(status_code=304, headers=dict(response.headers))
     return result.schedule
 
 
