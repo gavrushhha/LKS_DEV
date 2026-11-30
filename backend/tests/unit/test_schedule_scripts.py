@@ -325,7 +325,7 @@ async def test_sync_schedule_calls_snapshot_sync_with_parsed_args(monkeypatch: p
 
 
 async def test_refresh_schedule_once_updates_existing_active_periods(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Обновлять только текущие и будущие активные all-периоды."""
+    """Обновить текущие общие и личные снимки, сохранив исторические."""
     monkeypatch.setattr(settings, "lks_db_dsn", SecretStr("postgresql+asyncpg://lks:lks@localhost:5432/lks"))
     engine, client = _patch_client_and_engine(monkeypatch, refresh_schedule)
     today = datetime.now(UTC).date()
@@ -344,6 +344,9 @@ async def test_refresh_schedule_once_updates_existing_active_periods(monkeypatch
                 f"all:{past_start.isoformat()}:{past_end.isoformat()}",
                 f"group:1:{current_start.isoformat()}:{current_end.isoformat()}",
                 f"all:{current_start.isoformat()}:{current_end.isoformat()}",
+                f"student:77:{current_start.isoformat()}:{current_end.isoformat()}",
+                f"student:78:{past_start.isoformat()}:{past_end.isoformat()}",
+                f"student:077:{current_start.isoformat()}:{current_end.isoformat()}",
             ]
             created_sessions[0].execute = AsyncMock(return_value=result)
         return ctx
@@ -355,13 +358,15 @@ async def test_refresh_schedule_once_updates_existing_active_periods(monkeypatch
     reader.fetch_bounds = AsyncMock(return_value=(current_start, current_end + timedelta(days=5)))
     monkeypatch.setattr(refresh_schedule, "TandemScheduleReader", MagicMock(return_value=reader))
     sync_mock = AsyncMock(return_value="snap")
+    personal_mock = AsyncMock(return_value="personal")
     delete_mock = AsyncMock()
     monkeypatch.setattr(refresh_schedule, "sync_all_schedule_snapshot", sync_mock)
+    monkeypatch.setattr(refresh_schedule, "sync_schedule_snapshot", personal_mock)
     monkeypatch.setattr(refresh_schedule, "delete_old_snapshots", delete_mock)
 
     count = await refresh_schedule.refresh_schedule_once()
 
-    assert count == 2
+    assert count == 3
     reader.fetch_bounds.assert_awaited_once()
     assert sync_mock.await_args_list[0].args == (reader, created_sessions[1], current_start, current_end)
     assert sync_mock.await_args_list[1].args == (
@@ -370,6 +375,16 @@ async def test_refresh_schedule_once_updates_existing_active_periods(monkeypatch
         current_end + timedelta(days=1),
         current_end + timedelta(days=5),
     )
+    personal_mock.assert_awaited_once()
+    assert personal_mock.await_args.args == (
+        reader,
+        created_sessions[3],
+        "student",
+        77,
+        current_start,
+        current_end,
+    )
+    assert isinstance(personal_mock.await_args.kwargs["cache"], ScheduleCache)
     delete_mock.assert_awaited_once()
     assert all(session.closed for session in created_sessions)
     client.close.assert_awaited_once()

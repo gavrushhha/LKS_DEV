@@ -176,7 +176,7 @@ class ScheduleService:
             raise ValueError("Длина идентификатора занятия должна быть от 1 до 64 символов")
         scope = self.access_scope
         if user is not None:
-            scope += ":user:" + hashlib.sha256(repr(user).encode()).hexdigest()
+            scope += ":user:v2:" + hashlib.sha256(repr(user).encode()).hexdigest()
         key = build_schedule_entry_cache_key(access_scope=scope, entry_id=entry_id)
 
         async def read_source() -> ScheduleList:

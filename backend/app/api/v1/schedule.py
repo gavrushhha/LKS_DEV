@@ -303,41 +303,11 @@ async def get_schedule_entry(
         breaker=request.app.state.schedule_breaker,
     )
     if not unrestricted(user):
-        permitted = bool(result.schedule.items and can_read_entry(user, result.schedule.items[0]))
-        if not permitted and result.schedule.items and "parent" in user.roles:
-            day = result.schedule.items[0].date
-            for child_id in user.schedule_child_ids:
-                cursor = None
-                seen: set[str] = set()
-                for _ in range(100):
-                    page = await service.read_schedule(
-                        user_id=user.id,
-                        roles=user.roles,
-                        access_scope=service.access_scope,
-                        date_from=day,
-                        date_to=day,
-                        student_id=child_id,
-                        limit=200,
-                        cursor=cursor,
-                        snapshots=request.app.state.schedule_snapshots,
-                        breaker=request.app.state.schedule_breaker,
-                    )
-                    permitted = any(
-                        item.model_dump(exclude={"source"})
-                        == result.schedule.items[0].model_dump(exclude={"source"})
-                        for item in page.schedule.items
-                    )
-                    if result.schedule.data_as_of != page.schedule.data_as_of:
-                        permitted = False
-                    cursor = page.schedule.meta.next_cursor
-                    if permitted or cursor is None:
-                        break
-                    if cursor in seen:
-                        raise ApiError(503, "schedule_data_incomplete", "Повтор курсора расписания")
-                    seen.add(cursor)
-                if permitted:
-                    break
-        if not permitted:
+        # Для родителя принадлежность уже ограничена запросом к личным снимкам и областью кэша.
+        has_parent_scope = "parent" in user.roles and bool(user.schedule_child_ids)
+        if not result.schedule.items or (
+            not has_parent_scope and not can_read_entry(user, result.schedule.items[0])
+        ):
             raise ApiError(403, "insufficient_scope", "Занятие вне разрешённой области")
     if not result.schedule.items:
         missing = problem_response(404, "not_found", "Занятие не найдено", trace_id=request.state.trace_id)

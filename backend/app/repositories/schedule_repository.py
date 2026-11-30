@@ -173,6 +173,44 @@ class ScheduleRepository:
             ).all()
         )
 
+    async def _read_parent_entry(
+        self,
+        session: AsyncSession,
+        entry_id: str,
+        personal: list[tuple[ScheduleSnapshot, str, date, date]],
+    ) -> ScheduleSnapshotPage:
+        """Получить карточку из актуального личного снимка любого подтверждённого ребёнка."""
+        covered: dict[str, list[tuple[date, date]]] = {}
+        conditions = []
+        for snapshot, child_id, first, last in personal:
+            newer_ranges = covered.setdefault(child_id, [])
+            conditions.append(
+                and_(
+                    SnapshotScheduleEntry.snapshot_id == snapshot.id,
+                    SnapshotScheduleEntry.lesson_date.between(first, last),
+                    *(~SnapshotScheduleEntry.lesson_date.between(a, b) for a, b in newer_ranges),
+                )
+            )
+            newer_ranges.append((first, last))
+
+        rows = await session.scalars(
+            select(SnapshotScheduleEntry)
+            .join(ScheduleSnapshot, ScheduleSnapshot.id == SnapshotScheduleEntry.snapshot_id)
+            .where(SnapshotScheduleEntry.source_id == entry_id, or_(*conditions))
+            .order_by(ScheduleSnapshot.started_at.desc(), ScheduleSnapshot.id.desc())
+            .limit(1)
+        )
+        row = rows.first()
+        snapshot = next(
+            (item for item, _, _, _ in personal if row is not None and item.id == row.snapshot_id),
+            personal[0][0],
+        )
+        assert snapshot.completed_at is not None
+        links = await read_snapshot_links(session, snapshot.id, entry_ids=[entry_id]) if row else ()
+        return ScheduleSnapshotPage(
+            snapshot.id, snapshot.completed_at, (row,) if row else (), links, None, (snapshot.id,)
+        )
+
     async def read_entry(self, entry_id: str, *, user: User | None = None) -> ScheduleSnapshotPage | None:
         """Найти исходный ID в опубликованных снимках, не возвращая удалённую старую версию."""
         async with self._sessions() as session:
@@ -190,6 +228,23 @@ class ScheduleRepository:
             snapshots = [snapshot for snapshot in snapshots if snapshot.id in bounds]
             if not snapshots:
                 return None
+            if user is not None and "parent" in user.roles and user.schedule_child_ids:
+                personal = [
+                    (snapshot, snapshot.scope.split(":")[1], first, last)
+                    for snapshot in snapshots
+                    for kind, first, last in (bounds[snapshot.id],)
+                    if kind == "student" and snapshot.scope.split(":")[1] in user.schedule_child_ids
+                ]
+                parent_page = await self._read_parent_entry(session, entry_id, personal) if personal else None
+                if parent_page is not None and parent_page.entries:
+                    return parent_page
+                if not {"student", "curator", "teacher"}.intersection(user.roles):
+                    return parent_page
+            if user is not None:
+                # Общий поиск по группам/преподавателю не зависит от чужих личных снимков.
+                snapshots = [snapshot for snapshot in snapshots if bounds[snapshot.id][0] != "student"]
+                if not snapshots:
+                    return None
             candidate = (
                 select(SnapshotScheduleEntry.snapshot_id, SnapshotScheduleEntry.source_id)
                 .join(ScheduleSnapshot, ScheduleSnapshot.id == SnapshotScheduleEntry.snapshot_id)
@@ -236,13 +291,6 @@ class ScheduleRepository:
                             SnapshotEntryTeacher.teacher_id == user.schedule_teacher_id,
                         )
                         .exists()
-                    )
-                if "parent" in user.roles:
-                    permitted.extend(
-                        SnapshotScheduleEntry.snapshot_id.in_(
-                            [snap.id for snap in snapshots if snap.scope.startswith(f"student:{child}:")]
-                        )
-                        for child in user.schedule_child_ids
                     )
                 if not permitted:
                     raise ApiError(403, "insufficient_scope", "Нет подтверждённой области расписания")
