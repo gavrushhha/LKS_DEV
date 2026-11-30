@@ -52,6 +52,8 @@ def _decode_cursor(value: str, selection: str) -> _Cursor:
 
 def _time(minutes: int | None) -> str | None:
     """Преобразовать подтверждённые минуты от полуночи во время занятия."""
+    if minutes is not None and not 0 <= minutes < 1440:
+        raise ApiError(503, "schedule_data_incomplete", "Некорректное время занятия в снимке")
     return None if minutes is None else f"{minutes // 60:02d}:{minutes % 60:02d}"
 
 
