@@ -1,51 +1,99 @@
-"""Модели журнала (ТЗ, 4.2). Реализация — T6.1.
-
-Черновик описан полями, миграции создаются в T6.1.
-"""
+"""Модели журнала, ведомостей и аудита в базе ЛКС."""
 
 import uuid
 from datetime import date, datetime
+from decimal import Decimal
 
-from sqlalchemy import Date, DateTime, ForeignKey, Numeric, String, UniqueConstraint
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import JSON, Boolean, Date, DateTime, ForeignKey, Integer, Numeric, String, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
 
 
 class Offering(Base):
+    """Дисциплина преподавателя в учебном периоде."""
+
     __tablename__ = "offering"
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    curriculum_unit_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
-    teacher_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
-    grading_scale_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    curriculum_unit_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    teacher_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    group_id: Mapped[str] = mapped_column(String(64), ForeignKey("education.schedule_group.source_id"))
+    period_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    grading_scale_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("education.grading_scale.id"))
 
 
 class Lesson(Base):
+    """Занятие журнала, при наличии связанное с записью расписания."""
+
     __tablename__ = "lesson"
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    offering_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("offering.id"))
-    schedule_entry_external_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    offering_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("education.offering.id"))
+    schedule_entry_external_id: Mapped[str | None] = mapped_column(String(64))
     date: Mapped[date] = mapped_column(Date)
-    pair_number: Mapped[int]
+    pair_number: Mapped[int] = mapped_column(Integer)
     lesson_type: Mapped[str] = mapped_column(String(32))
-    topic: Mapped[str | None] = mapped_column(String(500), nullable=True)
-    homework: Mapped[str | None] = mapped_column(String(5000), nullable=True)
-    extra: Mapped[bool] = mapped_column(default=False)
+    topic: Mapped[str | None] = mapped_column(String(500))
+    homework: Mapped[str | None] = mapped_column(String(5000))
+    extra: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 
 
 class Grade(Base):
-    __tablename__ = "grade"
-    __table_args__ = (UniqueConstraint("offering_id", "student_id", "lesson_id", "grade_type"),)
+    """Оценка студента по дисциплине и, при наличии, занятию."""
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    offering_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("offering.id"))
-    lesson_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("lesson.id"), nullable=True)
-    student_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    __tablename__ = "grade"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    offering_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("education.offering.id"))
+    lesson_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("education.lesson.id"))
+    student_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     value: Mapped[str] = mapped_column(String(10))
     grade_type: Mapped[str] = mapped_column(String(32))
-    weight: Mapped[float] = mapped_column(Numeric(4, 2), default=1.0)
-    comment: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    weight: Mapped[Decimal] = mapped_column(Numeric(4, 2), default=Decimal("1"), server_default="1")
+    comment: Mapped[str | None] = mapped_column(String(500))
+    created_by: Mapped[uuid.UUID] = mapped_column(Uuid)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class Attendance(Base):
+    """Отметка посещаемости студента на занятии."""
+
+    __tablename__ = "attendance"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    lesson_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("education.lesson.id"))
+    student_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    status: Mapped[str] = mapped_column(String(32))
+
+
+class Statement(Base):
+    """Версия ведомости и сохранённые строки на момент формирования."""
+
+    __tablename__ = "statement"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    offering_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("education.offering.id"))
+    period_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    version: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(32))
+    rows: Mapped[list[dict[str, object]]] = mapped_column(JSON)
+    pdf_file_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    formed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AuditRecord(Base):
+    """История изменения сущности журнала."""
+
+    __tablename__ = "audit_record"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    entity: Mapped[str] = mapped_column(String(64))
+    entity_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    action: Mapped[str] = mapped_column(String(32))
+    actor_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    before: Mapped[dict[str, object] | None] = mapped_column(JSON(none_as_null=True))
+    after: Mapped[dict[str, object] | None] = mapped_column(JSON(none_as_null=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

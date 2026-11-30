@@ -244,7 +244,7 @@ paths:
       parameters:
         - name: group_id
           in: query
-          schema: {type: string, format: uuid}
+          schema: {type: string, pattern: '^[1-9][0-9]{0,18}$'}
         - name: teacher_id
           in: query
           schema: {type: string, format: uuid}
