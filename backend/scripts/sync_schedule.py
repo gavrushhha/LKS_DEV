@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.config import settings
 from app.core.logging import configure_logging
+from app.core.schedule_cache import ScheduleCache, create_schedule_cache_redis
 from app.services.snapshot_sync import sync_schedule_snapshot
 from app.source.tandem.client import TandemClient
 from app.source.tandem.schedule_reader import FilterKind, TandemScheduleReader
@@ -32,15 +33,26 @@ async def _sync(kind: FilterKind, source_id: int, date_from: date, date_to: date
     local_dsn = validate_lks_write_dsn(settings.lks_db_dsn.get_secret_value())
     engine = create_async_engine(local_dsn)
     client = TandemClient()
+    redis = create_schedule_cache_redis()
     try:
         await client.connect()
-        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        sessions = async_sessionmaker(
+            engine.execution_options(schema_translate_map={"education": settings.schedule_db_schema}),
+            expire_on_commit=False,
+        )
         async with sessions() as session:
             snapshot_id = await sync_schedule_snapshot(
-                TandemScheduleReader(client), session, kind, source_id, date_from, date_to
+                TandemScheduleReader(client),
+                session,
+                kind,
+                source_id,
+                date_from,
+                date_to,
+                cache=ScheduleCache(redis),
             )
         print(f"Снимок сохранён: {snapshot_id}")
     finally:
+        await redis.aclose()
         await client.close()
         await engine.dispose()
 

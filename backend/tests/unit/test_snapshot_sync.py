@@ -6,10 +6,11 @@ from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.schedule_cache import ScheduleCache
 from app.models.schedule_snapshot import (
     ActiveScheduleSnapshot,
     ScheduleSnapshot,
@@ -29,6 +30,45 @@ from app.services.snapshot_sync import (
     sync_schedule_snapshot,
 )
 from app.source.tandem.schedule_reader import TandemScheduleReader
+
+
+class _CacheSyncSession:
+    """Асинхронный интерфейс с настоящими транзакциями тестовой SQLite."""
+
+    def __init__(self, db):
+        self.db = db
+
+    @asynccontextmanager
+    async def begin(self):
+        with self.db.begin():
+            yield
+
+    def get_bind(self):
+        return self.db.get_bind()
+
+    def add(self, value):
+        self.db.add(value)
+
+    async def run_sync(self, function, *args):
+        return function(self.db, *args)
+
+    async def execute(self, statement, values=None):
+        return self.db.execute(statement, values)
+
+    async def scalar(self, statement):
+        return self.db.scalar(statement)
+
+    async def get(self, model, key):
+        return self.db.get(model, key)
+
+    async def flush(self):
+        self.db.flush()
+
+    def in_transaction(self):
+        return self.db.in_transaction()
+
+    async def rollback(self):
+        self.db.rollback()
 
 
 @pytest.fixture
@@ -299,6 +339,118 @@ async def test_cancelled_all_schedule_sync_marks_snapshot_failed_and_reraises(db
     assert db.get(ActiveScheduleSnapshot, "all:2026-12-07:2026-12-07") is None
 
 
+@pytest.mark.parametrize("kind", ["group", "all"])
+async def test_cache_is_invalidated_only_after_committed_publication(db, kind):
+    """Вызвать сброс после commit и только для опубликованной активной версии."""
+    day = date(2026, 12, 7)
+    scope = f"group:1:{day}:{day}" if kind == "group" else f"all:{day}:{day}"
+    reader = AsyncMock(spec=TandemScheduleReader)
+    reader.fetch.return_value = [row()]
+    reader.fetch_all_consistent_page.return_value = ([row()], "1:2:")
+    cache = AsyncMock(spec=ScheduleCache)
+
+    async def committed_invalidation():
+        assert not db.in_transaction()
+        with Session(db.get_bind()) as observer:
+            active = observer.get(ActiveScheduleSnapshot, scope)
+            assert active is not None
+            assert observer.get(ScheduleSnapshot, active.snapshot_id).status == "ready"
+        return True
+
+    cache.invalidate_all.side_effect = committed_invalidation
+    if kind == "group":
+        await sync_schedule_snapshot(reader, _CacheSyncSession(db), "group", 1, day, day, cache=cache)
+    else:
+        await sync_all_schedule_snapshot(reader, _CacheSyncSession(db), day, day, cache=cache)
+    cache.invalidate_all.assert_awaited_once()
+
+
+@pytest.mark.parametrize("kind", ["group", "all"])
+async def test_failed_publication_keeps_cache(db, kind):
+    """Не очищать полезный кэш после ошибки чтения источника."""
+    reader = AsyncMock(spec=TandemScheduleReader)
+    reader.fetch.side_effect = ConnectionError("Источник недоступен")
+    reader.fetch_all_consistent_page.side_effect = ConnectionError("Источник недоступен")
+    cache = AsyncMock(spec=ScheduleCache)
+    day = date(2026, 12, 7)
+    with pytest.raises(ConnectionError):
+        if kind == "group":
+            await sync_schedule_snapshot(reader, _CacheSyncSession(db), "group", 1, day, day, cache=cache)
+        else:
+            await sync_all_schedule_snapshot(reader, _CacheSyncSession(db), day, day, cache=cache)
+    cache.invalidate_all.assert_not_awaited()
+
+
+@pytest.mark.parametrize("kind", ["group", "all"])
+async def test_rolled_back_commit_keeps_cache(db, kind):
+    """Не сбрасывать кэш, если публикация откатилась при фиксации транзакции."""
+    reader = AsyncMock(spec=TandemScheduleReader)
+    reader.fetch.return_value = [row()]
+    reader.fetch_all_consistent_page.return_value = ([row()], "1:2:")
+    cache = AsyncMock(spec=ScheduleCache)
+    day = date(2026, 12, 7)
+
+    def fail_ready_commit(session):
+        if session.scalar(select(ScheduleSnapshot.id).where(ScheduleSnapshot.status == "ready")):
+            raise RuntimeError("Ошибка фиксации")
+
+    event.listen(db, "before_commit", fail_ready_commit)
+    try:
+        with pytest.raises(RuntimeError, match="Ошибка фиксации"):
+            if kind == "group":
+                await sync_schedule_snapshot(reader, _CacheSyncSession(db), "group", 1, day, day, cache=cache)
+            else:
+                await sync_all_schedule_snapshot(reader, _CacheSyncSession(db), day, day, cache=cache)
+    finally:
+        event.remove(db, "before_commit", fail_ready_commit)
+    cache.invalidate_all.assert_not_awaited()
+    assert db.query(ActiveScheduleSnapshot).count() == 0
+
+
+@pytest.mark.parametrize("kind", ["group", "all"])
+async def test_rejected_older_snapshot_does_not_invalidate_cache(db, kind):
+    """Не сбрасывать кэш, если конкурирующая более новая версия уже опубликована."""
+    day = date(2026, 12, 7)
+    scope = f"group:1:{day}:{day}" if kind == "group" else f"all:{day}:{day}"
+    with db.begin():
+        previous = _write_snapshot(
+            db,
+            scope,
+            [_entry(row(), datetime.now(UTC))],
+            started_at=datetime.now(UTC) + timedelta(days=1),
+        )
+    reader = AsyncMock(spec=TandemScheduleReader)
+    reader.fetch.return_value = [row()]
+    reader.fetch_all_consistent_page.return_value = ([row()], "1:2:")
+    cache = AsyncMock(spec=ScheduleCache)
+    if kind == "group":
+        await sync_schedule_snapshot(reader, _CacheSyncSession(db), "group", 1, day, day, cache=cache)
+    else:
+        await sync_all_schedule_snapshot(reader, _CacheSyncSession(db), day, day, cache=cache)
+    cache.invalidate_all.assert_not_awaited()
+    assert str(db.get(ActiveScheduleSnapshot, scope).snapshot_id) == previous
+
+
+@pytest.mark.parametrize("kind", ["group", "all"])
+async def test_invalidation_failure_does_not_revert_publication(db, kind):
+    """Сохранить готовый снимок при ожидаемом отказе Redis после commit."""
+    day = date(2026, 12, 7)
+    reader = AsyncMock(spec=TandemScheduleReader)
+    reader.fetch.return_value = []
+    reader.fetch_all_consistent_page.return_value = ([], "1:2:")
+    cache = AsyncMock(spec=ScheduleCache)
+    cache.invalidate_all.return_value = False
+    if kind == "group":
+        result = await sync_schedule_snapshot(
+            reader, _CacheSyncSession(db), "group", 1, day, day, cache=cache
+        )
+    else:
+        result = await sync_all_schedule_snapshot(reader, _CacheSyncSession(db), day, day, cache=cache)
+    assert db.query(ScheduleSnapshot).filter_by(status="ready").count() == 1
+    assert str(db.query(ActiveScheduleSnapshot).one().snapshot_id) == result
+    cache.invalidate_all.assert_awaited_once()
+
+
 def test_older_started_write_snapshot_does_not_overwrite_newer_active(db):
     """Не позволять более старому _write_snapshot перезаписать активный снимок нового запуска."""
     scope = "group:1:2026-12-07:2026-12-07"
@@ -361,3 +513,29 @@ async def test_older_all_schedule_sync_does_not_overwrite_newer_active_snapshot(
 
     assert older_id != newer_id
     assert str(db.get(ActiveScheduleSnapshot, scope).snapshot_id) == newer_id
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_sync_status_success_requires_committed_publication(db, fails):
+    reader = AsyncMock(spec=TandemScheduleReader)
+    reader.fetch_all_consistent_page.return_value = ([], "1:2:")
+    status = AsyncMock()
+    day = date(2026, 12, 7)
+
+    async def committed_success(at, *, data_as_of):
+        assert not db.in_transaction()
+        assert at == data_as_of
+        with Session(db.get_bind()) as observer:
+            active = observer.get(ActiveScheduleSnapshot, f"all:{day}:{day}")
+            assert active is not None
+            assert observer.get(ScheduleSnapshot, active.snapshot_id).completed_at is not None
+
+    status.record_success.side_effect = committed_success
+    if fails:
+        reader.fetch_all_consistent_page.side_effect = ConnectionError("Источник недоступен")
+        with pytest.raises(ConnectionError):
+            await sync_all_schedule_snapshot(reader, _CacheSyncSession(db), day, day, status_store=status)
+        status.record_success.assert_not_awaited()
+    else:
+        await sync_all_schedule_snapshot(reader, _CacheSyncSession(db), day, day, status_store=status)
+        status.record_success.assert_awaited_once()

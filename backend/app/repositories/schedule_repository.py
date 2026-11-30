@@ -1,0 +1,262 @@
+"""Выборки расписания из опубликованных снимков Т2 в БД ЛКС."""
+
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from uuid import UUID
+
+from sqlalchemy import and_, func, or_, select, tuple_
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.core.errors import ApiError
+from app.models.schedule_snapshot import (
+    ActiveScheduleSnapshot,
+    ScheduleSnapshot,
+    SnapshotEntryAcademicGroup,
+    SnapshotEntryRoom,
+    SnapshotEntryTeacher,
+    SnapshotScheduleEntry,
+)
+from app.services.snapshot_read import SnapshotEntryLink, read_snapshot_links
+
+_MISSING_PAIR = 1_000_000
+
+
+@dataclass(frozen=True)
+class ScheduleSnapshotPage:
+    """Страница покрывающих готовых снимков с подтверждёнными связями Т2."""
+
+    snapshot_id: UUID
+    completed_at: datetime
+    entries: tuple[SnapshotScheduleEntry, ...]
+    links: tuple[SnapshotEntryLink, ...]
+    next_position: tuple[date, int, str] | None
+    snapshot_ids: tuple[UUID, ...] = ()
+    links_by_snapshot_entry: tuple[tuple[UUID, SnapshotEntryLink], ...] = ()
+
+
+def _parse_scope_bounds(scope: str, filters: dict[str, str | None]) -> tuple[str, date, date] | None:
+    """Извлечь тип области и границы периода, если снимок подходит под фильтры."""
+    parts = scope.split(":")
+    if len(parts) == 3 and parts[0] == "all":
+        if filters["student"] is not None:
+            # Т2 пока не сохраняет членство студентов: общая выборка не заменяет личную.
+            return None
+        kind = "all"
+        start, end = parts[1:]
+    elif len(parts) == 4 and parts[0] in filters and filters[parts[0]] == parts[1]:
+        if filters["student"] is not None and parts[0] != "student":
+            return None
+        kind = parts[0]
+        start, end = parts[2:]
+    else:
+        return None
+    try:
+        first, last = date.fromisoformat(start), date.fromisoformat(end)
+    except ValueError:
+        return None
+    return (kind, first, last) if first <= last else None
+
+
+def _covers_request(scope: str, date_from: date, date_to: date, filters: dict[str, str | None]) -> bool:
+    """Проверить покрытие всего периода одним снимком и принадлежность области нужным фильтрам."""
+    parsed = _parse_scope_bounds(scope, filters)
+    if parsed is None:
+        return False
+    _, first, last = parsed
+    return first <= date_from <= date_to <= last
+
+
+def _select_covering_snapshots(
+    snapshots: list[ScheduleSnapshot],
+    date_from: date,
+    date_to: date,
+    filters: dict[str, str | None],
+) -> tuple[tuple[ScheduleSnapshot, date, date], ...] | None:
+    """Выбрать один покрывающий снимок или непересекающуюся цепочку общих снимков all:*."""
+    single = next((s for s in snapshots if _covers_request(s.scope, date_from, date_to, filters)), None)
+    if single is not None:
+        return ((single, date_from, date_to),)
+    all_candidates: list[tuple[date, date, ScheduleSnapshot]] = []
+    for snapshot in snapshots:
+        parsed = _parse_scope_bounds(snapshot.scope, filters)
+        if parsed is None or parsed[0] != "all":
+            continue
+        _, first, last = parsed
+        if last < date_from or first > date_to:
+            continue
+        all_candidates.append((first, last, snapshot))
+    if not all_candidates:
+        return None
+
+    def find_chain(
+        cursor: date, used_ids: frozenset[UUID]
+    ) -> tuple[tuple[ScheduleSnapshot, date, date], ...] | None:
+        if cursor > date_to:
+            return ()
+        covering = [
+            (first, last, snap)
+            for first, last, snap in all_candidates
+            if snap.id not in used_ids and first <= cursor <= last
+        ]
+        for _, last, snap in covering:
+            slice_end = min(last, date_to)
+            rest = find_chain(slice_end + timedelta(days=1), used_ids | {snap.id})
+            if rest is not None:
+                return ((snap, cursor, slice_end), *rest)
+        return None
+
+    return find_chain(date_from, frozenset())
+
+
+class ScheduleRepository:
+    """Чтение снимков и связей Т2 без изменения опубликованных данных."""
+
+    def __init__(self, sessions: async_sessionmaker[AsyncSession]) -> None:
+        """Принять фабрику сессий общего пула БД ЛКС."""
+        self._sessions = sessions
+
+    async def read_publication_time(self) -> datetime | None:
+        """Получить время публикации самого нового активного общего снимка all."""
+        async with self._sessions() as session:
+            return await session.scalar(
+                select(ScheduleSnapshot.completed_at)
+                .join(
+                    ActiveScheduleSnapshot,
+                    (ActiveScheduleSnapshot.snapshot_id == ScheduleSnapshot.id)
+                    & (ActiveScheduleSnapshot.scope == ScheduleSnapshot.scope),
+                )
+                .where(
+                    ScheduleSnapshot.scope.like("all:%"),
+                    ScheduleSnapshot.status == "ready",
+                    ScheduleSnapshot.completed_at.is_not(None),
+                )
+                .order_by(ScheduleSnapshot.started_at.desc(), ScheduleSnapshot.id.desc())
+                .limit(1)
+            )
+
+    async def read_page(
+        self,
+        *,
+        date_from: date,
+        date_to: date,
+        group_id: str | None,
+        teacher_id: str | None,
+        room_id: str | None,
+        student_id: str | None,
+        lesson_type: str | None,
+        limit: int,
+        expected_snapshot_id: UUID | None = None,
+        expected_snapshot_ids: tuple[UUID, ...] | None = None,
+        after: tuple[date, int, str] | tuple[date, str] | None = None,
+    ) -> ScheduleSnapshotPage | None:
+        """Прочитать страницу с фильтрами до пагинации из покрывающих снимков."""
+        filters = {"group": group_id, "teacher": teacher_id, "room": room_id, "student": student_id}
+        async with self._sessions() as session:
+            snapshots = list(
+                (
+                    await session.scalars(
+                        select(ScheduleSnapshot)
+                        .join(
+                            ActiveScheduleSnapshot,
+                            (ActiveScheduleSnapshot.snapshot_id == ScheduleSnapshot.id)
+                            & (ActiveScheduleSnapshot.scope == ScheduleSnapshot.scope),
+                        )
+                        .where(ScheduleSnapshot.status == "ready", ScheduleSnapshot.completed_at.is_not(None))
+                        .order_by(ScheduleSnapshot.started_at.desc(), ScheduleSnapshot.id.desc())
+                    )
+                ).all()
+            )
+            covering_slices = _select_covering_snapshots(snapshots, date_from, date_to, filters)
+            if covering_slices is None:
+                return None
+            covering = tuple(snap for snap, _, _ in covering_slices)
+            covering_ids = tuple(s.id for s in covering)
+            expected_ids = (
+                expected_snapshot_ids
+                if expected_snapshot_ids is not None
+                else ((expected_snapshot_id,) if expected_snapshot_id is not None else None)
+            )
+            if expected_ids is not None and covering_ids != expected_ids:
+                raise ApiError(
+                    409, "schedule_snapshot_changed", "Расписание обновилось; начните с первой страницы"
+                )
+            slice_conditions = [
+                and_(
+                    SnapshotScheduleEntry.snapshot_id == snap.id,
+                    SnapshotScheduleEntry.lesson_date.between(slice_start, slice_end),
+                )
+                for snap, slice_start, slice_end in covering_slices
+            ]
+            query = select(SnapshotScheduleEntry).where(or_(*slice_conditions))
+            for value, model, column in (
+                (group_id, SnapshotEntryAcademicGroup, SnapshotEntryAcademicGroup.group_id),
+                (teacher_id, SnapshotEntryTeacher, SnapshotEntryTeacher.teacher_id),
+                (room_id, SnapshotEntryRoom, SnapshotEntryRoom.room_id),
+            ):
+                if value is not None:
+                    query = query.where(
+                        select(model.entry_id)
+                        .where(
+                            model.snapshot_id == SnapshotScheduleEntry.snapshot_id,
+                            model.entry_id == SnapshotScheduleEntry.source_id,
+                            column == value,
+                        )
+                        .exists()
+                    )
+            if lesson_type is not None:
+                query = query.where(SnapshotScheduleEntry.lesson_type == lesson_type)
+            pair_order = func.coalesce(SnapshotScheduleEntry.pair_number, _MISSING_PAIR)
+            if after is not None:
+                if len(after) == 2:
+                    query = query.where(
+                        tuple_(SnapshotScheduleEntry.lesson_date, SnapshotScheduleEntry.source_id) > after
+                    )
+                else:
+                    query = query.where(
+                        tuple_(
+                            SnapshotScheduleEntry.lesson_date,
+                            pair_order,
+                            SnapshotScheduleEntry.source_id,
+                        )
+                        > after
+                    )
+            rows = tuple(
+                (
+                    await session.scalars(
+                        query.order_by(
+                            SnapshotScheduleEntry.lesson_date,
+                            pair_order,
+                            SnapshotScheduleEntry.source_id,
+                        ).limit(limit + 1)
+                    )
+                ).all()
+            )
+            entries = rows[:limit]
+            next_position = (
+                (
+                    entries[-1].lesson_date,
+                    entries[-1].pair_number if entries[-1].pair_number is not None else _MISSING_PAIR,
+                    entries[-1].source_id,
+                )
+                if len(rows) > limit
+                else None
+            )
+            all_links: list[SnapshotEntryLink] = []
+            scoped_links: list[tuple[UUID, SnapshotEntryLink]] = []
+            for snap in covering:
+                snap_entry_ids = [entry.source_id for entry in entries if entry.snapshot_id == snap.id]
+                if snap_entry_ids:
+                    snap_links = await read_snapshot_links(session, snap.id, entry_ids=snap_entry_ids)
+                    all_links.extend(snap_links)
+                    scoped_links.extend((snap.id, link) for link in snap_links)
+            completed_times = [s.completed_at for s in covering if s.completed_at is not None]
+            assert completed_times
+            return ScheduleSnapshotPage(
+                covering[0].id,
+                min(completed_times),
+                entries,
+                tuple(all_links),
+                next_position,
+                covering_ids,
+                tuple(scoped_links),
+            )

@@ -24,9 +24,17 @@ from app.core.config import settings
 from app.core.dictionary_cache import RedisDictionaryCache, dictionary_cache_prefix
 from app.core.errors import problem_response, register_exception_handlers
 from app.core.logging import configure_logging, get_logger
+from app.core.schedule_cache import ScheduleCache
+from app.core.schedule_snapshot_store import RedisScheduleSnapshotStore
+from app.core.schedule_source_status_store import RedisScheduleSourceStatusStore
 from app.repositories.dictionary_repository import DictionaryRepository
 from app.repositories.lks_dictionaries import LksDictionarySource
+from app.repositories.schedule_repository import ScheduleRepository
 from app.services.dictionary_service import DictionaryService
+from app.services.lks_schedule_source import LksScheduleSource
+from app.services.schedule_circuit_breaker import ScheduleCircuitBreaker
+from app.services.schedule_service import ScheduleService
+from app.source.mock.schedule import MockScheduleSource
 from app.source.tandem.client import TandemClient
 
 configure_logging(settings.log_level)
@@ -66,12 +74,17 @@ class LKSApp(FastAPI):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Открыть общие ресурсы приложения и закрыть их при остановке."""
+    """Открыть общие ресурсы приложения и освободить их при остановке."""
     logger.info("app_started", env=settings.app_env, tandem_mode=settings.tandem_mode)
     app.state.rabbitmq = None
     app.state.rabbitmq_lock = asyncio.Lock()
     app.state.db = create_async_engine(settings.lks_db_dsn.get_secret_value(), pool_pre_ping=True)
     app.state.db_sessions = async_sessionmaker(app.state.db, expire_on_commit=False)
+    # Старые снимки Т2 развёрнуты в public; настройка действует только на чтение расписания.
+    app.state.schedule_db_sessions = async_sessionmaker(
+        app.state.db.execution_options(schema_translate_map={"education": settings.schedule_db_schema}),
+        expire_on_commit=False,
+    )
     dictionary_sessions = async_sessionmaker(
         app.state.db.execution_options(
             schema_translate_map={"education": settings.dictionary_db_schema},
@@ -83,6 +96,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.dictionary_sessions = dictionary_sessions
     app.state.redis = Redis.from_url(
         settings.redis_dsn.get_secret_value(),
+        decode_responses=True,
         socket_connect_timeout=0.5,
         socket_timeout=0.5,
         retry=Retry(NoBackoff(), 0),
@@ -103,7 +117,27 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         source_system="tandem",
     )
     # Клиент Тандема создаётся сразу, но пул подключается лениво при первом обращении.
+    app.state.schedule_snapshots = RedisScheduleSnapshotStore(app.state.redis)
+    # Статус синхронизации отделён от старых меток HTTP-чтения ЛКС.
+    app.state.schedule_source_status = RedisScheduleSourceStatusStore(
+        app.state.redis, key=f"schedule:sync-source-status:v1:{settings.tandem_mode}"
+    )
+    # Этот breaker защищает чтение ЛКС. Метки чтения Тандема должны поступать из синхронизации Т2.
+    app.state.schedule_breaker = ScheduleCircuitBreaker()
+    app.state.schedule_status_repository = ScheduleRepository(app.state.schedule_db_sessions)
     app.state.tandem_client = TandemClient()
+    app.state.schedule_service = None
+    if settings.app_env == "dev" and settings.schedule_mock_enabled:
+        app.state.schedule_service = ScheduleService(
+            MockScheduleSource(), ScheduleCache(app.state.redis), settings.schedule_cache_ttl_seconds
+        )
+    elif not settings.schedule_mock_enabled and settings.tandem_mode == "snapshot":
+        app.state.schedule_service = ScheduleService(
+            LksScheduleSource(ScheduleRepository(app.state.schedule_db_sessions)),
+            ScheduleCache(app.state.redis),
+            settings.schedule_cache_ttl_seconds,
+            access_scope="lks:snapshot:all:v1",
+        )
     try:
         yield
     finally:

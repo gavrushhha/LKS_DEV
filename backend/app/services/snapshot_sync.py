@@ -3,9 +3,9 @@
 import asyncio
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
-from sqlalchemy import DateTime, Uuid, bindparam, insert, text
+from sqlalchemy import DateTime, Uuid, bindparam, insert, select, text
 from sqlalchemy.dialects.postgresql import Insert as PostgresInsert
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,6 +13,8 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.logging import get_logger
+from app.core.schedule_cache import ScheduleCache
+from app.core.schedule_source_status_store import RedisScheduleSourceStatusStore
 from app.models.schedule_snapshot import (
     ActiveScheduleSnapshot,
     ScheduleSnapshot,
@@ -32,11 +34,43 @@ from app.source.tandem.mapping import (
 from app.source.tandem.schedule_reader import FilterKind, TandemScheduleReader
 
 _LIMIT = 200
+_last_started_at: datetime | None = None
 logger = get_logger(__name__)
 
 
 class IncompleteSnapshotError(ValueError):
     """Объём ответа не позволяет доказать полноту снимка."""
+
+
+def _next_started_at(started_at: datetime | None = None) -> datetime:
+    """Гарантировать монотонный рост автогенерируемого started_at между последовательными запусками."""
+    global _last_started_at
+    if started_at is not None:
+        return _normalize_utc(started_at)
+    now = datetime.now(UTC)
+    if _last_started_at is not None and now <= _last_started_at:
+        now = _last_started_at + timedelta(microseconds=1)
+    _last_started_at = now
+    return now
+
+
+def _resolve_snapshot_schema(bind: Any | None = None) -> str:
+    """Определить целевую PostgreSQL-схему таблиц снимков из schema_translate_map или настроек."""
+    schema: str | None = None
+    if bind is not None:
+        get_options = getattr(bind, "get_execution_options", None)
+        options = get_options() if callable(get_options) else getattr(bind, "_execution_options", {})
+        if isinstance(options, dict):
+            translate_map = options.get("schema_translate_map")
+            if isinstance(translate_map, dict):
+                mapped = translate_map.get("education")
+                if isinstance(mapped, str):
+                    schema = mapped
+    if schema is None:
+        schema = settings.schedule_db_schema
+    if schema not in ("education", "public"):
+        raise ValueError("Некорректная схема таблиц расписания")
+    return schema
 
 
 def _normalize_utc(value: datetime) -> datetime:
@@ -54,12 +88,15 @@ def _is_newer_snapshot(current: ScheduleSnapshot | None, candidate: ScheduleSnap
     )
 
 
-def _build_pg_active_upsert(scope: str, snapshot: ScheduleSnapshot) -> PostgresInsert:
+def _build_pg_active_upsert(
+    scope: str, snapshot: ScheduleSnapshot, *, bind: Any | None = None
+) -> PostgresInsert:
     """Сформировать PostgreSQL upsert активного указателя без отката к более старому снимку."""
+    schema = _resolve_snapshot_schema(bind)
     # Текстовый EXISTS избегает потери префикса схемы в FROM внутри on_conflict_do_update у SQLAlchemy.
     newer_than_active = text(
-        "EXISTS (SELECT 1 FROM education.schedule_snapshot ss "
-        "WHERE ss.id = education.active_schedule_snapshot.snapshot_id "
+        f"EXISTS (SELECT 1 FROM {schema}.schedule_snapshot ss "  # noqa: S608
+        f"WHERE ss.id = {schema}.active_schedule_snapshot.snapshot_id "
         "AND (ss.started_at, ss.id) < (:candidate_started_at, :candidate_snapshot_id))"
     ).bindparams(
         bindparam("candidate_started_at", value=snapshot.started_at, type_=DateTime(timezone=True)),
@@ -82,7 +119,7 @@ def _write_snapshot(
 ) -> str:
     """Записать снимок и переключить указатель внутри транзакции вызывающего кода."""
     snapshot_id = uuid4()
-    effective_started_at = started_at or datetime.now(UTC)
+    effective_started_at = _next_started_at(started_at)
     session.add(
         ScheduleSnapshot(id=snapshot_id, scope=scope, status="loading", started_at=effective_started_at)
     )
@@ -117,8 +154,9 @@ def _write_snapshot(
     assert snapshot is not None
     snapshot.status = "ready"
     snapshot.completed_at = datetime.now(UTC)
-    if session.get_bind().dialect.name == "postgresql":
-        session.execute(_build_pg_active_upsert(scope, snapshot))
+    bind = session.get_bind()
+    if bind.dialect.name == "postgresql":
+        session.execute(_build_pg_active_upsert(scope, snapshot, bind=bind))
     else:
         active = session.get(ActiveScheduleSnapshot, scope)
         if active is None:
@@ -177,10 +215,12 @@ async def sync_schedule_snapshot(
     source_id: int,
     date_from: date,
     date_to: date,
+    *,
+    cache: ScheduleCache | None = None,
 ) -> str:
     """Загрузить полную ограниченную выборку и атомарно заменить снимок данной области."""
     logger.info("schedule_snapshot_started", filter_kind=kind)
-    started_at = datetime.now(UTC)
+    started_at = _next_started_at()
     rows = await _fetch_complete_range(reader, kind, source_id, date_from, date_to)
     fetched_at = datetime.now(UTC)
     entries = [_entry(row, fetched_at) for row in rows]
@@ -197,12 +237,23 @@ async def sync_schedule_snapshot(
     scope = f"{kind}:{source_id}:{date_from.isoformat()}:{date_to.isoformat()}"
     async with session.begin():
         snapshot_id = await session.run_sync(_write_snapshot, scope, entries, links, started_at)
+        published = cache is not None and await session.scalar(
+            select(ActiveScheduleSnapshot.snapshot_id).where(ActiveScheduleSnapshot.scope == scope)
+        ) == UUID(snapshot_id)
+    if published and cache is not None:
+        await cache.invalidate_all()
     logger.info("schedule_snapshot_synced", filter_kind=kind, entries_count=len(entries))
     return snapshot_id
 
 
 async def sync_all_schedule_snapshot(
-    reader: TandemScheduleReader, session: AsyncSession, date_from: date, date_to: date
+    reader: TandemScheduleReader,
+    session: AsyncSession,
+    date_from: date,
+    date_to: date,
+    *,
+    cache: ScheduleCache | None = None,
+    status_store: RedisScheduleSourceStatusStore | None = None,
 ) -> str:
     """Загрузить все занятия периода страницами и опубликовать полный снимок."""
     if date_to < date_from or (date_to - date_from).days >= settings.allowed_period_days:
@@ -211,7 +262,7 @@ async def sync_all_schedule_snapshot(
     snapshot_id = uuid4()
     async with session.begin():
         session.add(
-            ScheduleSnapshot(id=snapshot_id, scope=scope, status="loading", started_at=datetime.now(UTC))
+            ScheduleSnapshot(id=snapshot_id, scope=scope, status="loading", started_at=_next_started_at())
         )
 
     cursor_date, cursor_id = date_from, 0
@@ -299,8 +350,10 @@ async def sync_all_schedule_snapshot(
                 raise RuntimeError("Снимок не найден")
             snapshot.status = "ready"
             snapshot.completed_at = datetime.now(UTC)
-            if session.get_bind().dialect.name == "postgresql":
-                await session.execute(_build_pg_active_upsert(scope, snapshot))
+            published_at = snapshot.completed_at
+            bind = session.get_bind()
+            if bind.dialect.name == "postgresql":
+                await session.execute(_build_pg_active_upsert(scope, snapshot, bind=bind))
             else:
                 active = await session.get(ActiveScheduleSnapshot, scope)
                 if active is None:
@@ -309,6 +362,17 @@ async def sync_all_schedule_snapshot(
                     current = await session.get(ScheduleSnapshot, active.snapshot_id)
                     if _is_newer_snapshot(current, snapshot):
                         active.snapshot_id = snapshot_id
+            published = False
+            if cache is not None or status_store is not None:
+                await session.flush()
+                published = (
+                    await session.scalar(
+                        select(ActiveScheduleSnapshot.snapshot_id).where(
+                            ActiveScheduleSnapshot.scope == scope
+                        )
+                    )
+                    == snapshot_id
+                )
     except BaseException:
 
         async def _mark_failed() -> None:
@@ -324,4 +388,9 @@ async def sync_all_schedule_snapshot(
         except BaseException as status_error:
             logger.warning("snapshot_failure_status_unavailable", error_type=type(status_error).__name__)
         raise
+    # Redis вызывается после commit и вне обработчика ошибки загрузки снимка.
+    if published and status_store is not None:
+        await status_store.record_success(published_at, data_as_of=published_at)
+    if published and cache is not None:
+        await cache.invalidate_all()
     return str(snapshot_id)

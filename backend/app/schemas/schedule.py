@@ -1,15 +1,18 @@
 """Схемы расписания (ТЗ, 4.3)."""
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from pydantic.json_schema import SkipJsonSchema
 
 from app.core.config import settings
 from app.schemas.common import PageMeta, Ref
 
 
 class SourceInfo(BaseModel):
+    """Сведения об источнике и времени чтения записи расписания."""
+
     system: str = "tandem"
     updated_at: datetime | None = None
     fetched_at: datetime | None = None
@@ -36,21 +39,59 @@ class ScheduleEntry(BaseModel):
 
 
 class ScheduleList(BaseModel):
+    """Страница занятий расписания с метаданными пагинации."""
+
     items: list[ScheduleEntry] = []
     meta: PageMeta = PageMeta()
+    # Подтверждённое время актуальности. Нужно для статуса источника.
+    data_as_of: datetime | None = Field(default=None, exclude=True, repr=False)
+
+
+def _stored_timestamp(fields: dict[str, str], name: str) -> datetime | None:
+    """Разобрать метку времени с часовым поясом из сохранённых полей статуса."""
+    raw_value = fields.get(name)
+    if raw_value is None:
+        return None
+    try:
+        timestamp = datetime.fromisoformat(raw_value)
+    except ValueError:
+        return None
+    return timestamp if timestamp.utcoffset() is not None else None
 
 
 class SourceStatus(BaseModel):
     """Состояние источника расписания (ТЗ, 5.5)."""
 
-    mode: Literal["replica", "snapshot"]
-    last_success_at: datetime | None = None
-    last_attempt_at: datetime | None = None
-    lag_seconds: int | None = None
-    is_stale: bool = True
+    mode: Literal["replica", "snapshot"] = Field(
+        default_factory=lambda: settings.tandem_mode,
+        description="replica — чтение из реплики источника, snapshot — из локального снимка",
+    )
+    last_success_at: datetime | SkipJsonSchema[None] = Field(default_factory=lambda: None)
+    last_attempt_at: datetime | SkipJsonSchema[None] = Field(default_factory=lambda: None)
+    lag_seconds: int | SkipJsonSchema[None] = Field(default_factory=lambda: None)
+    is_stale: bool = Field(default_factory=lambda: True)
     source_schema_version: str | None = None
     last_error: str | None = None
 
     @classmethod
-    def from_settings(cls) -> "SourceStatus":
-        return cls(mode=settings.tandem_mode, is_stale=True, last_error="источник ещё не опрашивался")
+    def from_stored_fields(cls, fields: dict[str, str], *, now: datetime) -> "SourceStatus":
+        """Восстановить состояние источника расписания из сохранённых полей."""
+        data: dict[str, object] = {
+            "mode": settings.tandem_mode,
+            "last_error": fields.get("last_error"),
+            "source_schema_version": settings.tandem_schema_version,
+            "is_stale": True,
+        }
+        last_attempt_at = _stored_timestamp(fields, "last_attempt_at")
+        if last_attempt_at is not None:
+            data["last_attempt_at"] = last_attempt_at
+        last_success_at = _stored_timestamp(fields, "last_success_at")
+        if last_success_at is not None:
+            data["last_success_at"] = last_success_at
+            data_as_of = _stored_timestamp(fields, "data_as_of")
+            if data_as_of is not None and data_as_of <= last_success_at:
+                age = now - data_as_of
+                if age >= timedelta(0):
+                    data["lag_seconds"] = int(age.total_seconds())
+                    data["is_stale"] = age > timedelta(hours=24)
+        return cls.model_validate(data)

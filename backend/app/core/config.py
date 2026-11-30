@@ -23,7 +23,8 @@ class Settings(BaseSettings):
     lks_db_dsn: SecretStr = SecretStr("postgresql+asyncpg://lks:lks@localhost:5432/lks")
 
     # Источник расписания: только чтение (ТЗ, 2.2)
-    tandem_mode: Literal["replica", "snapshot"] = "replica"
+    tandem_mode: Literal["replica", "snapshot"] = "snapshot"
+    tandem_schema_version: str | None = None
     tandem_db_dsn: SecretStr = SecretStr("")
     tandem_pool_min: int = 1
     tandem_pool_max: int = 10
@@ -32,7 +33,11 @@ class Settings(BaseSettings):
 
     redis_dsn: SecretStr = SecretStr("redis://localhost:6379/0")
     rabbitmq_dsn: SecretStr = SecretStr("amqp://guest:guest@localhost:5672/")
-    schedule_cache_ttl_seconds: int = 60
+    schedule_cache_ttl_seconds: int = Field(default=60, ge=1, le=60)
+    schedule_mock_enabled: bool = False
+    schedule_source_timeout_seconds: float = Field(default=5.0, gt=0, le=60)
+    schedule_db_schema: Literal["education", "public"] = "education"
+    schedule_snapshot_ttl_seconds: int = Field(default=48 * 60 * 60, gt=0)
     dictionary_cache_ttl_seconds: int = Field(default=60, ge=1, le=60)
     dictionary_db_schema: Literal["education", "public"] = "education"
     dictionary_source_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
