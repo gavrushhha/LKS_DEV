@@ -22,6 +22,10 @@ from app.services.schedule_fallback import (
 class ScheduleSource(Protocol):
     """Контракт источника отфильтрованной страницы расписания."""
 
+    async def room_exists(self, room_id: str) -> bool:
+        """Проверить аудиторию до расчёта занятых и свободных пар."""
+        ...
+
     async def fetch_entry(self, entry_id: str, *, user: User | None = None) -> ScheduleList:
         """Получить карточку или пустую выборку с временем публикации источника."""
         ...
@@ -201,12 +205,14 @@ class ScheduleService:
         key = (
             "schedule:v1:"
             + hashlib.sha256(
-                repr(("occupancy", self.access_scope, room_id, day.isoformat())).encode()
+                repr(("occupancy:v2", self.access_scope, room_id, day.isoformat())).encode()
             ).hexdigest()
         )
 
         async def read_source() -> ScheduleList:
             """Собрать страницы одной версии до вычисления свободных пар."""
+            if not await self._source.room_exists(room_id):
+                raise ApiError(404, "not_found", "Аудитория не найдена")
             items: list[ScheduleEntry] = []
             cursor = None
             seen: set[str] = set()

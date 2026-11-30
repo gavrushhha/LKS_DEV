@@ -13,6 +13,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from app.core.deps import User
 from app.core.errors import ApiError
 from app.core.schedule_sort import DEFAULT_SCHEDULE_SORT, parse_schedule_sort
+from app.models.schedule_dictionary import ScheduleRoom
 from app.models.schedule_snapshot import (
     ActiveScheduleSnapshot,
     ScheduleSnapshot,
@@ -98,9 +99,23 @@ def _coverage_signature(slices: tuple[tuple[ScheduleSnapshot, date, date], ...])
 class ScheduleRepository:
     """Чтение снимков и связей Т2 без изменения опубликованных данных."""
 
-    def __init__(self, sessions: async_sessionmaker[AsyncSession]) -> None:
-        """Принять фабрику сессий общего пула БД ЛКС."""
+    def __init__(
+        self,
+        sessions: async_sessionmaker[AsyncSession],
+        *,
+        room_sessions: async_sessionmaker[AsyncSession] | None = None,
+    ) -> None:
+        """Принять фабрики сессий расписания и справочника аудиторий."""
         self._sessions = sessions
+        self._room_sessions = room_sessions if room_sessions is not None else sessions
+
+    async def room_exists(self, room_id: str) -> bool:
+        """Проверить идентификатор по локальному справочнику аудиторий Т2."""
+        async with self._room_sessions() as session:
+            rooms = await session.scalars(
+                select(ScheduleRoom.source_id).where(ScheduleRoom.source_id == room_id)
+            )
+            return rooms.first() is not None
 
     async def read_bell_pairs(self) -> tuple[list[tuple[int | None, int | None, int | None]], datetime]:
         """Прочитать уникальное время пар из активных общих снимков без старых перекрытий."""

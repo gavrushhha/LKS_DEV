@@ -52,6 +52,11 @@ def _decode_cursor(value: str, selection: str) -> _Cursor:
         raise ValueError("Курсор не принадлежит этой выборке расписания") from exc
 
 
+def _is_source_id(value: str) -> bool:
+    """Проверить исходный положительный числовой идентификатор Т2."""
+    return value.isascii() and value.isdecimal() and 0 < int(value) < 2**63 and str(int(value)) == value
+
+
 def _time(minutes: int | None) -> str | None:
     """Преобразовать подтверждённые минуты от полуночи во время занятия."""
     if minutes is not None and not 0 <= minutes < 1440:
@@ -133,6 +138,17 @@ class LksScheduleSource:
         """Принять репозиторий общего пула БД ЛКС."""
         self._repository = repository
 
+    async def room_exists(self, room_id: str) -> bool:
+        """Проверить аудиторию, не превращая отказ базы в ответ «не найдена»."""
+        if not _is_source_id(room_id):
+            raise ValueError("Для Т2 нужен исходный числовой ID, а не UUID заглушки")
+        try:
+            async with asyncio.timeout(settings.schedule_source_timeout_seconds):
+                return await self._repository.room_exists(room_id)
+        except (SQLAlchemyError, OSError, TimeoutError) as exc:
+            logger.warning("schedule_lks_room_read_failed", error_type=type(exc).__name__)
+            raise ApiError(503, "schedule_source_unavailable", "БД ЛКС недоступна") from exc
+
     async def fetch_entry(self, entry_id: str, *, user: User | None = None) -> ScheduleList:
         """Получить одно занятие и время публикации через штатный маппинг Т2."""
         try:
@@ -195,12 +211,7 @@ class LksScheduleSource:
         if not any(filters.values()):
             raise ValueError("Нужен основной фильтр расписания")
         for value in filters.values():
-            if value is not None and (
-                not value.isascii()
-                or not value.isdecimal()
-                or not 0 < int(value) < 2**63
-                or str(int(value)) != value
-            ):
+            if value is not None and not _is_source_id(value):
                 raise ValueError("Для Т2 нужен исходный числовой ID, а не UUID заглушки")
         if date_from > date_to or (date_to - date_from).days >= settings.allowed_period_days:
             raise ValueError("Недопустимый период расписания")

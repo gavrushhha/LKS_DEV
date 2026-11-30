@@ -1,4 +1,4 @@
-"""Контракт и HTTP-сценарии карточки занятия Т4.2."""
+"""Контракт и HTTP-сценарии занятости аудиторий Т4.3."""
 
 from copy import deepcopy
 from pathlib import Path
@@ -146,3 +146,15 @@ async def test_roles(client, entry_source, monkeypatch, role):
     """Не открывать чужую аудиторию до подключения Т4.5."""
     monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: User("u", "u", (role,)))
     assert (await client.get(URL, params={"date": "2026-11-30"}, headers=HEADERS)).status_code == 403
+
+
+async def test_unknown_room_is_not_a_free_room(client, entry_source):
+    """Отличить неизвестный ID от существующей аудитории без занятий."""
+    source = entry_source[0]
+    source.fetch = AsyncMock(wraps=source.fetch)
+    response = await client.get(
+        "/api/v1/schedule/rooms/9999/occupancy", params={"date": "2026-11-30"}, headers=HEADERS
+    )
+    assert response.status_code == 404 and response.json()["code"] == "not_found"
+    validate_response(response)
+    source.fetch.assert_not_awaited()

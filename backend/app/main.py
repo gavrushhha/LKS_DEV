@@ -146,7 +146,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             + settings.schedule_db_schema,
         )
         app.state.schedule_service = ScheduleService(
-            LksScheduleSource(ScheduleRepository(app.state.schedule_db_sessions)),
+            LksScheduleSource(
+                ScheduleRepository(app.state.schedule_db_sessions, room_sessions=dictionary_sessions)
+            ),
             ScheduleCache(app.state.redis),
             settings.schedule_cache_ttl_seconds,
             access_scope="lks:snapshot:all:v1",

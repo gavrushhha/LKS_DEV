@@ -328,6 +328,13 @@ async def test_maps_real_t2_ids_names_and_times(local_source):
     assert first.source.system == "tandem" and first.source.fetched_at is not None
 
 
+async def test_room_exists_in_published_dictionary(local_source):
+    """Проверить существующую и отсутствующую аудитории по локальному справочнику."""
+    _, source = local_source
+    assert await source.room_exists("30") is True
+    assert await source.room_exists("9999") is False
+
+
 async def test_combined_filters_apply_before_pagination(local_source):
     """Отфильтровать период и все признаки до применения LIMIT."""
     _, source = local_source

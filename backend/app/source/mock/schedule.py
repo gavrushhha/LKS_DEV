@@ -109,6 +109,12 @@ class MockScheduleSource:
             )
         )
 
+    async def room_exists(self, room_id: str) -> bool:
+        """Проверить аудиторию по справочнику тестового источника."""
+        if not self.available:
+            raise ConnectionError("Тестовый источник расписания недоступен")
+        return room_id in _ROOMS
+
     async def fetch_entry(self, entry_id: str, *, user: User | None = None) -> ScheduleList:
         """Получить независимую карточку активного тестового занятия по исходному ID."""
         if not self.available:
