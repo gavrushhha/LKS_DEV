@@ -38,10 +38,10 @@ def setup_service() -> tuple[ScheduleService, Mock, Mock]:
     return ScheduleService(source, ScheduleCache(redis)), redis, source
 
 
-def test_key_is_stable_and_does_not_expose_user_or_filters() -> None:
-    """Проверить нормализацию ролей и отсутствие исходных значений в ключе."""
-    first = build_schedule_cache_key(**query(roles=("teacher", "methodist", "teacher")))
-    second = build_schedule_cache_key(**query(roles=("methodist", "teacher")))
+def test_key_is_stable_and_shared_across_users_in_same_access_scope() -> None:
+    """Проверить общий ключ кэша для пользователей одной области видимости и отсутствие исходных значений."""
+    first = build_schedule_cache_key(**query(user_id="user-1", roles=("teacher", "methodist", "teacher")))
+    second = build_schedule_cache_key(**query(user_id="user-2", roles=("admin",)))
     assert first == second
     assert first.startswith("schedule:v1:")
     assert len(first.removeprefix("schedule:v1:")) == 64
@@ -52,8 +52,6 @@ def test_key_is_stable_and_does_not_expose_user_or_filters() -> None:
 @pytest.mark.parametrize(
     ("field", "value"),
     [
-        ("user_id", "user-2"),
-        ("roles", ("admin",)),
         ("access_scope", "another-group"),
         ("date_from", date(2026, 12, 1)),
         ("date_to", date(2026, 12, 8)),

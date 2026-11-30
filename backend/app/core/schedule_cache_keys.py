@@ -8,11 +8,11 @@ from typing import Literal
 
 def build_schedule_cache_key(
     *,
-    user_id: str,
-    roles: tuple[str, ...],
     access_scope: str,
     date_from: date,
     date_to: date,
+    user_id: str | None = None,
+    roles: tuple[str, ...] = (),
     group_id: str | None = None,
     teacher_id: str | None = None,
     room_id: str | None = None,
@@ -23,10 +23,9 @@ def build_schedule_cache_key(
     limit: int = 50,
     cursor: str | None = None,
 ) -> str:
-    """Построить стабильный ключ; для резервной копии добавить к нему snapshot:."""
+    """Построить стабильный ключ по области видимости и фильтрам; для резервной копии добавить snapshot:."""
+    del user_id, roles
     parameters = {
-        "user_id": user_id,
-        "roles": sorted(set(roles)),
         "access_scope": access_scope,
         "date_from": date_from.isoformat(),
         "date_to": date_to.isoformat(),

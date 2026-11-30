@@ -9,7 +9,7 @@ from datetime import UTC, date, datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, StrictStr, ValidationError
+from pydantic import BaseModel, StrictInt, StrictStr, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import settings
@@ -28,7 +28,9 @@ class _Cursor(BaseModel):
     """Версия снимка, позиция и параметры выборки одной страницы."""
 
     snapshot_id: UUID
+    snapshot_ids: tuple[UUID, ...] = ()
     day: date
+    pair_number: StrictInt
     entry_id: StrictStr
     selection: StrictStr
 
@@ -52,22 +54,29 @@ def _time(minutes: int | None) -> str | None:
     return None if minutes is None else f"{minutes // 60:02d}:{minutes % 60:02d}"
 
 
+def _link_sort_key(link: SnapshotEntryLink) -> tuple[int, int, str]:
+    """Упорядочить связи занятия детерминированно по числовому или строковому ID."""
+    if link.source_id.isascii() and link.source_id.isdecimal():
+        return (0, int(link.source_id), link.source_id)
+    return (1, 0, link.source_id)
+
+
 def _reference(links: list[SnapshotEntryLink], kind: str, selected_id: str | None = None) -> Ref | None:
-    """Вернуть однозначную ссылку, не выбирая случайный объект из нескольких."""
+    """Вернуть детерминированную ссылку на связанный объект или объединённое представление."""
     matches = [link for link in links if link.kind == kind]
     if selected_id is not None:
         matches = [link for link in matches if link.source_id == selected_id]
     if not matches:
         return None
-    if len(matches) > 1:
-        raise ApiError(
-            503,
-            "schedule_projection_ambiguous",
-            "Формат API не позволяет однозначно показать связи занятия",
-            detail=f"Нужна поддержка нескольких ссылок: {kind}",
-        )
-    link = matches[0]
-    return Ref(id=link.source_id, name=link.name or f"ID {link.source_id}")
+    unique_by_id: dict[str, SnapshotEntryLink] = {}
+    for item in sorted(matches, key=_link_sort_key):
+        unique_by_id.setdefault(item.source_id, item)
+    ordered = list(unique_by_id.values())
+    primary = ordered[0]
+    if len(ordered) == 1:
+        return Ref(id=primary.source_id, name=primary.name or f"ID {primary.source_id}")
+    names = [item.name or f"ID {item.source_id}" for item in ordered]
+    return Ref(id=primary.source_id, name=", ".join(names))
 
 
 def _entry(
@@ -176,7 +185,10 @@ class LksScheduleSource:
                     lesson_type=lesson_type,
                     limit=limit,
                     expected_snapshot_id=position.snapshot_id if position else None,
-                    after=(position.day, position.entry_id) if position else None,
+                    expected_snapshot_ids=(
+                        (position.snapshot_ids or (position.snapshot_id,)) if position else None
+                    ),
+                    after=(position.day, position.pair_number, position.entry_id) if position else None,
                 )
         except (SQLAlchemyError, OSError, TimeoutError) as exc:
             logger.warning("schedule_lks_read_failed", error_type=type(exc).__name__)
@@ -185,22 +197,37 @@ class LksScheduleSource:
             raise ApiError(
                 503, "schedule_snapshot_missing", "В БД ЛКС ещё нет опубликованного снимка для этой выборки"
             )
-        links_by_entry: dict[str, list[SnapshotEntryLink]] = defaultdict(list)
+        links_by_entry: dict[tuple[UUID, str], list[SnapshotEntryLink]] = defaultdict(list)
+        for snap_id, link in page.links_by_snapshot_entry:
+            links_by_entry[(snap_id, link.entry_id)].append(link)
+        links_by_id: dict[str, list[SnapshotEntryLink]] = defaultdict(list)
         for link in page.links:
-            links_by_entry[link.entry_id].append(link)
+            links_by_id[link.entry_id].append(link)
         fetched_at = datetime.now(UTC)
         items = [
-            _entry(row, links_by_entry[row.source_id], fetched_at, group_id, teacher_id, room_id)
+            _entry(
+                row,
+                links_by_entry[(row.snapshot_id, row.source_id)]
+                if page.links_by_snapshot_entry
+                else links_by_id[row.source_id],
+                fetched_at,
+                group_id,
+                teacher_id,
+                room_id,
+            )
             for row in page.entries
         ]
         next_cursor = None
         if page.next_position is not None:
+            snapshot_ids = page.snapshot_ids or (page.snapshot_id,)
             next_cursor = (
                 base64.urlsafe_b64encode(
                     _Cursor(
                         snapshot_id=page.snapshot_id,
+                        snapshot_ids=snapshot_ids,
                         day=page.next_position[0],
-                        entry_id=page.next_position[1],
+                        pair_number=page.next_position[1],
+                        entry_id=page.next_position[2],
                         selection=selection,
                     )
                     .model_dump_json()
@@ -209,4 +236,8 @@ class LksScheduleSource:
                 .decode()
                 .rstrip("=")
             )
-        return ScheduleList(items=items, meta=PageMeta(limit=limit, next_cursor=next_cursor))
+        return ScheduleList(
+            items=items,
+            meta=PageMeta(limit=limit, next_cursor=next_cursor),
+            data_as_of=page.completed_at,
+        )

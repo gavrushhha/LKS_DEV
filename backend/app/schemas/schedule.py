@@ -11,6 +11,8 @@ from app.schemas.common import PageMeta, Ref
 
 
 class SourceInfo(BaseModel):
+    """Сведения об источнике и времени чтения записи расписания."""
+
     system: str = "tandem"
     updated_at: datetime | None = None
     fetched_at: datetime | None = None
@@ -37,6 +39,8 @@ class ScheduleEntry(BaseModel):
 
 
 class ScheduleList(BaseModel):
+    """Страница занятий расписания с метаданными пагинации."""
+
     items: list[ScheduleEntry] = []
     meta: PageMeta = PageMeta()
     # Подтверждённое время актуальности. Нужно для статуса источника.
@@ -44,6 +48,7 @@ class ScheduleList(BaseModel):
 
 
 def _stored_timestamp(fields: dict[str, str], name: str) -> datetime | None:
+    """Разобрать метку времени с часовым поясом из сохранённых полей статуса."""
     raw_value = fields.get(name)
     if raw_value is None:
         return None
@@ -70,18 +75,18 @@ class SourceStatus(BaseModel):
 
     @classmethod
     def from_stored_fields(cls, fields: dict[str, str], *, now: datetime) -> "SourceStatus":
+        """Восстановить состояние источника расписания из сохранённых полей."""
         data: dict[str, object] = {
             "mode": settings.tandem_mode,
             "last_error": fields.get("last_error"),
             "source_schema_version": settings.tandem_schema_version,
+            "is_stale": True,
         }
         last_attempt_at = _stored_timestamp(fields, "last_attempt_at")
         if last_attempt_at is not None:
             data["last_attempt_at"] = last_attempt_at
         last_success_at = _stored_timestamp(fields, "last_success_at")
-        if last_success_at is None:
-            data["is_stale"] = True
-        else:
+        if last_success_at is not None:
             data["last_success_at"] = last_success_at
             data_as_of = _stored_timestamp(fields, "data_as_of")
             if data_as_of is not None and data_as_of <= last_success_at:
