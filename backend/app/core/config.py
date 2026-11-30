@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     # Источник расписания: только чтение (ТЗ, 2.2)
     tandem_mode: Literal["replica", "snapshot"] = "snapshot"
     tandem_schema_version: str | None = None
+    tandem_source_utc_offset_minutes: int | None = Field(default=None, ge=-14 * 60, le=14 * 60)
     tandem_db_dsn: SecretStr = SecretStr("")
     tandem_pool_min: int = 1
     tandem_pool_max: int = 10

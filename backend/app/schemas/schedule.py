@@ -1,9 +1,9 @@
 """Схемы расписания (ТЗ, 4.3)."""
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 from app.core.config import settings
@@ -16,6 +16,15 @@ class SourceInfo(BaseModel):
     system: str = "tandem"
     updated_at: datetime | None = None
     fetched_at: datetime | None = None
+
+    @field_validator("updated_at", mode="after")
+    @classmethod
+    def confirm_update_timezone(cls, value: datetime | None) -> datetime | None:
+        """Нормализовать дату источника, включая ответы из прежнего кэша."""
+        if value is None or value.utcoffset() is not None:
+            return value
+        offset = settings.tandem_source_utc_offset_minutes
+        return None if offset is None else value.replace(tzinfo=timezone(timedelta(minutes=offset)))
 
 
 class ScheduleEntry(BaseModel):

@@ -201,19 +201,38 @@ async def test_bells_reject_incomplete_time(local_source, field, value):
     assert error.value.code == "schedule_data_incomplete"
 
 
-async def test_entry_matches_collection_and_preserves_source_timestamp(local_source):
+@pytest.mark.parametrize("offset, expected", [(None, None), (180, "2026-11-28T09:00:00+03:00")])
+async def test_entry_matches_collection_and_preserves_source_timestamp(
+    local_source, monkeypatch, offset, expected
+):
     """Вернуть одну карточку без преобразования ID, используя тот же маппинг, что и список."""
     db, source = local_source
-    updated = datetime(2026, 11, 28, 9, tzinfo=UTC)
+    monkeypatch.setattr(settings, "tandem_source_utc_offset_minutes", offset)
+    updated = datetime(2026, 11, 28, 9)
     db.query(SnapshotScheduleEntry).filter_by(source_id="1").update({"source_updated_at": updated})
     db.commit()
     card = await source.fetch_entry("1")
     listed = (await fetch(source)).items[0]
     assert card.meta.limit == 1 and card.meta.next_cursor is None
     assert card.items[0].model_dump(exclude={"source"}) == listed.model_dump(exclude={"source"})
-    assert card.items[0].source.updated_at.replace(tzinfo=UTC) == updated
+    card_time = card.items[0].source.updated_at
+    list_time = listed.source.updated_at
+    assert (card_time.isoformat() if card_time else None) == expected
+    assert card_time == list_time
     assert card.items[0].source.fetched_at is not None
     assert card.data_as_of is not None
+
+
+def test_previous_cache_timestamp_is_normalized(monkeypatch):
+    """Не отдавать дату без смещения из сохранённых до обновления ответов."""
+    from app.schemas.schedule import SourceInfo
+
+    data = '{"updated_at": "2026-11-28T09:00:00"}'
+    monkeypatch.setattr(settings, "tandem_source_utc_offset_minutes", None)
+    assert SourceInfo.model_validate_json(data).updated_at is None
+    monkeypatch.setattr(settings, "tandem_source_utc_offset_minutes", 180)
+    stamp = SourceInfo.model_validate_json(data).updated_at
+    assert stamp is not None and stamp.isoformat() == "2026-11-28T09:00:00+03:00"
 
 
 @pytest.mark.parametrize("entry_id", ["unknown", "01", "1' OR '1'='1"])
