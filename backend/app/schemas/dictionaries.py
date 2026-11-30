@@ -1,9 +1,9 @@
 """Формат записи справочника."""
 
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, StrictStr, field_validator, model_validator
+from pydantic import BaseModel, Field, StrictFloat, StrictInt, StrictStr, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 DictionaryKind = Literal["groups", "teachers", "rooms"]
@@ -48,7 +48,7 @@ class DictionaryItem(BaseModel):
 class BrsThreshold(BaseModel):
     """Соответствие минимального числа баллов оценке."""
 
-    min_points: float = Field(allow_inf_nan=False)
+    min_points: StrictInt | Annotated[StrictFloat, Field(allow_inf_nan=False)]
     grade: str
 
 

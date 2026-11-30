@@ -12,7 +12,7 @@ async def get_dictionary_service(request: Request) -> DictionaryService:
     """Получить сервис, использующий общие подключения к БД и Redis."""
     service = getattr(request.app.state, "dictionary_service", None)
     if service is None:
-        raise ApiError(503, "dictionary_source_unavailable", "Источник справочников не подключён")
+        raise ApiError(503, "schedule_source_unavailable", "Источник справочников не подключён")
     return cast(DictionaryService, service)
 
 

@@ -36,7 +36,7 @@ class GradingScaleRepository:
                 return [GradingScale.model_validate(dict(row)) for row in result.mappings()]
         except (SQLAlchemyError, OSError, TimeoutError) as exc:
             logger.warning("grading_scale_source_unavailable", error_type=type(exc).__name__)
-            raise ApiError(503, "grading_scale_source_unavailable", "Источник шкал недоступен") from exc
+            raise ApiError(503, "schedule_source_unavailable", "Источник шкал недоступен") from exc
         except ValidationError as exc:
             logger.warning("grading_scale_data_invalid", error_type=type(exc).__name__)
-            raise ApiError(503, "grading_scale_data_invalid", "Некорректные данные шкалы") from exc
+            raise ApiError(503, "schedule_source_unavailable", "Некорректные данные шкалы") from exc

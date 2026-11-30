@@ -182,6 +182,7 @@ async def test_number_is_code_when_user_code_is_empty(client, discipline_databas
     assert len(response.json()) == 1
     assert response.json()[0]["id"] == "10"
     assert response.json()[0]["code"] == "NUMBER-42"
+    assert response.json()[0]["extra"] == {}
     assert response.json()[0]["source_system"] == "tandem"
 
 
@@ -194,6 +195,7 @@ async def test_explicit_user_code_has_priority_over_number(client, discipline_da
     db.commit()
     found = await client.get("/api/v1/dictionaries/disciplines", params={"q": "VISIBLE"})
     assert found.json()[0]["code"] == "visible"
+    assert found.json()[0]["extra"] == {}
     hidden = await client.get("/api/v1/dictionaries/disciplines", params={"q": "hidden-number"})
     assert hidden.json() == []
 
@@ -270,7 +272,7 @@ async def test_database_errors_are_controlled(client, discipline_database, failu
     session.scalars.side_effect = failure
     response = await client.get("/api/v1/dictionaries/disciplines")
     assert response.status_code == 503
-    assert response.json()["code"] == "dictionary_source_unavailable"
+    assert response.json()["code"] == "schedule_source_unavailable"
     assert response.json()["trace_id"]
     assert "private detail" not in response.text
 
@@ -286,7 +288,7 @@ async def test_source_timeout_is_bounded(client, discipline_database, monkeypatc
     monkeypatch.setattr(settings, "dictionary_source_timeout_seconds", 0.01)
     response = await client.get("/api/v1/dictionaries/disciplines")
     assert response.status_code == 503
-    assert response.json()["code"] == "dictionary_source_unavailable"
+    assert response.json()["code"] == "schedule_source_unavailable"
 
 
 @pytest.mark.parametrize("title", [None, "", " \t "])
@@ -297,7 +299,7 @@ async def test_missing_name_does_not_return_partial_page(client, discipline_data
     db.commit()
     response = await client.get("/api/v1/dictionaries/disciplines")
     assert response.status_code == 503
-    assert response.json()["code"] == "dictionary_data_invalid"
+    assert response.json()["code"] == "schedule_source_unavailable"
 
 
 @pytest.mark.parametrize("params", [{"limit": 1.5}, {"limit": "1"}, {"after_id": 1}, {"after_id": "01"}])

@@ -1,4 +1,4 @@
-"""Проверки адаптера Т2: все страницы, исходные ID и ошибки данных."""
+"""Проверки адаптера Т2: полный справочник, исходные ID и ошибки данных."""
 
 import asyncio
 from contextlib import asynccontextmanager
@@ -35,7 +35,7 @@ def database():
     engine.dispose()
 
 
-async def test_complete_dictionary_is_not_truncated_to_first_page(database):
+async def test_complete_dictionary_is_read_in_single_query(database):
     db, sessions = database
     db.add_all(ScheduleGroup(source_id=str(i), title=f"Группа {i}") for i in range(1, 406))
     db.commit()
@@ -91,41 +91,43 @@ async def test_missing_name_is_not_replaced_by_invented_data(database, record, k
     with pytest.raises(ApiError) as exc:
         await LksDictionarySource(sessions).fetch(kind)
     assert exc.value.status_code == 503
-    assert exc.value.code == "dictionary_data_invalid"
+    assert exc.value.code == "schedule_source_unavailable"
 
 
-async def test_partial_dictionary_is_not_returned_on_later_page_failure(database, monkeypatch):
+async def test_database_error_returns_schedule_source_unavailable(database, monkeypatch):
     _, sessions = database
-    page = AsyncMock(
-        side_effect=[
-            ([ScheduleGroup(source_id="1", title="ИОП-ИТ-24/1")], "1"),
-            OperationalError("read", {}, Exception("test")),
+    reader = AsyncMock(side_effect=OperationalError("read", {}, Exception("test")))
+    monkeypatch.setattr("app.source.lks_dictionaries.read_dictionary_records", reader)
+    with pytest.raises(ApiError) as exc:
+        await LksDictionarySource(sessions).fetch("groups")
+    assert exc.value.status_code == 503
+    assert exc.value.code == "schedule_source_unavailable"
+    reader.assert_awaited_once()
+
+
+async def test_duplicate_ids_are_rejected(database, monkeypatch):
+    _, sessions = database
+    reader = AsyncMock(
+        return_value=[
+            ScheduleGroup(source_id="1", title="ИОП-ИТ-24/1"),
+            ScheduleGroup(source_id="1", title="Дубль"),
         ]
     )
-    monkeypatch.setattr("app.source.lks_dictionaries.read_dictionary_page", page)
+    monkeypatch.setattr("app.source.lks_dictionaries.read_dictionary_records", reader)
     with pytest.raises(ApiError) as exc:
         await LksDictionarySource(sessions).fetch("groups")
-    assert exc.value.code == "dictionary_source_unavailable"
-    assert page.await_count == 2
-
-
-async def test_repeated_cursor_does_not_loop_forever(database, monkeypatch):
-    _, sessions = database
-    page = AsyncMock(return_value=([ScheduleGroup(source_id="1", title="ИОП-ИТ-24/1")], "1"))
-    monkeypatch.setattr("app.source.lks_dictionaries.read_dictionary_page", page)
-    with pytest.raises(ApiError) as exc:
-        await LksDictionarySource(sessions).fetch("groups")
-    assert exc.value.code == "dictionary_data_invalid"
-    assert page.await_count == 2
+    assert exc.value.status_code == 503
+    assert exc.value.code == "schedule_source_unavailable"
 
 
 async def test_wrong_dictionary_record_is_not_returned(database, monkeypatch):
     _, sessions = database
-    page = AsyncMock(return_value=([ScheduleTeacher(source_id="1", last_name="Тест")], None))
-    monkeypatch.setattr("app.source.lks_dictionaries.read_dictionary_page", page)
+    reader = AsyncMock(return_value=[ScheduleTeacher(source_id="1", last_name="Тест")])
+    monkeypatch.setattr("app.source.lks_dictionaries.read_dictionary_records", reader)
     with pytest.raises(ApiError) as exc:
         await LksDictionarySource(sessions).fetch("groups")
-    assert exc.value.code == "dictionary_data_invalid"
+    assert exc.value.status_code == 503
+    assert exc.value.code == "schedule_source_unavailable"
 
 
 async def test_dictionary_size_limit_never_returns_truncated_success(database):
@@ -136,16 +138,18 @@ async def test_dictionary_size_limit_never_returns_truncated_success(database):
     db.commit()
     with pytest.raises(ApiError) as exc:
         await LksDictionarySource(sessions, max_records=1).fetch("groups")
-    assert exc.value.code == "dictionary_data_invalid"
+    assert exc.value.status_code == 503
+    assert exc.value.code == "schedule_source_unavailable"
 
 
 async def test_slow_database_returns_controlled_timeout(database, monkeypatch):
     _, sessions = database
 
-    async def slow_page(*args, **kwargs):
+    async def slow_read(*args, **kwargs):
         await asyncio.sleep(1)
 
-    monkeypatch.setattr("app.source.lks_dictionaries.read_dictionary_page", slow_page)
+    monkeypatch.setattr("app.source.lks_dictionaries.read_dictionary_records", slow_read)
     with pytest.raises(ApiError) as exc:
         await LksDictionarySource(sessions, timeout_seconds=0.01).fetch("groups")
-    assert exc.value.code == "dictionary_source_unavailable"
+    assert exc.value.status_code == 503
+    assert exc.value.code == "schedule_source_unavailable"

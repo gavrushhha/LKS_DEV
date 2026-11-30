@@ -6,15 +6,16 @@ from sqlalchemy import BigInteger, func, or_, select
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleRoom, ScheduleTeacher
+from app.models.schedule_dictionary import (
+    DICTIONARY_CODE_WHITESPACE,
+    ScheduleDiscipline,
+    ScheduleGroup,
+    ScheduleRoom,
+    ScheduleTeacher,
+)
 
 DictionaryKind = Literal["group", "room", "teacher", "discipline"]
 DictionaryRecord = ScheduleGroup | ScheduleRoom | ScheduleTeacher | ScheduleDiscipline
-# Одинаковое удаление пробельных символов Unicode в SQL и в JSON-ответе (как str.strip).
-DICTIONARY_CODE_WHITESPACE = (
-    " \t\n\r\f\v\x1c\x1d\x1e\x1f\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005"
-    "\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
-)
 
 
 async def read_dictionary_item(
@@ -86,3 +87,33 @@ async def read_dictionary_page(
     has_next = len(rows) > limit
     page = rows[:limit]
     return page, page[-1].source_id if has_next else None
+
+
+async def read_dictionary_records(
+    session: AsyncSession,
+    kind: Literal["group", "room", "teacher"],
+    *,
+    max_records: int = 100_000,
+) -> list[ScheduleGroup | ScheduleRoom | ScheduleTeacher]:
+    """Прочитать весь справочник одним ограниченным запросом для прогрева кэша."""
+    models: dict[str, type[ScheduleGroup | ScheduleRoom | ScheduleTeacher]] = {
+        "group": ScheduleGroup,
+        "room": ScheduleRoom,
+        "teacher": ScheduleTeacher,
+    }
+    if kind not in models:
+        raise ValueError("Неизвестный справочник")
+    if isinstance(max_records, bool) or not isinstance(max_records, int) or max_records < 1:
+        raise ValueError("Допустимый размер справочника должен быть положительным")
+    model = models[kind]
+    numeric_id = sql_cast(model.source_id, BigInteger)
+    statement = (
+        select(model)
+        .order_by(numeric_id, model.source_id)
+        .limit(max_records + 1)
+        .execution_options(yield_per=1000)
+    )
+    return cast(
+        list[ScheduleGroup | ScheduleRoom | ScheduleTeacher],
+        list((await session.scalars(statement)).all()),
+    )

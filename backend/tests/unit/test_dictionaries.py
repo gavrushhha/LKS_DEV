@@ -1,5 +1,6 @@
 """Т5.1: API, кэш и восстановление после сбоев без внешнего Redis."""
 
+import asyncio
 import json
 from unittest.mock import AsyncMock
 
@@ -151,6 +152,26 @@ async def test_source_error_is_not_hidden() -> None:
     service = DictionaryService(DictionaryRepository(source), MemoryCache(), ttl=60)
     with pytest.raises(RuntimeError, match="source unavailable"):
         await service.list_items("groups")
+
+
+async def test_concurrent_cache_miss_reads_source_once() -> None:
+    """Параллельные запросы при пустом кэше не должны создавать лавину запросов в БД."""
+    expected = await MockDictionarySource().fetch("groups")
+    calls = 0
+
+    class SlowSource(MockDictionarySource):
+        async def fetch(self, kind: DictionaryKind) -> list[DictionaryItem]:
+            nonlocal calls
+            calls += 1
+            await asyncio.sleep(0.02)
+            return expected
+
+    cache = MemoryCache()
+    service = DictionaryService(DictionaryRepository(SlowSource()), cache, ttl=60)
+    results = await asyncio.gather(*(service.list_items("groups") for _ in range(10)))
+    assert calls == 1
+    assert len(cache.writes) == 1
+    assert all(result == expected for result in results)
 
 
 def test_dictionary_openapi() -> None:

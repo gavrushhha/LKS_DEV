@@ -42,7 +42,7 @@ async def test_auth_is_checked_before_dictionary_reads(client, monkeypatch, kind
 @pytest.mark.parametrize("kind", ["groups", "teachers", "rooms"])
 async def test_database_failure_is_problem_json(client, monkeypatch, kind):
     source = Mock()
-    source.fetch = AsyncMock(side_effect=ApiError(503, "dictionary_source_unavailable", "Тестовый отказ"))
+    source.fetch = AsyncMock(side_effect=ApiError(503, "schedule_source_unavailable", "Тестовый отказ"))
     cache = Mock()
     cache.read = AsyncMock(return_value=None)
     cache.write = AsyncMock()
@@ -50,7 +50,7 @@ async def test_database_failure_is_problem_json(client, monkeypatch, kind):
     monkeypatch.setitem(app.dependency_overrides, get_dictionary_service, lambda: service)
     response = await client.get(f"/api/v1/dictionaries/{kind}", headers={"Authorization": "Bearer test"})
     assert response.status_code == 503
-    assert response.json()["code"] == "dictionary_source_unavailable"
+    assert response.json()["code"] == "schedule_source_unavailable"
     assert response.json()["trace_id"]
     cache.write.assert_not_awaited()
 
@@ -118,12 +118,12 @@ def test_cache_scope_separates_databases_and_schemas_without_exposing_secrets():
     assert "secret" not in first and "localhost" not in first
 
 
-def test_t2_and_t5_migrations_have_one_merge_head():
+def test_t2_and_t5_migrations_have_single_head():
     config = Config(str(BACKEND / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND / "migrations"))
     revisions = ScriptDirectory.from_config(config)
-    assert revisions.get_heads() == ["20261129_01"]
-    assert set(revisions.get_revision("20261129_01").down_revision) == {"20261127_01", "7b44e6b809df"}
+    assert revisions.get_heads() == ["7b44e6b809df"]
+    assert revisions.get_revision("7b44e6b809df").down_revision == "20261127_01"
 
 
 async def test_lifespan_reuses_pool_and_dictionary_service(monkeypatch):

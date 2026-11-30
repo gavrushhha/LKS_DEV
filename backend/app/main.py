@@ -43,8 +43,24 @@ class LKSApp(FastAPI):
         schema = super().openapi()
         # Успешный ответ /ready возвращается как JSONResponse, несмотря на класс ошибки маршрута.
         schema["paths"]["/ready"]["get"]["responses"]["200"]["content"].pop("application/problem+json", None)
-        # Общий обработчик валидации возвращает 400, поэтому автоматический 422 не описывает Т5.2.
-        schema["paths"]["/api/v1/dictionaries/disciplines"]["get"]["responses"].pop("422", None)
+        # Общий обработчик валидации возвращает 400 вместо стандартного 422 FastAPI.
+        for path_item in schema.get("paths", {}).values():
+            if not isinstance(path_item, dict):
+                continue
+            for method, operation in path_item.items():
+                if method not in {"get", "put", "post", "delete", "options", "head", "patch", "trace"}:
+                    continue
+                responses = operation.get("responses")
+                if not isinstance(responses, dict) or "422" not in responses:
+                    continue
+                responses.pop("422", None)
+                if "400" not in responses:
+                    responses["400"] = {
+                        "description": "Некорректные параметры запроса",
+                        "content": {
+                            "application/problem+json": {"schema": {"$ref": "#/components/schemas/Problem"}}
+                        },
+                    }
         return schema
 
 

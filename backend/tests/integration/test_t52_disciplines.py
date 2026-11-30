@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.core.config import settings
 from app.main import app
 from app.models.schedule_dictionary import ScheduleDiscipline
+from scripts.seed_t52_test_disciplines import seed_test_disciplines
 
 pytestmark = pytest.mark.integration
 BACKEND = Path(__file__).resolve().parents[2]
@@ -38,26 +39,17 @@ async def test_disciplines_postgres_without_redis(monkeypatch):
     engine = create_async_engine(dsn)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     try:
-        async with sessions.begin() as session:
-            await session.execute(delete(ScheduleDiscipline))
-            session.add_all(
-                ScheduleDiscipline(source_id=str(i), title=f"Дисциплина {i}", number=str(i), user_code=None)
-                for i in range(1, 10_001)
+        await seed_test_disciplines(sessions)
+        async with engine.connect() as connection:
+            indexes = set(
+                await connection.scalars(
+                    text(
+                        "SELECT indexname FROM pg_indexes "
+                        "WHERE schemaname = 'education' AND tablename = 'schedule_discipline'"
+                    )
+                )
             )
-            session.add_all(
-                [
-                    ScheduleDiscipline(
-                        source_id="10001", title="История", number="secondary", user_code=" USER-42 "
-                    ),
-                    ScheduleDiscipline(
-                        source_id="10002",
-                        title="Спецсимволы",
-                        number="\u2003A_%/\\B\xa0",
-                        user_code=" \t\xa0\u2003 ",
-                    ),
-                    ScheduleDiscipline(source_id="10003", title="Без кода", number=None, user_code=None),
-                ]
-            )
+            assert {"ix_schedule_discipline_title_trgm", "ix_schedule_discipline_code_trgm"}.issubset(indexes)
         monkeypatch.setattr(settings, "app_env", "dev")
         monkeypatch.setattr(settings, "lks_db_dsn", SecretStr(dsn))
         monkeypatch.setattr(settings, "dictionary_db_schema", "education")
@@ -138,7 +130,7 @@ async def test_disciplines_postgres_without_redis(monkeypatch):
                         patch.setattr(settings, "dictionary_source_timeout_seconds", 0.05)
                         stalled = await client.get("/api/v1/dictionaries/disciplines", headers=headers)
                     assert stalled.status_code == 503
-                    assert stalled.json()["code"] == "dictionary_source_unavailable"
+                    assert stalled.json()["code"] == "schedule_source_unavailable"
                 recovered = await client.get("/api/v1/dictionaries/disciplines", headers=headers)
                 assert recovered.status_code == 200 and len(recovered.json()) == 50
 
@@ -148,7 +140,7 @@ async def test_disciplines_postgres_without_redis(monkeypatch):
                     app.state.dictionary_sessions = async_sessionmaker(unavailable)
                     refused = await client.get("/api/v1/dictionaries/disciplines", headers=headers)
                     assert refused.status_code == 503
-                    assert refused.json()["code"] == "dictionary_source_unavailable"
+                    assert refused.json()["code"] == "schedule_source_unavailable"
                     assert refused.headers["content-type"] == "application/problem+json"
                 finally:
                     app.state.dictionary_sessions = original_sessions
@@ -164,9 +156,11 @@ async def test_disciplines_postgres_without_redis(monkeypatch):
                 finally:
                     app.state.dictionary_sessions = original_sessions
                 assert absent.status_code == 503
-                assert absent.json()["code"] == "dictionary_source_unavailable"
+                assert absent.json()["code"] == "schedule_source_unavailable"
                 assert "missing_t52_audit" not in absent.text
                 recovered = await client.get("/api/v1/dictionaries/disciplines", headers=headers)
                 assert recovered.status_code == 200 and len(recovered.json()) == 50
     finally:
+        async with sessions.begin() as session:
+            await session.execute(delete(ScheduleDiscipline))
         await engine.dispose()

@@ -1011,15 +1011,19 @@ components:
         values:
           type: array
           items: {type: string, example: "5"}
-        pass_value: {type: string, nullable: true}
+        pass_value:
+          anyOf:
+            - {type: string}
+            - {type: "null"}
         brs_thresholds:
-          type: array
-          nullable: true
-          items:
-            type: object
-            properties:
-              min_points: {type: number}
-              grade: {type: string}
+          anyOf:
+            - type: array
+              items:
+                type: object
+                properties:
+                  min_points: {type: number}
+                  grade: {type: string}
+            - {type: "null"}
 
     Statement:
       type: object

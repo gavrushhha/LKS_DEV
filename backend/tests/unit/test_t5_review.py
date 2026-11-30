@@ -86,9 +86,17 @@ def test_all_five_routes_match_reference_contract():
             expected_schema = expected["responses"]["200"]["content"]["application/json"]["schema"]
             assert actual_schema["type"] == expected_schema["type"] == "array"
             assert actual_schema["items"]["$ref"] == expected_schema["items"]["$ref"]
-            for status in ("401", "403", "503"):
-                assert status in expected["responses"]
-                assert "application/problem+json" in operation["responses"][status]["content"]
+            assert set(operation["responses"]) == set(expected["responses"])
+            if endpoint != "disciplines":
+                assert "400" not in operation["responses"]
+            for status, resp in operation["responses"].items():
+                if status != "200":
+                    assert "application/problem+json" in resp["content"]
+
+        for path_item in actual["paths"].values():
+            for op_data in path_item.values():
+                if isinstance(op_data, dict):
+                    assert "422" not in op_data.get("responses", {})
 
         code = contract["components"]["schemas"]["DictionaryItem"]["properties"]["code"]
         actual_code = actual["components"]["schemas"]["DictionaryItem"]["properties"]["code"]
@@ -110,9 +118,13 @@ def test_all_five_routes_match_reference_contract():
         for name in ("q", "limit", "after_id"):
             assert name in parameters and name in expected_parameters
         assert any(item.get("maxLength") == 200 for item in parameters["q"]["schema"]["anyOf"])
-        scale = actual["components"]["schemas"]["GradingScale"]
-        for name in ("pass_value", "brs_thresholds"):
-            assert {"type": "null"} in scale["properties"][name]["anyOf"]
+        for scale_schema in (
+            actual["components"]["schemas"]["GradingScale"],
+            contract["components"]["schemas"]["GradingScale"],
+        ):
+            for name in ("pass_value", "brs_thresholds"):
+                assert "nullable" not in scale_schema["properties"][name]
+                assert {"type": "null"} in scale_schema["properties"][name]["anyOf"]
 
 
 async def test_service_preserves_source_and_does_not_log_query(monkeypatch):

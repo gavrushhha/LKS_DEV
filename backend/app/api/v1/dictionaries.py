@@ -17,10 +17,6 @@ router = APIRouter(
     dependencies=[Depends(require_roles("student", "teacher", "methodist", "curator", "admin"))],
 )
 _DICTIONARY_RESPONSES: dict[int | str, dict[str, Any]] = {
-    400: {
-        "description": "Некорректные параметры запроса",
-        "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
-    },
     401: {
         "description": "Требуется аутентификация",
         "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
@@ -31,6 +27,12 @@ _DICTIONARY_RESPONSES: dict[int | str, dict[str, Any]] = {
     },
     403: {
         "description": "Недостаточно прав для чтения справочников",
+        "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
+    },
+}
+_DISCIPLINE_BAD_REQUEST: dict[int | str, dict[str, Any]] = {
+    400: {
+        "description": "Некорректные параметры запроса",
         "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
     },
 }
@@ -55,6 +57,7 @@ async def list_groups(service: DictionaryServiceDep) -> list[DictionaryItem]:
     response_model_exclude_none=True,
     responses={
         **_DICTIONARY_RESPONSES,
+        **_DISCIPLINE_BAD_REQUEST,
         200: {
             "headers": {
                 "X-Next-Cursor": {

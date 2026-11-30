@@ -5,7 +5,11 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleRoom, ScheduleTeacher
-from app.services.dictionary_read import read_dictionary_item, read_dictionary_page
+from app.repositories.dictionary_read import (
+    read_dictionary_item,
+    read_dictionary_page,
+    read_dictionary_records,
+)
 
 
 @pytest.fixture
@@ -67,3 +71,10 @@ async def test_find_dictionary_item_or_missing(db):
     room = await read_dictionary_item(Adapter(db), "room", "12")
     assert room is not None and room.number == "101"
     assert await read_dictionary_item(Adapter(db), "room", "13") is None
+
+
+async def test_read_dictionary_records_reads_bounded_full_list(db):
+    db.add_all([ScheduleGroup(source_id="10"), ScheduleGroup(source_id="2"), ScheduleGroup(source_id="30")])
+    db.commit()
+    rows = await read_dictionary_records(Adapter(db), "group", max_records=2)
+    assert [row.source_id for row in rows] == ["2", "10", "30"]

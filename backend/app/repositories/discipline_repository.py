@@ -9,9 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.errors import ApiError
 from app.core.logging import get_logger
-from app.models.schedule_dictionary import ScheduleDiscipline
+from app.models.schedule_dictionary import DICTIONARY_CODE_WHITESPACE, ScheduleDiscipline
+from app.repositories.dictionary_read import read_dictionary_page
 from app.schemas.dictionaries import DictionaryItem, DictionaryPage
-from app.services.dictionary_read import DICTIONARY_CODE_WHITESPACE, read_dictionary_page
 
 logger = get_logger(__name__)
 
@@ -52,13 +52,12 @@ class DisciplineRepository:
                             name=record.title.strip(),
                             code=_code(record),
                             source_system="tandem",
-                            extra={"number": record.number} if record.number is not None else {},
                         )
                     )
                 return DictionaryPage(items=items, next_cursor=cursor)
         except (SQLAlchemyError, OSError, TimeoutError) as exc:
             logger.warning("discipline_source_unavailable", error_type=type(exc).__name__)
-            raise ApiError(503, "dictionary_source_unavailable", "Источник дисциплин недоступен") from exc
+            raise ApiError(503, "schedule_source_unavailable", "Источник дисциплин недоступен") from exc
         except (ValidationError, ValueError) as exc:
             logger.warning("discipline_source_data_invalid", error_type=type(exc).__name__)
-            raise ApiError(503, "dictionary_data_invalid", "Некорректные данные дисциплины") from exc
+            raise ApiError(503, "schedule_source_unavailable", "Некорректные данные дисциплины") from exc

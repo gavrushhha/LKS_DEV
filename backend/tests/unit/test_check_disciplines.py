@@ -31,7 +31,7 @@ def test_percentile_uses_nearest_rank_without_mutating_samples():
 @pytest.mark.parametrize(
     "status,payload",
     [
-        (503, {"code": "dictionary_source_unavailable"}),
+        (503, {"code": "schedule_source_unavailable"}),
         (200, [{"id": "1", "name": "Тест", "source_system": "mock"}]),
         (200, {"items": []}),
     ],

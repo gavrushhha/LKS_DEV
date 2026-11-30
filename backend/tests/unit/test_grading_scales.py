@@ -77,7 +77,7 @@ async def test_sqlalchemy_error_returns_problem_json(client, monkeypatch, failur
         "/api/v1/dictionaries/grading-scales", headers={"Authorization": "Bearer test"}
     )
     assert response.status_code == 503
-    assert response.json()["code"] == "grading_scale_source_unavailable"
+    assert response.json()["code"] == "schedule_source_unavailable"
     assert response.json()["trace_id"]
     assert response.headers["content-type"].startswith("application/problem+json")
     assert "sensitive" not in response.text
@@ -95,12 +95,12 @@ async def test_missing_required_database_fields_are_controlled(missing):
     with pytest.raises(ApiError) as exc:
         await GradingScaleRepository(session).list_all()
     assert exc.value.status_code == 503
-    assert exc.value.code == "grading_scale_data_invalid"
+    assert exc.value.code == "schedule_source_unavailable"
 
 
-@pytest.mark.parametrize("points", ["NaN", "Infinity", "-Infinity", "1e400"])
-async def test_nonfinite_brs_threshold_returns_controlled_error(client, monkeypatch, points):
-    """Не отдавать нечисловой JSON-порог из строкового значения JSONB."""
+@pytest.mark.parametrize("points", ["NaN", "Infinity", "-Infinity", "1e400", "60.5", True, False])
+async def test_nonfinite_or_nonnumeric_brs_threshold_returns_controlled_error(client, monkeypatch, points):
+    """Не принимать нечисловой или строковый/булев порог из JSONB."""
     record = {
         "id": "9167180b-d48f-4a43-8c7d-34f1ff25c7ee",
         "name": "Шкала",
@@ -117,5 +117,5 @@ async def test_nonfinite_brs_threshold_returns_controlled_error(client, monkeypa
         "/api/v1/dictionaries/grading-scales", headers={"Authorization": "Bearer test"}
     )
     assert response.status_code == 503
-    assert response.json()["code"] == "grading_scale_data_invalid"
+    assert response.json()["code"] == "schedule_source_unavailable"
     assert response.json()["trace_id"]

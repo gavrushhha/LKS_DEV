@@ -12,10 +12,11 @@ from httpx import ASGITransport, AsyncClient
 from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.config import settings
 from app.main import app
+from scripts.seed_grading_scales import seed_grading_scales
 
 pytestmark = pytest.mark.integration
 BACKEND = Path(__file__).resolve().parents[2]
@@ -24,9 +25,9 @@ ENDPOINT = "/api/v1/dictionaries/grading-scales"
 
 async def test_grading_scales_postgres(monkeypatch):
     """Проверить настоящий HTTP-путь чтения шкал без подмены зависимостей."""
-    dsn = os.environ.get("LKS_T53_TEST_DSN") or os.environ.get("LKS_T51_TEST_DSN", "")
+    dsn = os.environ.get("LKS_T53_TEST_DSN", "")
     if not dsn:
-        pytest.skip("Укажите отдельную LKS_T53_TEST_DSN или LKS_T51_TEST_DSN")
+        pytest.skip("Укажите отдельную LKS_T53_TEST_DSN")
     url = make_url(dsn)
     if url.drivername != "postgresql+asyncpg" or not (url.database or "").endswith("_test"):
         pytest.fail("Разрешена только отдельная PostgreSQL БД с именем *_test")
@@ -46,6 +47,7 @@ async def test_grading_scales_postgres(monkeypatch):
     monkeypatch.setattr(settings, "redis_dsn", SecretStr("redis://127.0.0.1:1/0"))
     monkeypatch.setattr(settings, "tandem_db_dsn", SecretStr(""))
     engine = create_async_engine(dsn)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
     test_scale_id = uuid4()
     delete_test_scale = text("DELETE FROM education.grading_scale WHERE id = :id")
     try:
@@ -54,6 +56,8 @@ async def test_grading_scales_postgres(monkeypatch):
                 assert await connection.scalar(
                     text("SELECT to_regclass(:table)"), {"table": f"education.{table}"}
                 )
+        async with sessions.begin() as session:
+            await seed_grading_scales(session)
         async with app.router.lifespan_context(app):
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
                 assert (await client.get(ENDPOINT)).status_code == 401
@@ -89,7 +93,7 @@ async def test_grading_scales_postgres(monkeypatch):
                     )
                 invalid = await client.get(ENDPOINT, headers=headers)
                 assert invalid.status_code == 503
-                assert invalid.json()["code"] == "grading_scale_data_invalid"
+                assert invalid.json()["code"] == "schedule_source_unavailable"
                 assert invalid.json()["trace_id"]
                 assert invalid.headers["content-type"] == "application/problem+json"
                 async with engine.begin() as connection:
@@ -101,7 +105,7 @@ async def test_grading_scales_postgres(monkeypatch):
                         patch.setattr(settings, "dictionary_source_timeout_seconds", 0.05)
                         stalled = await client.get(ENDPOINT, headers=headers)
                     assert stalled.status_code == 503
-                    assert stalled.json()["code"] == "grading_scale_source_unavailable"
+                    assert stalled.json()["code"] == "schedule_source_unavailable"
                 recovered = await client.get(ENDPOINT, headers=headers)
                 assert recovered.status_code == 200 and recovered.json() == scales
     finally:

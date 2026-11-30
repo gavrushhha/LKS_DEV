@@ -8,12 +8,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.errors import ApiError
 from app.core.logging import get_logger
 from app.models.schedule_dictionary import ScheduleGroup, ScheduleRoom, ScheduleTeacher
+from app.repositories.dictionary_read import DictionaryRecord, read_dictionary_records
 from app.schemas.dictionaries import DictionaryItem, DictionaryKind
-from app.services.dictionary_read import DictionaryKind as LocalDictionaryKind
-from app.services.dictionary_read import DictionaryRecord, read_dictionary_page
 
 logger = get_logger(__name__)
-_KINDS: dict[DictionaryKind, LocalDictionaryKind] = {
+_KINDS: dict[DictionaryKind, str] = {
     "groups": "group",
     "teachers": "teacher",
     "rooms": "room",
@@ -56,7 +55,7 @@ def _item(record: DictionaryRecord) -> DictionaryItem:
 
 
 class LksDictionarySource:
-    """Чтение всех страниц справочника в одной сессии локальной БД ЛКС."""
+    """Чтение полного справочника одним запросом в сессии локальной БД ЛКС."""
 
     def __init__(
         self,
@@ -75,35 +74,27 @@ class LksDictionarySource:
         try:
             async with asyncio.timeout(self._timeout_seconds):
                 async with self._sessions() as session:
+                    rows = await read_dictionary_records(
+                        session,
+                        _KINDS[kind],  # type: ignore[arg-type]
+                        max_records=self._max_records,
+                    )
+                    if len(rows) > self._max_records:
+                        raise ValueError("Справочник превышает допустимый размер")
                     items: list[DictionaryItem] = []
                     seen: set[str] = set()
-                    cursor = None
-                    while True:
-                        rows, next_cursor = await read_dictionary_page(
-                            session, _KINDS[kind], after_id=cursor, limit=200
-                        )
-                        for row in rows:
-                            if not isinstance(row, _MODELS[kind]):
-                                raise ValueError("Запись другого справочника")
-                            item = _item(row)
-                            if item.id in seen:
-                                raise ValueError("Источник вернул повторяющийся ID")
-                            seen.add(item.id)
-                            items.append(item)
-                        if len(items) > self._max_records:
-                            raise ValueError("Справочник превышает допустимый размер")
-                        if next_cursor is None:
-                            return items
-                        if (
-                            not rows
-                            or next_cursor != rows[-1].source_id
-                            or (cursor is not None and int(next_cursor) <= int(cursor))
-                        ):
-                            raise ValueError("Источник вернул некорректный курсор")
-                        cursor = next_cursor
+                    for row in rows:
+                        if not isinstance(row, _MODELS[kind]):
+                            raise ValueError("Запись другого справочника")
+                        item = _item(row)
+                        if item.id in seen:
+                            raise ValueError("Источник вернул повторяющийся ID")
+                        seen.add(item.id)
+                        items.append(item)
+                    return items
         except (SQLAlchemyError, OSError, TimeoutError) as exc:
             logger.warning("dictionary_source_unavailable", dictionary=kind, error_type=type(exc).__name__)
-            raise ApiError(503, "dictionary_source_unavailable", "Источник справочников недоступен") from exc
+            raise ApiError(503, "schedule_source_unavailable", "Источник справочников недоступен") from exc
         except (ValueError, KeyError) as exc:
             logger.warning("dictionary_source_data_invalid", dictionary=kind, error_type=type(exc).__name__)
-            raise ApiError(503, "dictionary_data_invalid", "Некорректные данные справочника") from exc
+            raise ApiError(503, "schedule_source_unavailable", "Некорректные данные справочника") from exc
