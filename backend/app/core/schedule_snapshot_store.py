@@ -14,24 +14,25 @@ logger = get_logger(__name__)
 
 
 class RedisScheduleSnapshotStore:
-    """Сохраняет и читает резервные копии расписания."""
+    """Хранилище резервных копий расписания в Redis."""
 
     def __init__(self, redis: Redis) -> None:
+        """Принять общий клиент Redis."""
         self._redis = redis
 
     async def save(self, cache_key: str, schedule: ScheduleList) -> None:
-        """Сохраняет удачную выборку на настроенный срок."""
+        """Сохранить удачную выборку на настроенный срок."""
         try:
             await self._redis.set(
                 f"snapshot:{cache_key}",
                 schedule.model_dump_json(),
                 ex=settings.schedule_snapshot_ttl_seconds,
             )
-        except RedisError:
-            logger.warning("schedule_snapshot_write_failed")
+        except RedisError as exc:
+            logger.warning("schedule_snapshot_write_failed", error_type=type(exc).__name__)
 
     async def load(self, cache_key: str) -> ScheduleList | None:
-        """Возвращает сохранённую выборку, если её удалось прочитать."""
+        """Вернуть сохранённую выборку, если её удалось прочитать."""
         try:
             payload = await self._redis.get(f"snapshot:{cache_key}")
             if payload is None:
@@ -39,11 +40,11 @@ class RedisScheduleSnapshotStore:
             snapshot = ScheduleList.model_validate_json(payload)
             if "items" in snapshot.model_fields_set:
                 return snapshot
-            logger.warning("schedule_snapshot_invalid")
+            logger.warning("schedule_snapshot_invalid", error_type="ValueError")
             return None
-        except RedisError:
-            logger.warning("schedule_snapshot_read_failed")
+        except RedisError as exc:
+            logger.warning("schedule_snapshot_read_failed", error_type=type(exc).__name__)
             return None
-        except (ValidationError, UnicodeDecodeError):
-            logger.warning("schedule_snapshot_invalid")
+        except (ValidationError, UnicodeDecodeError) as exc:
+            logger.warning("schedule_snapshot_invalid", error_type=type(exc).__name__)
             return None

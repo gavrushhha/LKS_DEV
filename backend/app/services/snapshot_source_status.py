@@ -24,8 +24,8 @@ async def read_snapshot_source_status(
     try:
         async with asyncio.timeout(settings.schedule_source_timeout_seconds):
             published_at = await repository.read_publication_time()
-    except (SQLAlchemyError, OSError, TimeoutError):
-        logger.warning("schedule_snapshot_status_read_failed")
+    except (SQLAlchemyError, OSError, TimeoutError) as exc:
+        logger.warning("schedule_snapshot_status_read_failed", error_type=type(exc).__name__)
         published_at = None
     if published_at is not None:
         if published_at.tzinfo is None:

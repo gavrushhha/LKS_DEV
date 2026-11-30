@@ -35,7 +35,10 @@ async def _sync(*, resume: bool = False) -> None:
         if bounds is None:
             raise ValueError("В источнике нет актуального расписания")
         first_day, day = bounds
-        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        sessions = async_sessionmaker(
+            engine.execution_options(schema_translate_map={"education": settings.schedule_db_schema}),
+            expire_on_commit=False,
+        )
         while day >= first_day:
             start = max(day - timedelta(days=settings.allowed_period_days - 1), first_day)
             scope = f"all:{start.isoformat()}:{day.isoformat()}"

@@ -31,6 +31,7 @@ async def test_read_status_and_ignore_delayed_failure(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     key = f"test:schedule:source-status:{uuid4()}"
+    monkeypatch.setattr(settings, "tandem_mode", "replica")
     monkeypatch.setattr(schedule_source_status_store, "SOURCE_STATUS_KEY", key)
     now = datetime.now(UTC)
     data_as_of = now - timedelta(minutes=10)
@@ -81,7 +82,7 @@ async def test_read_status_and_ignore_delayed_failure(
             recovered = (await client.get(status_url)).json()
             assert recovered["last_error"] is None
             assert "lag_seconds" not in recovered
-            assert "is_stale" not in recovered
+            assert recovered["is_stale"] is True
             older = RedisScheduleSourceStatusStore(redis, key=key, attempted_at=now + timedelta(seconds=3))
             newer = RedisScheduleSourceStatusStore(redis, key=key, attempted_at=now + timedelta(seconds=4))
             await newer.record_attempt(now + timedelta(seconds=4))

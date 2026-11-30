@@ -72,7 +72,10 @@ async def refresh_schedule_once() -> int:
     status = RedisScheduleSourceStatusStore(redis, key=SNAPSHOT_STATUS_KEY, attempted_at=attempted_at)
     try:
         await status.record_attempt(attempted_at)
-        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        sessions = async_sessionmaker(
+            engine.execution_options(schema_translate_map={"education": settings.schedule_db_schema}),
+            expire_on_commit=False,
+        )
         async with sessions() as session:
             result = await session.execute(
                 select(ActiveScheduleSnapshot.scope)

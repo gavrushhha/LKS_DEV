@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import datetime
 
 from redis.asyncio import Redis
 from redis.asyncio.retry import Retry
@@ -17,6 +18,7 @@ from app.schemas.schedule import ScheduleList
 logger = get_logger(__name__)
 SCHEDULE_CACHE_REVISION_KEY = "schedule:cache:revision"
 _REVISION_FIELD = "_schedule_cache_revision"
+_DATA_AS_OF_FIELD = "_schedule_data_as_of"
 _STORE_IF_CURRENT = """
 local current = redis.call('GET', KEYS[2]) or '0'
 if current ~= ARGV[1] then return 0 end
@@ -29,6 +31,7 @@ def create_schedule_cache_redis() -> Redis:
     """Создать клиент для процесса синхронизации; закрыть его в finally вызывающего кода."""
     return Redis.from_url(
         settings.redis_dsn.get_secret_value(),
+        decode_responses=True,
         socket_connect_timeout=0.5,
         socket_timeout=0.5,
         retry=Retry(NoBackoff(), 0),
@@ -72,6 +75,9 @@ class ScheduleCache:
                 result = ScheduleList.model_validate_json(payload, strict=True)
                 if not {"items", "meta"}.issubset(result.model_fields_set):
                     raise ValueError("Неполный ответ в кэше расписания")
+                raw_data_as_of = metadata.get(_DATA_AS_OF_FIELD)
+                if isinstance(raw_data_as_of, str):
+                    result.data_as_of = datetime.fromisoformat(raw_data_as_of)
                 return result
         except (RedisError, ValueError) as exc:
             logger.warning("schedule_cache_read_failed", error_type=type(exc).__name__)
@@ -86,8 +92,11 @@ class ScheduleCache:
                 revision = await self.get_revision()
             if revision is None:
                 return
+            extra_fields: dict[str, str] = {_REVISION_FIELD: revision}
+            if result.data_as_of is not None:
+                extra_fields[_DATA_AS_OF_FIELD] = result.data_as_of.isoformat()
             payload = json.dumps(
-                result.model_dump(mode="json") | {_REVISION_FIELD: revision},
+                result.model_dump(mode="json") | extra_fields,
                 ensure_ascii=False,
                 separators=(",", ":"),
             )
@@ -114,11 +123,17 @@ class ScheduleCache:
                 # Старые записи сразу перестают читаться, даже пока SCAN ещё их обходит.
                 await self._redis.incr(SCHEDULE_CACHE_REVISION_KEY)
                 processed = 0
+                batch: list[str | bytes] = []
                 async for value in self._redis.scan_iter(match="schedule:v1:*", count=200):
                     key = value if isinstance(value, str | bytes) else str(value)
-                    if not await self.invalidate(key):
-                        return False
-                    processed += 1
+                    batch.append(key)
+                    if len(batch) >= 200:
+                        await self._redis.delete(*batch)
+                        processed += len(batch)
+                        batch.clear()
+                if batch:
+                    await self._redis.delete(*batch)
+                    processed += len(batch)
             logger.info("schedule_cache_invalidated", keys_processed=processed)
             return True
         except (RedisError, TimeoutError) as exc:

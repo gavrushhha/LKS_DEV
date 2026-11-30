@@ -64,6 +64,7 @@ services:
       - ./backend/scripts:/app/scripts:ro
     depends_on:
       postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
     command: sh -c "alembic upgrade head && python -m scripts.refresh_schedule"
     restart: unless-stopped
     healthcheck:

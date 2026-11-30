@@ -36,7 +36,10 @@ async def _sync(kind: FilterKind, source_id: int, date_from: date, date_to: date
     redis = create_schedule_cache_redis()
     try:
         await client.connect()
-        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        sessions = async_sessionmaker(
+            engine.execution_options(schema_translate_map={"education": settings.schedule_db_schema}),
+            expire_on_commit=False,
+        )
         async with sessions() as session:
             snapshot_id = await sync_schedule_snapshot(
                 TandemScheduleReader(client),

@@ -231,15 +231,92 @@ async def test_unknown_required_field_is_not_invented(local_source, field):
 
 
 async def test_multiple_references_require_unambiguous_projection(local_source):
-    """Не потерять второго преподавателя при преобразовании в одиночную ссылку."""
+    """Детерминированно агрегировать нескольких преподавателей и группы без ложного 503."""
     db, source = local_source
     snapshot_id = db.query(ActiveScheduleSnapshot).one().snapshot_id
     db.add(SnapshotEntryTeacher(snapshot_id=snapshot_id, entry_id="1", teacher_id="21"))
+    db.add(SnapshotEntryAcademicGroup(snapshot_id=snapshot_id, entry_id="1", group_id="11"))
     db.commit()
-    with pytest.raises(ApiError) as error:
-        await fetch(source)
-    assert error.value.code == "schedule_projection_ambiguous"
-    assert (await fetch(source, teacher_id="20")).items[0].teacher.id == "20"
+    by_teacher = await fetch(source, group_id=None, teacher_id="20")
+    assert by_teacher.items[0].teacher.id == "20"
+    assert by_teacher.items[0].group.id == "10"
+    assert by_teacher.items[0].group.name == "ИОП-ИТ-24/1, ИОП-ИТ-24/2"
+    by_group = await fetch(source, group_id="10")
+    assert by_group.items[0].group.id == "10"
+    assert by_group.items[0].group.name == "ИОП-ИТ-24/1"
+    assert by_group.items[0].teacher.id == "20"
+    assert by_group.items[0].teacher.name == "Иванов Иван, Петрова"
+
+
+async def test_cross_chunk_all_snapshots_and_pair_ordering(local_source):
+    """Склеить соседние 92-дневные снимки all:* на стыке периодов и отсортировать по номеру пары."""
+    db, source = local_source
+    db.query(ActiveScheduleSnapshot).delete()
+    db.commit()
+    first_scope = "all:2026-11-01:2026-11-30"
+    second_scope = "all:2026-12-01:2026-12-31"
+    first_snap = uuid4()
+    second_snap = uuid4()
+    now = datetime(2026, 11, 29, 10, tzinfo=UTC)
+    db.add_all(
+        [
+            ScheduleSnapshot(
+                id=first_snap, scope=first_scope, status="ready", started_at=now, completed_at=now
+            ),
+            ScheduleSnapshot(
+                id=second_snap, scope=second_scope, status="ready", started_at=now, completed_at=now
+            ),
+            ActiveScheduleSnapshot(scope=first_scope, snapshot_id=first_snap),
+            ActiveScheduleSnapshot(scope=second_scope, snapshot_id=second_snap),
+            SnapshotScheduleEntry(
+                snapshot_id=first_snap,
+                source_id="100",
+                lesson_date=date(2026, 11, 30),
+                pair_number=2,
+                week_parity="odd",
+                lesson_type="lecture",
+            ),
+            SnapshotScheduleEntry(
+                snapshot_id=first_snap,
+                source_id="99",
+                lesson_date=date(2026, 11, 30),
+                pair_number=1,
+                week_parity="odd",
+                lesson_type="lecture",
+            ),
+            SnapshotScheduleEntry(
+                snapshot_id=second_snap,
+                source_id="101",
+                lesson_date=date(2026, 12, 1),
+                pair_number=1,
+                week_parity="odd",
+                lesson_type="practice",
+            ),
+        ]
+    )
+    db.flush()
+    for snap, entry_id in ((first_snap, "100"), (first_snap, "99"), (second_snap, "101")):
+        db.add_all(
+            [
+                SnapshotEntryAcademicGroup(snapshot_id=snap, entry_id=entry_id, group_id="10"),
+                SnapshotEntryTeacher(snapshot_id=snap, entry_id=entry_id, teacher_id="20"),
+                SnapshotEntryRoom(snapshot_id=snap, entry_id=entry_id, room_id="30"),
+                SnapshotEntryDiscipline(snapshot_id=snap, entry_id=entry_id, discipline_id="40"),
+            ]
+        )
+    db.commit()
+    page1 = await fetch(source, date_from=date(2026, 11, 30), date_to=date(2026, 12, 1), limit=2)
+    assert [(item.id, item.pair_number) for item in page1.items] == [("99", 1), ("100", 2)]
+    assert page1.meta.next_cursor is not None
+    page2 = await fetch(
+        source,
+        date_from=date(2026, 11, 30),
+        date_to=date(2026, 12, 1),
+        limit=2,
+        cursor=page1.meta.next_cursor,
+    )
+    assert [(item.id, item.pair_number) for item in page2.items] == [("101", 1)]
+    assert page2.meta.next_cursor is None
 
 
 async def test_no_cancelled_history_is_reported_explicitly(local_source):

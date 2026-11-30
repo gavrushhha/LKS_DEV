@@ -8,9 +8,11 @@ from time import monotonic
 import asyncpg  # type: ignore[import-untyped]
 
 from app.core.config import settings
+from app.core.logging import get_logger
 from app.core.schedule_source_status_store import RedisScheduleSourceStatusStore
 from app.schemas.schedule import ScheduleList
 
+logger = get_logger(__name__)
 RECOVERY_DELAY_SECONDS = 30
 SOURCE_UNAVAILABLE_ERRORS = (
     ConnectionError,
@@ -28,9 +30,10 @@ class ScheduleCircuitOpen(ConnectionError):
 
 
 class ScheduleCircuitBreaker:
-    """Управляет паузой и пробным чтением после сбоя Тандема."""
+    """Управление паузой и пробным чтением после сбоя источника расписания."""
 
     def __init__(self, status_store: RedisScheduleSourceStatusStore | None = None) -> None:
+        """Инициализировать circuit breaker с хранилищем статуса источника."""
         self._status_store = status_store
         self._retry_at: float | None = None
         self._probe_in_progress = False
@@ -39,7 +42,7 @@ class ScheduleCircuitBreaker:
         self,
         read_source: Callable[[], Awaitable[ScheduleList]],
     ) -> ScheduleList:
-        """Читает источник, если он доступен или пришло время пробной попытки."""
+        """Прочитать источник, если он доступен или пришло время пробной попытки."""
         is_probe = self._retry_at is not None
 
         if self._retry_at is not None:
@@ -57,6 +60,7 @@ class ScheduleCircuitBreaker:
             failed_at = datetime.now(UTC)
             if is_probe or self._retry_at is None:
                 self._retry_at = monotonic() + RECOVERY_DELAY_SECONDS
+                logger.warning("schedule_circuit_breaker_opened", error_type=type(exc).__name__)
 
             if self._status_store is not None:
                 message = "Источник расписания недоступен"

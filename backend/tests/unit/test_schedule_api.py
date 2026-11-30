@@ -14,6 +14,8 @@ from app.core.deps import User, get_current_user
 from app.core.schedule_cache import SCHEDULE_CACHE_REVISION_KEY, ScheduleCache
 from app.core.schedule_deps import get_schedule_service
 from app.main import app, lifespan
+from app.services.schedule_circuit_breaker import ScheduleCircuitBreaker
+from app.services.schedule_fallback import ScheduleSnapshotStore
 from app.services.schedule_service import ScheduleService
 from app.source.mock.schedule import GROUP_101_ID, MockScheduleSource
 
@@ -31,6 +33,10 @@ def schedule_service(monkeypatch: pytest.MonkeyPatch):
     source = Mock(spec=MockScheduleSource)
     source.fetch = AsyncMock(wraps=MockScheduleSource().fetch)
     service = ScheduleService(source, ScheduleCache(redis))
+    snapshots = AsyncMock(spec=ScheduleSnapshotStore)
+    snapshots.load.return_value = None
+    monkeypatch.setattr(app.state, "schedule_snapshots", snapshots, raising=False)
+    monkeypatch.setattr(app.state, "schedule_breaker", ScheduleCircuitBreaker(), raising=False)
     monkeypatch.setattr(settings, "app_env", "dev")
     previous = app.dependency_overrides.copy()
     app.dependency_overrides[get_schedule_service] = lambda: service
@@ -173,3 +179,24 @@ async def test_filters_reach_source(client: AsyncClient, schedule_service) -> No
     assert args["include_cancelled"] is True
     assert args["lesson_type"] == "lab"
     assert args["limit"] == 1
+
+
+async def test_period_too_long_and_missing_filter_return_spec_error_codes(
+    client: AsyncClient, schedule_service
+) -> None:
+    """Вернуть period_too_long при периоде > 92 дней и missing_filter без фильтров."""
+    too_long = await client.get(
+        "/api/v1/schedule",
+        params=PARAMS | {"date_to": "2027-03-02"},
+        headers=HEADERS,
+    )
+    assert too_long.status_code == 400
+    assert too_long.json()["code"] == "period_too_long"
+
+    no_filter = await client.get(
+        "/api/v1/schedule",
+        params={"date_from": "2026-11-30", "date_to": "2026-12-07"},
+        headers=HEADERS,
+    )
+    assert no_filter.status_code == 400
+    assert no_filter.json()["code"] == "missing_filter"

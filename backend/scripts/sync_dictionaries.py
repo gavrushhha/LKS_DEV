@@ -20,7 +20,10 @@ async def _sync() -> None:
     try:
         await client.connect()
         reader = TandemDictionaryReader(client)
-        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        sessions = async_sessionmaker(
+            engine.execution_options(schema_translate_map={"education": settings.schedule_db_schema}),
+            expire_on_commit=False,
+        )
         async with sessions() as session:
             for kind in ("group", "teacher", "room", "discipline"):
                 cursor = None
