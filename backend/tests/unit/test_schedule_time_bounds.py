@@ -1,6 +1,7 @@
 """Границы времени подтверждённого снимка Т4.1."""
 
 import pytest
+
 from app.core.errors import ApiError
 from app.services.lks_schedule_source import _time
 
