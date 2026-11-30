@@ -4,7 +4,7 @@ import uuid
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import JSON, Boolean, Date, DateTime, ForeignKey, Integer, Numeric, String, Uuid
+from sqlalchemy import JSON, Boolean, Date, DateTime, ForeignKey, Index, Integer, Numeric, String, Uuid, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
@@ -43,6 +43,29 @@ class Grade(Base):
     """Оценка студента по дисциплине и, при наличии, занятию."""
 
     __tablename__ = "grade"
+    __table_args__ = (
+        Index(
+            "uq_grade_with_lesson",
+            "offering_id",
+            "student_id",
+            "lesson_id",
+            "grade_type",
+            unique=True,
+            postgresql_where=text("lesson_id IS NOT NULL"),
+            sqlite_where=text("lesson_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_grade_without_lesson",
+            "offering_id",
+            "student_id",
+            "grade_type",
+            unique=True,
+            postgresql_where=text("lesson_id IS NULL"),
+            sqlite_where=text("lesson_id IS NULL"),
+        ),
+        Index("ix_grade_offering_student", "offering_id", "student_id"),
+        Index("ix_grade_offering_lesson", "offering_id", "lesson_id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     offering_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("education.offering.id"))
