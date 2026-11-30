@@ -16,7 +16,15 @@ from app.core.logging import get_logger
 from app.core.schedule_deps import get_schedule_service
 from app.core.schedule_sort import DEFAULT_SCHEDULE_SORT
 from app.schemas.dictionaries import DICTIONARY_ID_PATTERN
-from app.schemas.schedule import ScheduleByDay, ScheduleDay, ScheduleEntry, ScheduleList, SourceStatus
+from app.schemas.schedule import (
+    RoomBusyInterval,
+    RoomOccupancy,
+    ScheduleByDay,
+    ScheduleDay,
+    ScheduleEntry,
+    ScheduleList,
+    SourceStatus,
+)
 from app.services.schedule_fallback import ScheduleReadResult
 from app.services.schedule_service import ScheduleService
 from app.services.snapshot_source_status import read_snapshot_source_status
@@ -301,10 +309,42 @@ async def get_schedule_entry(
     return result.schedule.items[0]
 
 
-@router.get("/rooms/{room_id}/occupancy", summary="Занятость аудитории за день")
-async def get_room_occupancy(room_id: str, date_: Annotated[date, Query(alias="date")]) -> dict[str, object]:
-    """TODO(T4.3)."""
-    raise NotImplementedError((room_id, date_))
+@router.get(
+    "/rooms/{room_id}/occupancy",
+    response_model=RoomOccupancy,
+    operation_id="getRoomOccupancy",
+    summary="Занятость аудитории за день",
+    description="Только чтение. Свободные пары — незанятые номера из диапазона 1–10 по данным снимка.",
+    response_description="Интервалы занятости",
+    responses=_SCHEDULE_ERRORS,
+)
+async def get_room_occupancy(
+    request: Request,
+    response: Response,
+    room_id: Annotated[str, Path(pattern=DICTIONARY_ID_PATTERN)],
+    date_: Annotated[date, Query(alias="date")],
+    _user: Annotated[User, Depends(require_roles("methodist", "admin"))],
+    service: Annotated[ScheduleService | None, Depends(get_schedule_service)],
+) -> RoomOccupancy:
+    """Получить все занятые интервалы и дополнение номеров пар за один день."""
+    if service is None:
+        raise ApiError(503, "schedule_source_unavailable", "Источник расписания ещё не подключён")
+    try:
+        result = await service.read_occupancy(
+            room_id,
+            date_,
+            snapshots=request.app.state.schedule_snapshots,
+            breaker=request.app.state.schedule_breaker,
+        )
+    except ValueError as exc:
+        raise ApiError(400, "validation_error", "Неверные параметры аудитории", detail=str(exc)) from exc
+    await _set_freshness_header(request, response, result)
+    response.headers["Cache-Control"] = "no-store"
+    busy = [RoomBusyInterval(**item.model_dump()) for item in result.schedule.items]
+    occupied = {item.pair_number for item in busy}
+    return RoomOccupancy(
+        date=date_, busy=busy, free_pairs=[pair for pair in range(1, 11) if pair not in occupied]
+    )
 
 
 @router.get("/bell-schedules", summary="Звонковое расписание")

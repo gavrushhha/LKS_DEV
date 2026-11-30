@@ -47,6 +47,24 @@ class ScheduleList(BaseModel):
     data_as_of: datetime | None = Field(default=None, exclude=True, repr=False)
 
 
+class RoomBusyInterval(BaseModel):
+    """Занятый интервал аудитории из подтверждённого занятия."""
+
+    pair_number: int = Field(ge=1, le=10)
+    starts_at: str | None = None
+    ends_at: str | None = None
+    group: Ref | None = None
+    discipline: Ref | None = None
+
+
+class RoomOccupancy(BaseModel):
+    """Занятость аудитории и незанятые номера пар в диапазоне ТЗ 1–10."""
+
+    date: date
+    busy: list[RoomBusyInterval]
+    free_pairs: list[int]
+
+
 class ScheduleDay(BaseModel):
     """Занятия одного дня в текущей странице расписания."""
 

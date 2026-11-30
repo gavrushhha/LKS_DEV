@@ -319,44 +319,72 @@ paths:
 
   /api/v1/schedule/rooms/{room_id}/occupancy:
     get:
-      tags: [Schedule]
+      tags:
+      - Schedule
+      summary: Занятость аудитории за день
+      description: Только чтение. Свободные пары — незанятые номера из диапазона 1–10
+        по данным снимка.
       operationId: getRoomOccupancy
-      summary: "Занятость аудитории за день"
-      description: "Только чтение. Используется для поиска свободных аудиторий."
+      security:
+      - bearerAuth: []
       parameters:
-        - name: room_id
-          in: path
-          required: true
-          description: "Идентификатор аудитории из /api/v1/dictionaries/rooms (bigint или UUID)"
-          schema:
-            type: string
-            pattern: '^(?:[1-9][0-9]{0,18}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$'
-        - name: date
-          in: query
-          required: true
-          schema: {type: string, format: date}
+      - name: room_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^(?:[1-9][0-9]{0,18}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$
+          title: Room Id
+      - name: date
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date
+          title: Date
       responses:
-        "200":
-          description: "Интервалы занятости"
+        '200':
+          description: Интервалы занятости
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  date: {type: string, format: date}
-                  busy:
-                    type: array
-                    items:
-                      type: object
-                      properties:
-                        pair_number: {type: integer}
-                        starts_at: {type: string, example: "09:00"}
-                        ends_at: {type: string, example: "10:30"}
-                        group: {$ref: "#/components/schemas/Ref"}
-                        discipline: {$ref: "#/components/schemas/Ref"}
-                  free_pairs:
-                    type: array
-                    items: {type: integer}
+                $ref: '#/components/schemas/RoomOccupancy'
+        '400':
+          description: Некорректные параметры расписания
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Расписание обновилось; начните чтение с первой страницы
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '501':
+          description: Запрошенные сведения не поддерживаются источником
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Источник недоступен или данные снимка неполны
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
 
   /api/v1/schedule/bell-schedules:
     get:
@@ -1409,3 +1437,58 @@ components:
       - meta
       title: ScheduleByDay
       description: Страница расписания с группировкой занятий по дням.
+
+    RoomBusyInterval:
+      properties:
+        pair_number:
+          type: integer
+          maximum: 10.0
+          minimum: 1.0
+          title: Pair Number
+        starts_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Starts At
+        ends_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ends At
+        group:
+          anyOf:
+          - $ref: '#/components/schemas/Ref'
+          - type: 'null'
+        discipline:
+          anyOf:
+          - $ref: '#/components/schemas/Ref'
+          - type: 'null'
+      type: object
+      required:
+      - pair_number
+      title: RoomBusyInterval
+      description: Занятый интервал аудитории из подтверждённого занятия.
+
+    RoomOccupancy:
+      properties:
+        date:
+          type: string
+          format: date
+          title: Date
+        busy:
+          items:
+            $ref: '#/components/schemas/RoomBusyInterval'
+          type: array
+          title: Busy
+        free_pairs:
+          items:
+            type: integer
+          type: array
+          title: Free Pairs
+      type: object
+      required:
+      - date
+      - busy
+      - free_pairs
+      title: RoomOccupancy
+      description: Занятость аудитории и незанятые номера пар в диапазоне ТЗ 1–10.
