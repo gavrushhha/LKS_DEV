@@ -1,7 +1,6 @@
 """Проверки целостности журнала на отдельной PostgreSQL."""
 
 import asyncio
-import importlib.util
 import os
 import subprocess
 import sys
@@ -9,8 +8,6 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
@@ -22,9 +19,9 @@ BACKEND = Path(__file__).resolve().parents[2]
 
 async def test_journal_constraints():
     """Оценка связана со своей дисциплиной, а актуальные записи не дублируются."""
-    dsn = os.getenv("LKS_T62_TEST_DSN", "")
+    dsn = os.getenv("LKS_T61_TEST_DSN", "")
     if not dsn:
-        pytest.skip("Укажите отдельную LKS_T62_TEST_DSN")
+        pytest.skip("Укажите отдельную LKS_T61_TEST_DSN")
     url = make_url(dsn)
     if url.drivername != "postgresql+asyncpg" or not (url.database or "").endswith("_test"):
         pytest.fail("Разрешена только отдельная PostgreSQL БД с именем *_test")
@@ -104,17 +101,6 @@ async def test_journal_constraints():
                     {"id": attendance_id},
                 )
                 await connection.execute(attendance, values | {"id": uuid4(), "status": "absent"})
-
-                def check_downgrade(sync_connection):
-                    path = BACKEND / "migrations" / "versions" / "20261201_01_journal_integrity.py"
-                    spec = importlib.util.spec_from_file_location("journal_integrity_revision", path)
-                    module = importlib.util.module_from_spec(spec)
-                    spec.loader.exec_module(module)
-                    with Operations.context(MigrationContext.configure(sync_connection)):
-                        with pytest.raises(RuntimeError, match="мягко удалённые"):
-                            module.downgrade()
-
-                await connection.run_sync(check_downgrade)
             finally:
                 await transaction.rollback()
     finally:

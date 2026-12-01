@@ -11,6 +11,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from app.models.grading_scale import GradingScale
 from app.models.journal import Attendance, Grade, Lesson, Offering
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup
 from scripts.seed_t63_journal import DISCIPLINE_ID, GROUP_ID, LESSON_IDS, OFFERING_ID, STUDENT_IDS
@@ -52,6 +53,14 @@ async def test_journal_seed_can_be_repeated():
                 )
                 == 1
             )
+            offering_scale_id = await connection.scalar(
+                select(Offering.grading_scale_id).where(Offering.id == OFFERING_ID)
+            )
+            five_point_scale_id = await connection.scalar(
+                select(GradingScale.id).where(GradingScale.name == "Пятибалльная")
+            )
+            assert offering_scale_id is not None
+            assert offering_scale_id == five_point_scale_id
             assert (
                 await connection.scalar(
                     select(func.count()).select_from(Offering).where(Offering.id == OFFERING_ID)
@@ -109,3 +118,9 @@ async def test_journal_seed_can_be_repeated():
             )
     finally:
         await engine.dispose()
+
+    for command in (
+        [sys.executable, "-m", "alembic", "downgrade", "base"],
+        [sys.executable, "-m", "alembic", "upgrade", "head"],
+    ):
+        await asyncio.to_thread(subprocess.run, command, cwd=BACKEND, env=env, check=True)

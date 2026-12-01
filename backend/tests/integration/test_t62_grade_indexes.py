@@ -93,13 +93,18 @@ async def test_grade_indexes_on_postgres():
                 for query, expected in (
                     (
                         "EXPLAIN (FORMAT JSON) SELECT * FROM education.grade "
-                        "WHERE offering_id = :offering AND student_id = :student",
+                        "WHERE offering_id = :offering AND student_id = :student AND deleted_at IS NULL",
                         "ix_grade_offering_student",
                     ),
                     (
                         "EXPLAIN (FORMAT JSON) SELECT * FROM education.grade "
-                        "WHERE offering_id = :offering AND lesson_id = :lesson",
+                        "WHERE offering_id = :offering AND lesson_id = :lesson AND deleted_at IS NULL",
                         "ix_grade_offering_lesson",
+                    ),
+                    (
+                        "EXPLAIN (FORMAT JSON) SELECT * FROM education.grade "
+                        "WHERE offering_id = :offering AND grade_type = 'exam' AND deleted_at IS NULL",
+                        "ix_grade_offering_grade_type",
                     ),
                 ):
                     plan = await connection.scalar(text(query), params)
@@ -109,3 +114,9 @@ async def test_grade_indexes_on_postgres():
                 await transaction.rollback()
     finally:
         await engine.dispose()
+
+    for command in (
+        [sys.executable, "-m", "alembic", "downgrade", "7b44e6b809df"],
+        [sys.executable, "-m", "alembic", "upgrade", "head"],
+    ):
+        await asyncio.to_thread(subprocess.run, command, cwd=BACKEND, env=env, check=True)

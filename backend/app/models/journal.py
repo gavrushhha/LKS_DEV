@@ -19,6 +19,7 @@ from sqlalchemy import (
     Uuid,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
@@ -41,7 +42,10 @@ class Lesson(Base):
     """Занятие журнала, при наличии связанное с записью расписания."""
 
     __tablename__ = "lesson"
-    __table_args__ = (UniqueConstraint("id", "offering_id", name="uq_lesson_id_offering"),)
+    __table_args__ = (
+        UniqueConstraint("id", "offering_id", name="uq_lesson_id_offering"),
+        Index("ix_lesson_offering_date_pair", "offering_id", "date", "pair_number"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     offering_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("education.offering.id"))
@@ -85,11 +89,12 @@ class Grade(Base):
         ),
         Index("ix_grade_offering_student", "offering_id", "student_id"),
         Index("ix_grade_offering_lesson", "offering_id", "lesson_id"),
+        Index("ix_grade_offering_grade_type", "offering_id", "grade_type"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     offering_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("education.offering.id"))
-    lesson_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("education.lesson.id"))
+    lesson_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     student_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     value: Mapped[str] = mapped_column(String(10))
     grade_type: Mapped[str] = mapped_column(String(32))
@@ -127,13 +132,16 @@ class Statement(Base):
     """Версия ведомости и сохранённые строки на момент формирования."""
 
     __tablename__ = "statement"
+    __table_args__ = (
+        Index("uq_statement_offering_period_version", "offering_id", "period_id", "version", unique=True),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     offering_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("education.offering.id"))
     period_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     version: Mapped[int] = mapped_column(Integer)
     status: Mapped[str] = mapped_column(String(32))
-    rows: Mapped[list[dict[str, object]]] = mapped_column(JSON)
+    rows: Mapped[list[dict[str, object]]] = mapped_column(JSONB().with_variant(JSON(), "sqlite"))
     pdf_file_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     formed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -143,12 +151,17 @@ class AuditRecord(Base):
     """История изменения сущности журнала."""
 
     __tablename__ = "audit_record"
+    __table_args__ = (Index("ix_audit_record_entity_created_at", "entity", "entity_id", "created_at"),)
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     entity: Mapped[str] = mapped_column(String(64))
     entity_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     action: Mapped[str] = mapped_column(String(32))
     actor_id: Mapped[uuid.UUID] = mapped_column(Uuid)
-    before: Mapped[dict[str, object] | None] = mapped_column(JSON(none_as_null=True))
-    after: Mapped[dict[str, object] | None] = mapped_column(JSON(none_as_null=True))
+    before: Mapped[dict[str, object] | None] = mapped_column(
+        JSONB(none_as_null=True).with_variant(JSON(none_as_null=True), "sqlite")
+    )
+    after: Mapped[dict[str, object] | None] = mapped_column(
+        JSONB(none_as_null=True).with_variant(JSON(none_as_null=True), "sqlite")
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

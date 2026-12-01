@@ -12,6 +12,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.config import settings
+from app.models.grading_scale import GradingScale
 from app.models.journal import Attendance, Grade, Lesson, Offering
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup
 from scripts._common import validate_lks_write_dsn
@@ -92,15 +93,13 @@ async def seed_journal(session: AsyncSession) -> None:
     await session.execute(
         text(
             "CREATE TABLE IF NOT EXISTS lks_test_fixtures.t63_student ("
-            "id uuid PRIMARY KEY, group_id varchar(64) NOT NULL "
-            "REFERENCES education.schedule_group(source_id), name text NOT NULL)"
+            "id uuid PRIMARY KEY, group_id varchar(64) NOT NULL, name text NOT NULL)"
         )
     )
     await session.execute(
         text(
             "CREATE TABLE IF NOT EXISTS lks_test_fixtures.t63_curriculum_unit ("
-            "id uuid PRIMARY KEY, discipline_id varchar(64) NOT NULL "
-            "REFERENCES education.schedule_discipline(source_id))"
+            "id uuid PRIMARY KEY, discipline_id varchar(64) NOT NULL)"
         )
     )
     await session.execute(
@@ -121,6 +120,9 @@ async def seed_journal(session: AsyncSession) -> None:
         {"id": fixture_id("curriculum_unit"), "discipline_id": DISCIPLINE_ID},
     )
     teacher_id = fixture_id("teacher")
+    grading_scale_id = await session.scalar(
+        select(GradingScale.id).where(GradingScale.name == "Пятибалльная")
+    )
     await session.execute(
         insert(Offering)
         .values(
@@ -129,6 +131,7 @@ async def seed_journal(session: AsyncSession) -> None:
             teacher_id=teacher_id,
             group_id=GROUP_ID,
             period_id=fixture_id("period"),
+            grading_scale_id=grading_scale_id,
         )
         .on_conflict_do_nothing(index_elements=["id"])
     )
@@ -169,8 +172,8 @@ async def seed_journal(session: AsyncSession) -> None:
         }
         for index, student_id in enumerate(STUDENT_IDS)
     ]
-    await session.execute(insert(Grade).values(grades).on_conflict_do_nothing(index_elements=["id"]))
-    await session.execute(insert(Attendance).values(attendance).on_conflict_do_nothing(index_elements=["id"]))
+    await session.execute(insert(Grade).values(grades).on_conflict_do_nothing())
+    await session.execute(insert(Attendance).values(attendance).on_conflict_do_nothing())
 
 
 async def _seed() -> None:
