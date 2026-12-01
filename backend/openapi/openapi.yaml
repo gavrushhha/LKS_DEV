@@ -45,105 +45,229 @@ security:
 paths:
   /api/v1/schedule:
     get:
-      tags: [Schedule]
-      operationId: getSchedule
-      summary: "Расписание за период с фильтрами"
-      description: |
-        Только чтение. Обязателен хотя бы один из фильтров group_id, teacher_id, room_id,
-        student_id. Период — не более 92 дней. Студент видит только свои группы,
-        преподаватель — только свои занятия, родитель — данные привязанного ребёнка.
+      tags:
+      - Schedule
+      summary: Расписание за период
+      description: 'Чтение расписания из опубликованных снимков T2 через кэш T3. Нужен хотя бы один фильтр group_id,
+        teacher_id, room_id, student_id. Фильтры объединяются через И. Для T2 используются числовые ID, для dev-заглушки
+        — UUID. Обе даты включены, период до 92 дней.
 
-        Данные отдаются из кэша ЛКС; актуальность — не более 60 секунд от момента чтения
-        источника. Если источник недоступен, ответ отдаётся из последнего успешного снимка
-        с заголовком X-Data-Stale: true.
-        Повторный запрос может передать ETag в If-None-Match; при совпадении ответ — 304.
-        Служебное время чтения source.fetched_at не влияет на ETag.
-        Пока свежая выборка есть в кэше, источник повторно не читается. После истечения
-        срока кэша или при его недоступности источник читается для проверки актуальности.
+
+        Сортировка по умолчанию date,pair_number. Допускаются date и pair_number, каждое поле один раз. Префикс "-"
+        означает убывание. Для сортировки только по паре дата добавляется как дополнительное поле. ID занятия задаёт
+        устойчивый порядок при равенстве полей. Курсор привязан к фильтрам, сортировке и версиям всех снимков выборки.
+        После смены снимка — 409.
+
+
+        view=flat возвращает занятия в items. view=by_day возвращает в items группы {date, items}. limit считает занятия;
+        день может продолжаться на следующей странице. Порядок дней соответствует первому появлению даты в отсортированной
+        странице. Для продолжения передайте meta.next_cursor с прежними фильтрами и сортировкой. При пустом результате
+        items: [].
+
+
+        ETag учитывает представление ответа; If-None-Match при совпадении даёт 304 без тела. Служебное source.fetched_at
+        не влияет на ETag. Источник не читается при попадании в свежий кэш. После промаха кэша данные перепроверяются.
+        Сохраняются правила X-Data-Stale из T3.
+
+
+        Студент читает свои группы, преподаватель — свои занятия, родитель — ребёнка. Без подтверждённых связей — 403. T2 не хранит историю
+        удалённых отменённых занятий: include_cancelled=true возвращает 501. В dev-заглушке, содержащей такие данные,
+        параметр поддержан.'
+      operationId: getSchedule
+      security:
+      - bearerAuth: []
       parameters:
-        - name: If-None-Match
-          in: header
-          description: "ETag предыдущего ответа, список ETag или *"
-          schema: {type: string}
-        - name: group_id
-          in: query
-          description: "Идентификатор группы из /api/v1/dictionaries/groups (bigint или UUID)"
-          schema:
+      - name: date_from
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date
+          title: Date From
+      - name: date_to
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date
+          title: Date To
+      - name: group_id
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^(?:[1-9][0-9]{0,18}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$
+        description: 'ID источника: числовая строка для T2 или UUID dev-заглушки'
+      - name: teacher_id
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^(?:[1-9][0-9]{0,18}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$
+        description: 'ID источника: числовая строка для T2 или UUID dev-заглушки'
+      - name: room_id
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^(?:[1-9][0-9]{0,18}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$
+        description: 'ID источника: числовая строка для T2 или UUID dev-заглушки'
+      - name: student_id
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^(?:[1-9][0-9]{0,18}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$
+        description: 'ID источника: числовая строка для T2 или UUID dev-заглушки'
+      - name: lesson_type
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - lecture
+            - practice
+            - lab
+            - seminar
+            - exam
+            - consultation
+            - other
             type: string
-            pattern: '^(?:[1-9][0-9]{0,18}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$'
-        - name: teacher_id
-          in: query
-          description: "Идентификатор преподавателя из /api/v1/dictionaries/teachers (bigint или UUID)"
-          schema:
-            type: string
-            pattern: '^(?:[1-9][0-9]{0,18}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$'
-        - name: room_id
-          in: query
-          description: "Идентификатор аудитории из /api/v1/dictionaries/rooms (bigint или UUID)"
-          schema:
-            type: string
-            pattern: '^(?:[1-9][0-9]{0,18}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$'
-        - name: student_id
-          in: query
-          schema: {type: string, format: uuid}
-        - name: date_from
-          in: query
-          required: true
-          schema: {type: string, format: date}
-        - name: date_to
-          in: query
-          required: true
-          schema: {type: string, format: date}
-        - name: lesson_type
-          in: query
-          description: "Фильтр по виду занятия"
-          schema:
-            type: string
-            enum: [lecture, practice, lab, seminar, exam, consultation, other]
-        - name: include_cancelled
-          in: query
-          description: "Включать отменённые в источнике занятия"
-          schema: {type: boolean, default: false}
-        - name: view
-          in: query
-          description: "Представление ответа"
-          schema:
-            type: string
-            enum: [flat, by_day]
-            default: flat
+          - type: 'null'
+          title: Lesson Type
+      - name: include_cancelled
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Include Cancelled
+        description: Добавить отменённые занятия; T2 без истории отмен возвращает 501
+      - name: view
+        in: query
+        required: false
+        schema:
+          enum:
+          - flat
+          - by_day
+          type: string
+          default: flat
+          title: View
+        description: flat — занятия; by_day — группы занятий страницы по датам
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+          title: Limit
+        description: Количество занятий на странице
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 2048
+          - type: 'null'
+          title: Cursor
+        description: Курсор следующей страницы с прежними фильтрами и сортировкой
+      - name: sort
+        in: query
+        required: false
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 32
+          default: date,pair_number
+          title: Sort
+        description: Одно или два разных поля date, pair_number; префикс "-" — по убыванию
+      - name: if-none-match
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: If-None-Match
+        description: ETag предыдущего ответа, список ETag или *
       responses:
-        "200":
-          description: "Список занятий"
-          headers:
-            ETag:
-              schema: {type: string}
-            Cache-Control:
-              schema: {type: string, example: "private, no-cache"}
-            X-Data-Stale:
-              description: "true, если источник недоступен и данные из снимка"
-              schema: {type: string, enum: ["true", "false"]}
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  items:
-                    type: array
-                    items: {$ref: "#/components/schemas/ScheduleEntry"}
-                  meta: {$ref: "#/components/schemas/PageMeta"}
-        "304":
-          description: "Расписание не изменилось; тело ответа отсутствует"
+                anyOf:
+                - $ref: '#/components/schemas/ScheduleList'
+                - $ref: '#/components/schemas/ScheduleByDay'
+                title: Response Getschedule
           headers:
             ETag:
-              schema: {type: string}
+              schema:
+                type: string
             Cache-Control:
-              schema: {type: string, example: "private, no-cache"}
+              schema:
+                type: string
             X-Data-Stale:
-              schema: {type: string, enum: ["true", "false"]}
-        "400": {$ref: "#/components/responses/BadRequest"}
-        "401": {$ref: "#/components/responses/Unauthorized"}
-        "403": {$ref: "#/components/responses/Forbidden"}
-        "503": {$ref: "#/components/responses/SourceUnavailable"}
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+        '400':
+          description: Некорректные параметры расписания
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Расписание обновилось; начните чтение с первой страницы
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '501':
+          description: Запрошенные сведения не поддерживаются источником
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Источник недоступен или данные снимка неполны
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '304':
+          description: Расписание не изменилось
+          headers:
+            ETag:
+              schema:
+                type: string
+            Cache-Control:
+              schema:
+                type: string
+            X-Data-Stale:
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
 
   /api/v1/schedule/entries/{entry_id}:
     get:
@@ -155,70 +279,162 @@ paths:
         - name: entry_id
           in: path
           required: true
-          schema: {type: string}
+          schema: {type: string, minLength: 1, maxLength: 64}
       responses:
         "200":
           description: "Занятие"
           content:
             application/json:
               schema: {$ref: "#/components/schemas/ScheduleEntry"}
-        "404": {$ref: "#/components/responses/NotFound"}
+          headers:
+            Cache-Control:
+              schema: {type: string}
+            X-Data-Stale:
+              schema: {type: string, enum: ['true', 'false']}
+        "400":
+          description: "Некорректные параметры расписания"
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
+        "401":
+          description: "Требуется аутентификация"
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
+        "403":
+          description: "Недостаточно прав"
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
+        "404":
+          description: "Занятие не найдено"
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
+        "503":
+          description: "Источник недоступен или данные снимка неполны"
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
 
   /api/v1/schedule/rooms/{room_id}/occupancy:
     get:
-      tags: [Schedule]
+      tags:
+      - Schedule
+      summary: Занятость аудитории за день
+      description: Только чтение. Свободные пары — незанятые номера из диапазона 1–10
+        по данным снимка.
       operationId: getRoomOccupancy
-      summary: "Занятость аудитории за день"
-      description: "Только чтение. Используется для поиска свободных аудиторий."
+      security:
+      - bearerAuth: []
       parameters:
-        - name: room_id
-          in: path
-          required: true
-          description: "Идентификатор аудитории из /api/v1/dictionaries/rooms (bigint или UUID)"
-          schema:
-            type: string
-            pattern: '^(?:[1-9][0-9]{0,18}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$'
-        - name: date
-          in: query
-          required: true
-          schema: {type: string, format: date}
+      - name: room_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^(?:[1-9][0-9]{0,18}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$
+          title: Room Id
+      - name: date
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date
+          title: Date
       responses:
-        "200":
-          description: "Интервалы занятости"
+        '200':
+          description: Интервалы занятости
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+            X-Data-Stale:
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  date: {type: string, format: date}
-                  busy:
-                    type: array
-                    items:
-                      type: object
-                      properties:
-                        pair_number: {type: integer}
-                        starts_at: {type: string, example: "09:00"}
-                        ends_at: {type: string, example: "10:30"}
-                        group: {$ref: "#/components/schemas/Ref"}
-                        discipline: {$ref: "#/components/schemas/Ref"}
-                  free_pairs:
-                    type: array
-                    items: {type: integer}
+                $ref: '#/components/schemas/RoomOccupancy'
+        '400':
+          description: Некорректные параметры расписания
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Аудитория не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Источник недоступен или данные снимка неполны
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
 
   /api/v1/schedule/bell-schedules:
     get:
-      tags: [Schedule]
+      tags:
+      - Schedule
+      summary: Звонковое расписание
+      description: Уникальные интервалы пар из загруженного расписания ЛКС, без выдуманных
+        пропущенных пар.
       operationId: listBellSchedules
-      summary: "Звонковое расписание"
-      description: "Только чтение: наборы пар с временем начала и окончания из источника."
+      security:
+      - bearerAuth: []
       responses:
-        "200":
-          description: "Список звонковых расписаний"
+        '200':
+          description: Список звонковых расписаний
+          headers:
+            Cache-Control:
+              schema: {type: string}
+            X-Data-Stale:
+              schema: {type: string, enum: ['true', 'false']}
           content:
             application/json:
               schema:
+                items:
+                  $ref: '#/components/schemas/BellSchedule'
                 type: array
-                items: {$ref: "#/components/schemas/BellSchedule"}
+                title: Response Listbellschedules
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Источник недоступен или данные снимка неполны
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
 
   /api/v1/schedule/source-status:
     get:
@@ -828,55 +1044,104 @@ components:
           additionalProperties: {type: string}
 
     PageMeta:
-      type: object
       properties:
-        next_cursor: {type: string, nullable: true}
-        total: {type: integer, nullable: true}
-        limit: {type: integer, example: 50}
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+        total:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Total
+        limit:
+          type: integer
+          maximum: 200.0
+          minimum: 1.0
+          title: Limit
+          default: 50
+      type: object
+      title: PageMeta
 
     ScheduleEntry:
-      type: object
-      readOnly: true
-      required: [id, date, pair_number, group, discipline, teacher]
       properties:
         id:
           type: string
-          description: "Идентификатор занятия в источнике, используется как есть"
-        date: {type: string, format: date}
-        pair_number: {type: integer, minimum: 1, maximum: 10}
-        starts_at: {type: string, example: "09:00"}
-        ends_at: {type: string, example: "10:30"}
+          title: Id
+        date:
+          type: string
+          format: date
+          title: Date
+        pair_number:
+          type: integer
+          maximum: 10.0
+          minimum: 1.0
+          title: Pair Number
+        starts_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Starts At
+        ends_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ends At
         week_parity:
           type: string
-          enum: [odd, even, every]
-          description: "Чётность недели"
+          enum:
+          - odd
+          - even
+          - every
+          title: Week Parity
+          default: every
         lesson_type:
-          type: string
-          enum: [lecture, practice, lab, seminar, exam, consultation, other]
-        discipline: {$ref: "#/components/schemas/Ref"}
-        group: {$ref: "#/components/schemas/Ref"}
-        teacher: {$ref: "#/components/schemas/Ref"}
-        room: {$ref: "#/components/schemas/Ref"}
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Lesson Type
+        discipline:
+          anyOf:
+          - $ref: '#/components/schemas/Ref'
+          - type: 'null'
+        group:
+          anyOf:
+          - $ref: '#/components/schemas/Ref'
+          - type: 'null'
+        teacher:
+          anyOf:
+          - $ref: '#/components/schemas/Ref'
+          - type: 'null'
+        room:
+          anyOf:
+          - $ref: '#/components/schemas/Ref'
+          - type: 'null'
         subgroup:
-          type: integer
-          nullable: true
-          description: "Номер подгруппы, если занятие для части группы"
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Subgroup
         is_cancelled:
           type: boolean
-          description: "Признак отмены в источнике"
-        cancellation_reason: {type: string, nullable: true}
+          title: Is Cancelled
+          default: false
+        cancellation_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cancellation Reason
         source:
-          type: object
-          properties:
-            system: {type: string, example: tandem}
-            updated_at:
-              type: string
-              format: date-time
-              description: "Время изменения записи в источнике"
-            fetched_at:
-              type: string
-              format: date-time
-              description: "Время чтения записи ЛКС"
+          $ref: '#/components/schemas/SourceInfo'
+          default:
+            system: tandem
+      type: object
+      required:
+      - id
+      - date
+      - pair_number
+      title: ScheduleEntry
+      description: Занятие расписания — read-only проекция источника.
 
     SourceStatus:
       type: object
@@ -892,19 +1157,48 @@ components:
         source_schema_version: {type: string, nullable: true}
         last_error: {type: string, nullable: true}
 
-    BellSchedule:
-      type: object
+    BellPair:
       properties:
-        id: {type: string}
-        name: {type: string}
+        number:
+          type: integer
+          maximum: 10.0
+          minimum: 1.0
+          title: Number
+        starts_at:
+          type: string
+          pattern: ^(?:[01][0-9]|2[0-3]):[0-5][0-9]$
+          title: Starts At
+        ends_at:
+          type: string
+          pattern: ^(?:[01][0-9]|2[0-3]):[0-5][0-9]$
+          title: Ends At
+      type: object
+      required:
+      - number
+      - starts_at
+      - ends_at
+      title: BellPair
+      description: Подтверждённые номер пары и время из загруженных занятий.
+    BellSchedule:
+      properties:
+        id:
+          type: string
+          title: Id
+        name:
+          type: string
+          title: Name
         pairs:
-          type: array
           items:
-            type: object
-            properties:
-              number: {type: integer}
-              starts_at: {type: string, example: "09:00"}
-              ends_at: {type: string, example: "10:30"}
+            $ref: '#/components/schemas/BellPair'
+          type: array
+          title: Pairs
+      type: object
+      required:
+      - id
+      - name
+      - pairs
+      title: BellSchedule
+      description: Набор уникальных интервалов пар из опубликованного расписания ЛКС.
 
     Offering:
       type: object
@@ -1121,10 +1415,144 @@ components:
           additionalProperties: true
 
     Ref:
-      type: object
       properties:
         id:
           type: string
-          description: "Идентификатор сущности: bigint Тандема строкой или UUID."
-          pattern: '^(?:[1-9][0-9]{0,18}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$'
-        name: {type: string}
+          pattern: ^(?:[1-9][0-9]{0,18}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$
+          title: Id
+        name:
+          type: string
+          title: Name
+      type: object
+      required:
+      - id
+      - name
+      title: Ref
+
+
+    SourceInfo:
+      properties:
+        system:
+          type: string
+          title: System
+          default: tandem
+        updated_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Updated At
+        fetched_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Fetched At
+      type: object
+      title: SourceInfo
+      description: Сведения об источнике и времени чтения записи расписания.
+
+    ScheduleList:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/ScheduleEntry'
+          type: array
+          title: Items
+          default: []
+        meta:
+          $ref: '#/components/schemas/PageMeta'
+          default:
+            limit: 50
+      type: object
+      title: ScheduleList
+      description: Страница занятий расписания с метаданными пагинации.
+
+    ScheduleDay:
+      properties:
+        date:
+          type: string
+          format: date
+          title: Date
+        items:
+          items:
+            $ref: '#/components/schemas/ScheduleEntry'
+          type: array
+          title: Items
+      type: object
+      required:
+      - date
+      - items
+      title: ScheduleDay
+      description: Занятия одного дня в текущей странице расписания.
+
+    ScheduleByDay:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/ScheduleDay'
+          type: array
+          title: Items
+        meta:
+          $ref: '#/components/schemas/PageMeta'
+      type: object
+      required:
+      - items
+      - meta
+      title: ScheduleByDay
+      description: Страница расписания с группировкой занятий по дням.
+
+    RoomBusyInterval:
+      properties:
+        pair_number:
+          type: integer
+          maximum: 10.0
+          minimum: 1.0
+          title: Pair Number
+        starts_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Starts At
+        ends_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ends At
+        group:
+          anyOf:
+          - $ref: '#/components/schemas/Ref'
+          - type: 'null'
+        discipline:
+          anyOf:
+          - $ref: '#/components/schemas/Ref'
+          - type: 'null'
+      type: object
+      required:
+      - pair_number
+      title: RoomBusyInterval
+      description: Занятый интервал аудитории из подтверждённого занятия.
+
+    RoomOccupancy:
+      properties:
+        date:
+          type: string
+          format: date
+          title: Date
+        busy:
+          items:
+            $ref: '#/components/schemas/RoomBusyInterval'
+          type: array
+          title: Busy
+        free_pairs:
+          items:
+            type: integer
+          type: array
+          title: Free Pairs
+      type: object
+      required:
+      - date
+      - busy
+      - free_pairs
+      title: RoomOccupancy
+      description: Занятость аудитории и незанятые номера пар в диапазоне ТЗ 1–10.

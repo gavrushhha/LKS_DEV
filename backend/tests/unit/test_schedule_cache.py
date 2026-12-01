@@ -62,6 +62,7 @@ def test_key_is_stable_and_shared_across_users_in_same_access_scope() -> None:
         ("lesson_type", "lab"),
         ("include_cancelled", True),
         ("view", "by_day"),
+        ("sort", "date,-pair_number"),
         ("limit", 1),
         ("cursor", "mock-001"),
     ],

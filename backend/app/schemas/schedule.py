@@ -1,9 +1,9 @@
 """Схемы расписания (ТЗ, 4.3)."""
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 from app.core.config import settings
@@ -17,13 +17,22 @@ class SourceInfo(BaseModel):
     updated_at: datetime | None = None
     fetched_at: datetime | None = None
 
+    @field_validator("updated_at", mode="after")
+    @classmethod
+    def confirm_update_timezone(cls, value: datetime | None) -> datetime | None:
+        """Нормализовать дату источника, включая ответы из прежнего кэша."""
+        if value is None or value.utcoffset() is not None:
+            return value
+        offset = settings.tandem_source_utc_offset_minutes
+        return None if offset is None else value.replace(tzinfo=timezone(timedelta(minutes=offset)))
+
 
 class ScheduleEntry(BaseModel):
     """Занятие расписания — read-only проекция источника."""
 
     id: str
     date: date
-    pair_number: int
+    pair_number: int = Field(ge=1, le=10)
     starts_at: str | None = None
     ends_at: str | None = None
     week_parity: Literal["odd", "even", "every"] = "every"
@@ -37,6 +46,13 @@ class ScheduleEntry(BaseModel):
     cancellation_reason: str | None = None
     source: SourceInfo = SourceInfo()
 
+    @model_validator(mode="after")
+    def validate_interval(self) -> "ScheduleEntry":
+        """Отклонить некорректный интервал, в том числе из прежнего кэша."""
+        if self.starts_at is not None and self.ends_at is not None and self.starts_at >= self.ends_at:
+            raise ValueError("Окончание занятия должно быть позже начала")
+        return self
+
 
 class ScheduleList(BaseModel):
     """Страница занятий расписания с метаданными пагинации."""
@@ -45,6 +61,61 @@ class ScheduleList(BaseModel):
     meta: PageMeta = PageMeta()
     # Подтверждённое время актуальности. Нужно для статуса источника.
     data_as_of: datetime | None = Field(default=None, exclude=True, repr=False)
+
+
+class BellPair(BaseModel):
+    """Подтверждённые номер пары и время из загруженных занятий."""
+
+    number: int = Field(ge=1, le=10)
+    starts_at: str = Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+    ends_at: str = Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+
+    @model_validator(mode="after")
+    def validate_interval(self) -> "BellPair":
+        """Проверить положительную длительность пары в пределах суток."""
+        if self.starts_at >= self.ends_at:
+            raise ValueError("Окончание пары должно быть позже начала")
+        return self
+
+
+class BellSchedule(BaseModel):
+    """Набор уникальных интервалов пар из опубликованного расписания ЛКС."""
+
+    id: str
+    name: str
+    pairs: list[BellPair]
+
+
+class RoomBusyInterval(BaseModel):
+    """Занятый интервал аудитории из подтверждённого занятия."""
+
+    pair_number: int = Field(ge=1, le=10)
+    starts_at: str | None = None
+    ends_at: str | None = None
+    group: Ref | None = None
+    discipline: Ref | None = None
+
+
+class RoomOccupancy(BaseModel):
+    """Занятость аудитории и незанятые номера пар в диапазоне ТЗ 1–10."""
+
+    date: date
+    busy: list[RoomBusyInterval]
+    free_pairs: list[int]
+
+
+class ScheduleDay(BaseModel):
+    """Занятия одного дня в текущей странице расписания."""
+
+    date: date
+    items: list[ScheduleEntry]
+
+
+class ScheduleByDay(BaseModel):
+    """Страница расписания с группировкой занятий по дням."""
+
+    items: list[ScheduleDay]
+    meta: PageMeta
 
 
 def _stored_timestamp(fields: dict[str, str], name: str) -> datetime | None:

@@ -13,8 +13,10 @@ from pydantic import BaseModel, StrictInt, StrictStr, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import settings
+from app.core.deps import User
 from app.core.errors import ApiError
 from app.core.logging import get_logger
+from app.core.schedule_sort import DEFAULT_SCHEDULE_SORT, parse_schedule_sort
 from app.models.schedule_snapshot import SnapshotScheduleEntry
 from app.repositories.schedule_repository import ScheduleRepository
 from app.schemas.common import PageMeta, Ref
@@ -29,6 +31,7 @@ class _Cursor(BaseModel):
 
     snapshot_id: UUID
     snapshot_ids: tuple[UUID, ...] = ()
+    coverage: StrictStr | None = None
     day: date
     pair_number: StrictInt
     entry_id: StrictStr
@@ -49,8 +52,15 @@ def _decode_cursor(value: str, selection: str) -> _Cursor:
         raise ValueError("Курсор не принадлежит этой выборке расписания") from exc
 
 
+def _is_source_id(value: str) -> bool:
+    """Проверить исходный положительный числовой идентификатор Т2."""
+    return value.isascii() and value.isdecimal() and 0 < int(value) < 2**63 and str(int(value)) == value
+
+
 def _time(minutes: int | None) -> str | None:
     """Преобразовать подтверждённые минуты от полуночи во время занятия."""
+    if minutes is not None and not 0 <= minutes < 1440:
+        raise ApiError(503, "schedule_data_incomplete", "Некорректное время занятия в снимке")
     return None if minutes is None else f"{minutes // 60:02d}:{minutes % 60:02d}"
 
 
@@ -88,6 +98,8 @@ def _entry(
     room_id: str | None,
 ) -> ScheduleEntry:
     """Собрать ответ только из подтверждённых полей Т2."""
+    # По контракту OpenAPI (ScheduleEntry) week_parity и pair_number (1..10) обязательны;
+    # не выдумываем отсутствующие в Т2 значения, а возвращаем явную ошибку неполноты данных.
     parity: Literal["odd", "even", "every"]
     if row.week_parity == "odd":
         parity = "odd"
@@ -96,15 +108,31 @@ def _entry(
     elif row.week_parity == "every":
         parity = "every"
     else:
+        logger.warning(
+            "schedule_entry_data_incomplete",
+            entry_id=row.source_id,
+            field="week_parity",
+            value=row.week_parity,
+        )
         raise ApiError(503, "schedule_data_incomplete", "В Т2 не определено чередование недель занятия")
-    if row.pair_number is None:
-        raise ApiError(503, "schedule_data_incomplete", "В Т2 не определён номер пары")
+    if row.pair_number is None or not 1 <= row.pair_number <= 10:
+        logger.warning(
+            "schedule_entry_data_incomplete",
+            entry_id=row.source_id,
+            field="pair_number",
+            value=row.pair_number,
+        )
+        raise ApiError(503, "schedule_data_incomplete", "В Т2 не определён допустимый номер пары")
+    starts_at = _time(row.start_minutes)
+    ends_at = _time(row.end_minutes)
+    if starts_at is not None and ends_at is not None and starts_at >= ends_at:
+        raise ApiError(503, "schedule_data_incomplete", "Окончание занятия должно быть позже начала")
     return ScheduleEntry(
         id=row.source_id,
         date=row.lesson_date,
         pair_number=row.pair_number,
-        starts_at=_time(row.start_minutes),
-        ends_at=_time(row.end_minutes),
+        starts_at=starts_at,
+        ends_at=ends_at,
         week_parity=parity,
         lesson_type=row.lesson_type,
         discipline=_reference(links, "discipline"),
@@ -124,6 +152,61 @@ class LksScheduleSource:
         """Принять репозиторий общего пула БД ЛКС."""
         self._repository = repository
 
+    async def room_exists(self, room_id: str) -> bool:
+        """Проверить аудиторию, не превращая отказ базы в ответ «не найдена»."""
+        if not _is_source_id(room_id):
+            raise ValueError("Для Т2 нужен исходный числовой ID, а не UUID заглушки")
+        try:
+            async with asyncio.timeout(settings.schedule_source_timeout_seconds):
+                return await self._repository.room_exists(room_id)
+        except (SQLAlchemyError, OSError, TimeoutError) as exc:
+            logger.warning("schedule_lks_room_read_failed", error_type=type(exc).__name__)
+            raise ApiError(503, "schedule_source_unavailable", "БД ЛКС недоступна") from exc
+
+    async def fetch_entry(self, entry_id: str, *, user: User | None = None) -> ScheduleList:
+        """Получить одно занятие и время публикации через штатный маппинг Т2."""
+        try:
+            async with asyncio.timeout(settings.schedule_source_timeout_seconds):
+                page = (
+                    await self._repository.read_entry(entry_id, user=user)
+                    if user
+                    else await self._repository.read_entry(entry_id)
+                )
+        except (SQLAlchemyError, OSError, TimeoutError) as exc:
+            logger.warning("schedule_lks_entry_read_failed", error_type=type(exc).__name__)
+            raise ApiError(503, "schedule_source_unavailable", "БД ЛКС недоступна") from exc
+        if page is None:
+            raise ApiError(503, "schedule_snapshot_missing", "В БД ЛКС ещё нет опубликованного снимка")
+        fetched_at = datetime.now(UTC)
+        group_id = None
+        teacher_id = None
+        if user is not None:
+            if {"student", "curator"}.intersection(user.roles):
+                group_id = next(
+                    (
+                        link.source_id
+                        for link in page.links
+                        if link.kind == "academic_group" and link.source_id in user.schedule_group_ids
+                    ),
+                    None,
+                )
+            if "teacher" in user.roles and user.schedule_teacher_id is not None:
+                teacher_id = next(
+                    (
+                        link.source_id
+                        for link in page.links
+                        if link.kind == "teacher" and link.source_id == user.schedule_teacher_id
+                    ),
+                    None,
+                )
+        return ScheduleList(
+            items=[
+                _entry(row, list(page.links), fetched_at, group_id, teacher_id, None) for row in page.entries
+            ],
+            meta=PageMeta(limit=1),
+            data_as_of=page.completed_at,
+        )
+
     async def fetch(
         self,
         *,
@@ -137,6 +220,7 @@ class LksScheduleSource:
         include_cancelled: bool = False,
         limit: int = 50,
         cursor: str | None = None,
+        sort: str = DEFAULT_SCHEDULE_SORT,
     ) -> ScheduleList:
         """Получить страницу Т2, сохранив ID и привязав курсор к версии снимка."""
         filters = {
@@ -148,12 +232,7 @@ class LksScheduleSource:
         if not any(filters.values()):
             raise ValueError("Нужен основной фильтр расписания")
         for value in filters.values():
-            if value is not None and (
-                not value.isascii()
-                or not value.isdecimal()
-                or not 0 < int(value) < 2**63
-                or str(int(value)) != value
-            ):
+            if value is not None and not _is_source_id(value):
                 raise ValueError("Для Т2 нужен исходный числовой ID, а не UUID заглушки")
         if date_from > date_to or (date_to - date_from).days >= settings.allowed_period_days:
             raise ValueError("Недопустимый период расписания")
@@ -161,6 +240,7 @@ class LksScheduleSource:
             raise ValueError("Размер страницы должен быть от 1 до 200")
         if include_cancelled:
             raise ApiError(501, "not_implemented", "Т2 не хранит удалённые из источника отменённые занятия")
+        parse_schedule_sort(sort)
         selection = hashlib.sha256(
             json.dumps(
                 {
@@ -168,6 +248,7 @@ class LksScheduleSource:
                     "date_from": date_from.isoformat(),
                     "date_to": date_to.isoformat(),
                     "lesson_type": lesson_type,
+                    **({"sort": sort} if sort != DEFAULT_SCHEDULE_SORT else {}),
                 },
                 sort_keys=True,
                 separators=(",", ":"),
@@ -188,7 +269,9 @@ class LksScheduleSource:
                     expected_snapshot_ids=(
                         (position.snapshot_ids or (position.snapshot_id,)) if position else None
                     ),
+                    expected_coverage=position.coverage if position else None,
                     after=(position.day, position.pair_number, position.entry_id) if position else None,
+                    sort=sort,
                 )
         except (SQLAlchemyError, OSError, TimeoutError) as exc:
             logger.warning("schedule_lks_read_failed", error_type=type(exc).__name__)
@@ -219,18 +302,19 @@ class LksScheduleSource:
         ]
         next_cursor = None
         if page.next_position is not None:
-            snapshot_ids = page.snapshot_ids or (page.snapshot_id,)
+            snapshot_ids = () if page.coverage else page.snapshot_ids or (page.snapshot_id,)
             next_cursor = (
                 base64.urlsafe_b64encode(
                     _Cursor(
                         snapshot_id=page.snapshot_id,
                         snapshot_ids=snapshot_ids,
+                        coverage=page.coverage,
                         day=page.next_position[0],
                         pair_number=page.next_position[1],
                         entry_id=page.next_position[2],
                         selection=selection,
                     )
-                    .model_dump_json()
+                    .model_dump_json(exclude_defaults=True)
                     .encode()
                 )
                 .decode()

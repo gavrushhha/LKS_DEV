@@ -4,13 +4,23 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from time import monotonic
+from typing import Protocol, TypeVar
 
 import asyncpg  # type: ignore[import-untyped]
 
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.core.schedule_source_status_store import RedisScheduleSourceStatusStore
-from app.schemas.schedule import ScheduleList
+
+
+class _HasDataAsOf(Protocol):
+    """Результат чтения источника с подтверждённым временем публикации."""
+
+    @property
+    def data_as_of(self) -> datetime | None: ...
+
+
+T = TypeVar("T", bound=_HasDataAsOf)
 
 logger = get_logger(__name__)
 RECOVERY_DELAY_SECONDS = 30
@@ -40,8 +50,8 @@ class ScheduleCircuitBreaker:
 
     async def read(
         self,
-        read_source: Callable[[], Awaitable[ScheduleList]],
-    ) -> ScheduleList:
+        read_source: Callable[[], Awaitable[T]],
+    ) -> T:
         """Прочитать источник, если он доступен или пришло время пробной попытки."""
         is_probe = self._retry_at is not None
 

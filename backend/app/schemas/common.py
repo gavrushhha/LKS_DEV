@@ -2,6 +2,8 @@
 
 from pydantic import BaseModel, Field
 
+from app.schemas.dictionaries import DICTIONARY_ID_PATTERN
+
 
 class PageMeta(BaseModel):
     next_cursor: str | None = None
@@ -10,5 +12,5 @@ class PageMeta(BaseModel):
 
 
 class Ref(BaseModel):
-    id: str
+    id: str = Field(pattern=DICTIONARY_ID_PATTERN)
     name: str

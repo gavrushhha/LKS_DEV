@@ -30,6 +30,7 @@ from app.core.schedule_source_status_store import RedisScheduleSourceStatusStore
 from app.repositories.dictionary_repository import DictionaryRepository
 from app.repositories.lks_dictionaries import LksDictionarySource
 from app.repositories.schedule_repository import ScheduleRepository
+from app.services.bell_schedule_service import BellScheduleService, LksBellScheduleSource
 from app.services.dictionary_service import DictionaryService
 from app.services.lks_schedule_source import LksScheduleSource
 from app.services.schedule_circuit_breaker import ScheduleCircuitBreaker
@@ -127,13 +128,27 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.schedule_status_repository = ScheduleRepository(app.state.schedule_db_sessions)
     app.state.tandem_client = TandemClient()
     app.state.schedule_service = None
+    app.state.bell_schedule_service = None
     if settings.app_env == "dev" and settings.schedule_mock_enabled:
+        app.state.bell_schedule_service = BellScheduleService(
+            MockScheduleSource(), app.state.redis, scope="dev:mock"
+        )
         app.state.schedule_service = ScheduleService(
             MockScheduleSource(), ScheduleCache(app.state.redis), settings.schedule_cache_ttl_seconds
         )
     elif not settings.schedule_mock_enabled and settings.tandem_mode == "snapshot":
+        app.state.bell_schedule_service = BellScheduleService(
+            LksBellScheduleSource(ScheduleRepository(app.state.schedule_db_sessions)),
+            app.state.redis,
+            scope="lks:snapshot:"
+            + settings.lks_db_dsn.get_secret_value()
+            + ":"
+            + settings.schedule_db_schema,
+        )
         app.state.schedule_service = ScheduleService(
-            LksScheduleSource(ScheduleRepository(app.state.schedule_db_sessions)),
+            LksScheduleSource(
+                ScheduleRepository(app.state.schedule_db_sessions, room_sessions=dictionary_sessions)
+            ),
             ScheduleCache(app.state.redis),
             settings.schedule_cache_ttl_seconds,
             access_scope="lks:snapshot:all:v1",

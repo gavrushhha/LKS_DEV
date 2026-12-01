@@ -1,9 +1,15 @@
 """Тестовый источник расписания для Т3, работающий без БД и Redis."""
 
 from datetime import UTC, date, datetime
+from operator import attrgetter
 
+from app.core.deps import User
+from app.core.errors import ApiError
+from app.core.schedule_access import can_read_entry
+from app.core.schedule_sort import DEFAULT_SCHEDULE_SORT, parse_schedule_sort
 from app.schemas.common import PageMeta, Ref
 from app.schemas.schedule import ScheduleEntry, ScheduleList, SourceInfo
+from app.services.bell_schedule_service import BellScheduleResult, catalog_from_intervals
 
 # Идентификаторы групп, первого преподавателя и аудитории совпадают с Т5.1.
 GROUP_101_ID = "9167180b-d48f-4a43-8c7d-34f1ff25c7ee"
@@ -89,6 +95,42 @@ class MockScheduleSource:
         """Создать доступный тестовый источник."""
         self.available = True
 
+    async def fetch_bells(self) -> BellScheduleResult:
+        """Получить время пар из тех же тестовых занятий без отменённых записей."""
+        if not self.available:
+            raise ApiError(503, "schedule_source_unavailable", "Тестовый источник недоступен")
+        return BellScheduleResult(
+            catalog_from_intervals(
+                [
+                    (e.pair_number, e.starts_at, e.ends_at)
+                    for e in _ENTRIES
+                    if not e.is_cancelled and e.starts_at is not None and e.ends_at is not None
+                ]
+            )
+        )
+
+    async def room_exists(self, room_id: str) -> bool:
+        """Проверить аудиторию по справочнику тестового источника."""
+        if not self.available:
+            raise ConnectionError("Тестовый источник расписания недоступен")
+        return room_id in _ROOMS
+
+    async def fetch_entry(self, entry_id: str, *, user: User | None = None) -> ScheduleList:
+        """Получить независимую карточку активного тестового занятия по исходному ID."""
+        if not self.available:
+            raise ConnectionError("Тестовый источник расписания недоступен")
+        item = next((item for item in _ENTRIES if item.id == entry_id and not item.is_cancelled), None)
+        items = []
+        if item is not None and user is not None and not can_read_entry(user, item):
+            child_groups = {_STUDENT_GROUPS.get(child) for child in user.schedule_child_ids}
+            if "parent" not in user.roles or item.group is None or item.group.id not in child_groups:
+                raise ApiError(403, "insufficient_scope", "Занятие вне разрешённой области")
+        if item is not None:
+            copied = item.model_copy(deep=True)
+            copied.source.fetched_at = datetime.now(UTC)
+            items.append(copied)
+        return ScheduleList(items=items, meta=PageMeta(limit=1))
+
     async def fetch(
         self,
         *,
@@ -102,6 +144,7 @@ class MockScheduleSource:
         include_cancelled: bool = False,
         limit: int = 50,
         cursor: str | None = None,
+        sort: str = DEFAULT_SCHEDULE_SORT,
     ) -> ScheduleList:
         """Вернуть независимую страницу занятий или ошибку при неверных параметрах."""
         if date_from > date_to:
@@ -130,7 +173,9 @@ class MockScheduleSource:
                 continue
             selected.append(entry)
 
-        selected.sort(key=lambda entry: (entry.date, entry.pair_number, entry.id))
+        selected.sort(key=lambda entry: entry.id)
+        for field, descending in reversed(parse_schedule_sort(sort)):
+            selected.sort(key=attrgetter(field), reverse=descending)
         total = len(selected)
         start = 0
         if cursor is not None:
