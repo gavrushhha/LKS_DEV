@@ -11,6 +11,7 @@ from sqlalchemy import create_engine, inspect, text
 
 from app.models.base import Base
 from app.models.grading_scale import GradingScale
+from app.models.journal import Attendance, AuditRecord, Grade, Lesson, Offering, Statement
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleRoom, ScheduleTeacher
 from app.models.schedule_snapshot import (
     ActiveScheduleSnapshot,
@@ -39,6 +40,12 @@ MODELS = (
     SnapshotEntryDiscipline,
     SnapshotEntryAcademicGroup,
     GradingScale,
+    Offering,
+    Lesson,
+    Grade,
+    Attendance,
+    Statement,
+    AuditRecord,
 )
 
 
@@ -54,12 +61,14 @@ def test_migrations_create_expected_columns_and_are_reversible():
     config = Config(str(BACKEND / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND / "migrations"))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["7b44e6b809df"]
+    assert scripts.get_heads() == ["20261130_01"]
 
     first = load_revision("20261127_01_schedule_snapshot.py")
     second = load_revision("7b44e6b809df_add_grading_scales.py")
+    third = load_revision("20261130_01_journal.py")
     assert first.down_revision is None
     assert second.down_revision == "20261127_01"
+    assert third.down_revision == "7b44e6b809df"
     assert Base.metadata.schema == "education"
     assert all(table.schema == "education" for table in Base.metadata.tables.values())
 
@@ -71,7 +80,38 @@ def test_migrations_create_expected_columns_and_are_reversible():
         with Operations.context(context):
             first.upgrade()
             second.upgrade()
+        connection.execute(
+            text("INSERT INTO schedule_group (source_id, title) VALUES ('42', 'Тестовая группа')")
+        )
+        connection.execute(
+            text("INSERT INTO schedule_group (source_id, title) VALUES ('43', 'Другая группа')")
+        )
+        with Operations.context(context):
+            third.upgrade()
+        assert connection.execute(
+            text("SELECT title FROM schedule_group WHERE source_id = '42'")
+        ).scalar_one() == ("Тестовая группа")
         inspector = inspect(connection)
+        group_column = next(
+            column for column in inspector.get_columns("offering") if column["name"] == "group_id"
+        )
+        assert not group_column["nullable"]
+        connection.execute(
+            text(
+                "INSERT INTO offering (id, curriculum_unit_id, teacher_id, group_id, period_id) "
+                "VALUES (:id, :discipline, :teacher, :group_id, :period)"
+            ),
+            [
+                {"id": "1", "discipline": "10", "teacher": "20", "group_id": "42", "period": "40"},
+                {"id": "2", "discipline": "10", "teacher": "20", "group_id": "43", "period": "40"},
+            ],
+        )
+        assert set(connection.execute(text("SELECT group_id FROM offering")).scalars()) == {"42", "43"}
+        group_fk = next(
+            fk for fk in inspector.get_foreign_keys("offering") if fk["constrained_columns"] == ["group_id"]
+        )
+        assert group_fk["referred_table"] == "schedule_group"
+        assert group_fk["referred_columns"] == ["source_id"]
         assert set(inspector.get_table_names()) == {model.__tablename__ for model in MODELS}
         for model in MODELS:
             assert model.__table__.schema == "education"
@@ -86,9 +126,30 @@ def test_migrations_create_expected_columns_and_are_reversible():
             index_name = f"ix_{table}_numeric_id"
             assert index_name in indexes
             assert "CAST(source_id AS BIGINT)" in indexes[index_name]
+        for index_name in (
+            "ix_lesson_offering_date_pair",
+            "ix_grade_offering_student",
+            "ix_grade_offering_lesson",
+            "ix_grade_offering_grade_type",
+            "uq_grade_with_lesson",
+            "uq_grade_without_lesson",
+            "uq_attendance_active",
+            "uq_statement_offering_period_version",
+            "ix_audit_record_entity_created_at",
+        ):
+            assert index_name in indexes
+        grade_fks = [fk["constrained_columns"] for fk in inspector.get_foreign_keys("grade")]
+        assert ["lesson_id"] not in grade_fks
+        assert ["lesson_id", "offering_id"] in grade_fks
         # Миграция добавляет две базовые шкалы оценивания («Пятибалльная» и «Зачётная»).
         names = set(connection.execute(text("SELECT name FROM grading_scale")).scalars().all())
         assert names == {"Пятибалльная", "Зачётная"}
+        with Operations.context(context):
+            third.downgrade()
+        assert set(connection.execute(text("SELECT name FROM grading_scale")).scalars()) == names
+        assert connection.execute(
+            text("SELECT title FROM schedule_group WHERE source_id = '42'")
+        ).scalar_one() == ("Тестовая группа")
         with Operations.context(context):
             second.downgrade()
             first.downgrade()

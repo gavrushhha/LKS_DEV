@@ -79,6 +79,9 @@ jobs:
       LKS_T51_TEST_REDIS_DSN: redis://localhost:6379/1
       LKS_T52_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_t52_test
       LKS_T53_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_t53_test
+      LKS_T61_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_t61_test
+      LKS_T62_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_t62_test
+      LKS_T63_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_t63_test
     defaults:
       run:
         working-directory: backend
@@ -102,6 +105,9 @@ jobs:
                   await connection.execute("CREATE DATABASE lks_t51_test")
                   await connection.execute("CREATE DATABASE lks_t52_test")
                   await connection.execute("CREATE DATABASE lks_t53_test")
+                  await connection.execute("CREATE DATABASE lks_t61_test")
+                  await connection.execute("CREATE DATABASE lks_t62_test")
+                  await connection.execute("CREATE DATABASE lks_t63_test")
               finally:
                   await connection.close()
 
