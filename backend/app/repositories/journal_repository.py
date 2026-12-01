@@ -1,13 +1,14 @@
 """Доступ к журналу и справочникам БД ЛКС."""
 
+from datetime import date
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import String, cast, func, or_, select
+from sqlalchemy import String, cast, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.journal_access import JournalScope
-from app.models.journal import Offering
+from app.models.journal import Lesson, Offering, Statement
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleTeacher
 from app.schemas.common import Ref
 from app.schemas.journal import OfferingResponse
@@ -97,8 +98,31 @@ class JournalRepository:
             items.append(item)
         return items
 
-    async def list_lessons(self, offering_id: str) -> list[dict[str, Any]]:
-        raise NotImplementedError("T7.2")
+    async def get_offering(self, offering_id: UUID) -> Offering | None:
+        return await self._session.get(Offering, offering_id)
+
+    async def list_lessons(
+        self, offering_id: UUID, *, date_from: date | None, date_to: date | None
+    ) -> list[Lesson]:
+        statement = (
+            select(Lesson)
+            .where(Lesson.offering_id == offering_id)
+            .order_by(Lesson.date, Lesson.pair_number, Lesson.id)
+        )
+        if date_from is not None:
+            statement = statement.where(Lesson.date >= date_from)
+        if date_to is not None:
+            statement = statement.where(Lesson.date <= date_to)
+        return list((await self._session.scalars(statement)).all())
+
+    async def is_closed(self, offering: Offering) -> bool:
+        """Закрытие действует на всю дисциплину в её учебном периоде."""
+        closed = exists().where(
+            Statement.offering_id == offering.id,
+            Statement.period_id == offering.period_id,
+            or_(Statement.closed_at.is_not(None), Statement.status.in_(("closed", "signed"))),
+        )
+        return bool(await self._session.scalar(select(closed)))
 
     async def upsert_grades(self, offering_id: str, items: list[dict[str, Any]]) -> dict[str, Any]:
         raise NotImplementedError("T8.2")

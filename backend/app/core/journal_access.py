@@ -13,6 +13,9 @@ class JournalScope:
     teacher_id: UUID | None
     group_ids: frozenset[str]
 
+    def allows(self, teacher_id: UUID, group_id: str) -> bool:
+        return self.unrestricted or teacher_id == self.teacher_id or group_id in self.group_ids
+
 
 def journal_read_scope(user: User) -> JournalScope:
     roles = set(user.roles)

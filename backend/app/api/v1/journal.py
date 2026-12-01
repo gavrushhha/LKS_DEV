@@ -1,17 +1,26 @@
 """Журнал успеваемости (ТЗ, раздел 6)."""
 
-from typing import Annotated
+from datetime import date
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Query
 
 from app.core.deps import CurrentUser
+from app.core.errors import PROBLEM_CONTENT_TYPE
 from app.core.lks_db import LksSessionDep
 from app.repositories.journal_repository import JournalRepository
-from app.schemas.journal import OfferingList
+from app.schemas.journal import LessonResponse, OfferingList
 from app.services.journal_service import JournalService
 
 router = APIRouter(prefix="/journal", tags=["Journal"])
+
+
+def _problem(description: str) -> dict[str, Any]:
+    return {
+        "description": description,
+        "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
+    }
 
 
 @router.get(
@@ -32,10 +41,22 @@ async def list_offerings(
     )
 
 
-@router.get("/offerings/{offering_id}/lessons", summary="Занятия по дисциплине")
-async def list_lessons(offering_id: str) -> list[dict[str, object]]:
-    """TODO(T7.2)."""
-    raise NotImplementedError(offering_id)
+@router.get(
+    "/offerings/{offering_id}/lessons",
+    operation_id="listLessons",
+    summary="Занятия журнала по дисциплине",
+    responses={403: _problem("Недостаточно прав"), 404: _problem("Дисциплина не найдена")},
+)
+async def list_lessons(
+    user: CurrentUser,
+    session: LksSessionDep,
+    offering_id: UUID,
+    date_from: date | None = None,
+    date_to: date | None = None,
+) -> list[LessonResponse]:
+    return await JournalService(JournalRepository(session)).list_lessons(
+        user, offering_id, date_from=date_from, date_to=date_to
+    )
 
 
 @router.post("/offerings/{offering_id}/lessons", status_code=201, summary="Создать занятие")
