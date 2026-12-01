@@ -345,6 +345,16 @@ paths:
       responses:
         '200':
           description: Интервалы занятости
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+            X-Data-Stale:
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
           content:
             application/json:
               schema:
@@ -369,18 +379,6 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '404':
           description: Аудитория не найдена
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-        '409':
-          description: Расписание обновилось; начните чтение с первой страницы
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-        '501':
-          description: Запрошенные сведения не поддерживаются источником
           content:
             application/problem+json:
               schema:

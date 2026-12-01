@@ -143,7 +143,7 @@ async def test_all_pages_before_free_pairs(client, entry_source):
 
 @pytest.mark.parametrize("role", ["student", "teacher", "parent", "curator"])
 async def test_roles(client, entry_source, monkeypatch, role):
-    """Не открывать чужую аудиторию до подключения Т4.5."""
+    """Ограничить просмотр занятости аудиторий ролями методиста и администратора."""
     monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: User("u", "u", (role,)))
     assert (await client.get(URL, params={"date": "2026-11-30"}, headers=HEADERS)).status_code == 403
 
@@ -158,3 +158,36 @@ async def test_unknown_room_is_not_a_free_room(client, entry_source):
     assert response.status_code == 404 and response.json()["code"] == "not_found"
     validate_response(response)
     source.fetch.assert_not_awaited()
+
+
+async def test_occupancy_retries_once_on_snapshot_changed(client, entry_source):
+    """Повторить чтение с первой страницы при смене снимка между страницами."""
+    from app.core.errors import ApiError
+    from app.schemas.common import PageMeta
+    from app.schemas.schedule import ScheduleList
+
+    item = (await MockScheduleSource().fetch_entry("mock-001")).items[0]
+    source = entry_source[0]
+    source.fetch = AsyncMock(
+        side_effect=[
+            ScheduleList(items=[item], meta=PageMeta(next_cursor="p2")),
+            ApiError(409, "schedule_snapshot_changed", "Снимок обновился"),
+            ScheduleList(items=[item.model_copy(update={"pair_number": 3})]),
+        ]
+    )
+    response = await client.get(URL, params={"date": "2026-11-30"}, headers=HEADERS)
+    assert response.status_code == 200
+    assert [x["pair_number"] for x in response.json()["busy"]] == [3]
+    assert source.fetch.await_count == 3
+    assert source.fetch.await_args_list[2].kwargs["cursor"] is None
+
+
+async def test_occupancy_connection_error_is_503(client, entry_source, monkeypatch):
+    """Преобразовать ConnectionError сервиса занятости в 503 Problem."""
+    service = AsyncMock(spec=ScheduleService)
+    service.read_occupancy.side_effect = ConnectionError("redis/db down")
+    monkeypatch.setitem(app.dependency_overrides, get_schedule_service, lambda: service)
+    response = await client.get(URL, params={"date": "2026-11-30"}, headers=HEADERS)
+    assert response.status_code == 503
+    assert response.json()["code"] == "schedule_source_unavailable"
+    validate_response(response)

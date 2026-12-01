@@ -18,6 +18,7 @@ class ScheduleReadResult:
 
     schedule: ScheduleList
     is_stale: bool
+    from_parent_scope: bool = False
 
 
 def from_snapshot_or_raise(snapshot: ScheduleList | None) -> ScheduleReadResult:

@@ -296,20 +296,29 @@ async def get_schedule_entry(
         raise ApiError(403, "insufficient_scope", "Нет подтверждённой области расписания")
     if service is None:
         raise ApiError(503, "schedule_source_unavailable", "Источник расписания ещё не подключён")
-    result = await service.read_entry(
-        entry_id,
-        user=None if unrestricted(user) else user,
-        snapshots=request.app.state.schedule_snapshots,
-        breaker=request.app.state.schedule_breaker,
+    try:
+        result = await service.read_entry(
+            entry_id,
+            user=None if unrestricted(user) else user,
+            snapshots=request.app.state.schedule_snapshots,
+            breaker=request.app.state.schedule_breaker,
+        )
+    except ConnectionError as exc:
+        raise ApiError(
+            503,
+            "schedule_source_unavailable",
+            "Источник расписания недоступен",
+        ) from exc
+    is_parent_only = (
+        "parent" in user.roles
+        and bool(user.schedule_child_ids)
+        and not {"student", "curator", "teacher"}.intersection(user.roles)
     )
-    if not unrestricted(user):
-        # Для родителя принадлежность уже ограничена запросом к личным снимкам и областью кэша.
-        has_parent_scope = "parent" in user.roles and bool(user.schedule_child_ids)
-        if not result.schedule.items or (
-            not has_parent_scope and not can_read_entry(user, result.schedule.items[0])
-        ):
-            raise ApiError(403, "insufficient_scope", "Занятие вне разрешённой области")
-    if not result.schedule.items:
+    if not result.schedule.items or (
+        not unrestricted(user)
+        and not (is_parent_only or result.from_parent_scope)
+        and not can_read_entry(user, result.schedule.items[0])
+    ):
         missing = problem_response(404, "not_found", "Занятие не найдено", trace_id=request.state.trace_id)
         # HTTP-кэш не должен сохранять отрицательный ответ после публикации Т2.
         missing.headers["Cache-Control"] = "no-store"
@@ -319,6 +328,25 @@ async def get_schedule_entry(
     return result.schedule.items[0]
 
 
+_OCCUPANCY_RESPONSES: dict[int | str, dict[str, Any]] = {
+    code: _SCHEDULE_ERRORS[code] for code in (400, 401, 403, 503)
+}
+_OCCUPANCY_RESPONSES.update(
+    {
+        200: {
+            "headers": {
+                "Cache-Control": {"schema": {"type": "string"}},
+                "X-Data-Stale": {"schema": {"type": "string", "enum": ["true", "false"]}},
+            }
+        },
+        404: {
+            "description": "Аудитория не найдена",
+            "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
+        },
+    }
+)
+
+
 @router.get(
     "/rooms/{room_id}/occupancy",
     response_model=RoomOccupancy,
@@ -326,13 +354,7 @@ async def get_schedule_entry(
     summary="Занятость аудитории за день",
     description="Только чтение. Свободные пары — незанятые номера из диапазона 1–10 по данным снимка.",
     response_description="Интервалы занятости",
-    responses=_SCHEDULE_ERRORS
-    | {
-        404: {
-            "description": "Аудитория не найдена",
-            "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
-        }
-    },
+    responses=_OCCUPANCY_RESPONSES,
 )
 async def get_room_occupancy(
     request: Request,
@@ -354,6 +376,12 @@ async def get_room_occupancy(
         )
     except ValueError as exc:
         raise ApiError(400, "validation_error", "Неверные параметры аудитории", detail=str(exc)) from exc
+    except ConnectionError as exc:
+        raise ApiError(
+            503,
+            "schedule_source_unavailable",
+            "Источник расписания недоступен",
+        ) from exc
     await _set_freshness_header(request, response, result)
     response.headers["Cache-Control"] = "no-store"
     busy = [RoomBusyInterval(**item.model_dump()) for item in result.schedule.items]
@@ -384,13 +412,15 @@ _BELL_RESPONSES[200] = {
 async def list_bell_schedules(
     request: Request,
     response: Response,
-    _user: Annotated[User, Depends(require_roles("methodist", "admin"))],
+    _user: Annotated[
+        User, Depends(require_roles("student", "teacher", "curator", "parent", "methodist", "admin"))
+    ],
     service: Annotated[BellScheduleService | None, Depends(get_bell_schedule_service)],
 ) -> list[BellSchedule]:
     """Получить подтверждённое время пар из общего снимка с кэшированием."""
     if service is None:
         raise ApiError(503, "schedule_source_unavailable", "Источник времени пар ещё не подключён")
-    result = await service.read()
+    result = await service.read(breaker=getattr(request.app.state, "schedule_breaker", None))
     await _set_freshness_header(
         request,
         response,

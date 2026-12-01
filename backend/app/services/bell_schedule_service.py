@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import TypeAdapter
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
@@ -18,6 +18,7 @@ from app.core.logging import get_logger
 from app.core.schedule_cache import SCHEDULE_CACHE_REVISION_KEY, ScheduleCache
 from app.repositories.schedule_repository import ScheduleRepository
 from app.schemas.schedule import BellPair, BellSchedule
+from app.services.schedule_circuit_breaker import SOURCE_UNAVAILABLE_ERRORS, ScheduleCircuitBreaker
 
 logger = get_logger(__name__)
 _CATALOG = TypeAdapter(list[BellSchedule])
@@ -76,15 +77,18 @@ class LksBellScheduleSource:
             if number is None:
                 # Событие без привязки к номеру пары не задаёт звонковый интервал.
                 continue
-            if start is None or end is None or not 0 <= start < end < 1440:
-                raise ApiError(503, "schedule_data_incomplete", "В расписании нет корректного времени пары")
+            if not 1 <= number <= 10 or start is None or end is None or not 0 <= start < end < 1440:
+                logger.warning(
+                    "bell_schedule_invalid_interval_skipped",
+                    pair_number=number,
+                    start_minutes=start,
+                    end_minutes=end,
+                )
+                continue
             intervals.append(
                 (number, f"{start // 60:02d}:{start % 60:02d}", f"{end // 60:02d}:{end % 60:02d}")
             )
-        try:
-            return BellScheduleResult(catalog_from_intervals(intervals), publication)
-        except ValidationError as exc:
-            raise ApiError(503, "schedule_data_incomplete", "В расписании некорректный номер пары") from exc
+        return BellScheduleResult(catalog_from_intervals(intervals), publication)
 
 
 class BellScheduleService:
@@ -97,7 +101,7 @@ class BellScheduleService:
         self._cache = ScheduleCache(redis)
         self._key = "schedule:v1:bell:" + hashlib.sha256(scope.encode()).hexdigest()
 
-    async def read(self) -> BellScheduleResult:
+    async def read(self, *, breaker: ScheduleCircuitBreaker | None = None) -> BellScheduleResult:
         """Прочитать проверенный кэш либо источник, не скрывая недоступность под пустым списком."""
         revision = await self._cache.get_revision()
         if revision is not None:
@@ -113,10 +117,22 @@ class BellScheduleService:
                         )
             except (RedisError, ValueError, KeyError, TypeError) as exc:
                 logger.warning("bell_schedule_cache_read_failed", error_type=type(exc).__name__)
+
+        async def fetch_source() -> BellScheduleResult:
+            """Передать сбой подключения circuit breaker при чтении времени пар."""
+            try:
+                return await self._source.fetch_bells()
+            except ApiError as exc:
+                if exc.status_code == 503 and exc.code == "schedule_source_unavailable":
+                    raise ConnectionError("Источник времени пар недоступен") from exc
+                raise
+
         try:
-            result = await self._source.fetch_bells()
-        except ApiError as exc:
-            if exc.code != "schedule_source_unavailable":
+            result = (
+                await breaker.read(fetch_source) if breaker is not None else await self._source.fetch_bells()
+            )
+        except (*SOURCE_UNAVAILABLE_ERRORS, ApiError) as exc:
+            if isinstance(exc, ApiError) and exc.code != "schedule_source_unavailable":
                 raise
             try:
                 saved = await self._redis.get("snapshot:" + self._key)
@@ -129,7 +145,9 @@ class BellScheduleService:
                     )
             except (RedisError, ValueError, KeyError, TypeError):
                 logger.warning("bell_schedule_backup_unavailable")
-            raise
+            if isinstance(exc, ApiError):
+                raise
+            raise ApiError(503, "schedule_source_unavailable", "Источник времени пар недоступен") from exc
 
         if revision is not None:
             payload = json.dumps(

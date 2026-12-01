@@ -65,15 +65,49 @@ async def test_card(client, monkeypatch, role):
     monkeypatch.setitem(app.dependency_overrides, get_schedule_service, lambda: service)
     monkeypatch.setattr(app.state, "schedule_snapshots", None, raising=False)
     monkeypatch.setattr(app.state, "schedule_breaker", None, raising=False)
-    for entry, status in [(own, 200), (foreign, 403)]:
+    for entry, status in [(own, 200), (foreign, 404)]:
         service.read_entry.return_value = ScheduleReadResult(
-            schedule=ScheduleList(items=[] if role == "parent" and status == 403 else [entry]), is_stale=False
+            schedule=ScheduleList(items=[] if role == "parent" and status == 404 else [entry]), is_stale=False
         )
         r = await client.get("/api/v1/schedule/entries/" + entry.id)
         assert r.status_code == status
-        if status == 403:
+        if status == 404:
+            assert r.json()["code"] == "not_found"
+            assert r.headers["Cache-Control"] == "no-store"
             assert "Secret" not in r.text
     service.read_schedule.assert_not_called()
+
+
+async def test_combined_parent_teacher_enforces_post_check(client, monkeypatch):
+    """Для роли parent+teacher запись не из личного снимка ребёнка проверяется через can_read_entry."""
+    monkeypatch.setattr(settings, "tandem_mode", "replica")
+    user = User("u", "u", ("parent", "teacher"), (), "201", ("301",))
+    service = AsyncMock(spec=ScheduleService)
+    service.access_scope = "test"
+    foreign = ScheduleEntry(
+        id="foreign",
+        date="2026-11-30",
+        pair_number=1,
+        group={"id": "999", "name": "Secret"},
+        teacher={"id": "999", "name": "Secret"},
+    )
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: user)
+    monkeypatch.setitem(app.dependency_overrides, get_schedule_service, lambda: service)
+    monkeypatch.setattr(app.state, "schedule_snapshots", None, raising=False)
+    monkeypatch.setattr(app.state, "schedule_breaker", None, raising=False)
+
+    service.read_entry.return_value = ScheduleReadResult(
+        schedule=ScheduleList(items=[foreign]), is_stale=False, from_parent_scope=False
+    )
+    denied = await client.get("/api/v1/schedule/entries/foreign")
+    assert denied.status_code == 404
+    assert "Secret" not in denied.text
+
+    service.read_entry.return_value = ScheduleReadResult(
+        schedule=ScheduleList(items=[foreign]), is_stale=False, from_parent_scope=True
+    )
+    allowed = await client.get("/api/v1/schedule/entries/foreign")
+    assert allowed.status_code == 200
 
 
 @pytest.mark.parametrize(

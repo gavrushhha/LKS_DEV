@@ -98,6 +98,8 @@ def _entry(
     room_id: str | None,
 ) -> ScheduleEntry:
     """Собрать ответ только из подтверждённых полей Т2."""
+    # По контракту OpenAPI (ScheduleEntry) week_parity и pair_number (1..10) обязательны;
+    # не выдумываем отсутствующие в Т2 значения, а возвращаем явную ошибку неполноты данных.
     parity: Literal["odd", "even", "every"]
     if row.week_parity == "odd":
         parity = "odd"
@@ -106,8 +108,20 @@ def _entry(
     elif row.week_parity == "every":
         parity = "every"
     else:
+        logger.warning(
+            "schedule_entry_data_incomplete",
+            entry_id=row.source_id,
+            field="week_parity",
+            value=row.week_parity,
+        )
         raise ApiError(503, "schedule_data_incomplete", "В Т2 не определено чередование недель занятия")
     if row.pair_number is None or not 1 <= row.pair_number <= 10:
+        logger.warning(
+            "schedule_entry_data_incomplete",
+            entry_id=row.source_id,
+            field="pair_number",
+            value=row.pair_number,
+        )
         raise ApiError(503, "schedule_data_incomplete", "В Т2 не определён допустимый номер пары")
     starts_at = _time(row.start_minutes)
     ends_at = _time(row.end_minutes)
@@ -176,8 +190,15 @@ class LksScheduleSource:
                     ),
                     None,
                 )
-            if "teacher" in user.roles:
-                teacher_id = user.schedule_teacher_id
+            if "teacher" in user.roles and user.schedule_teacher_id is not None:
+                teacher_id = next(
+                    (
+                        link.source_id
+                        for link in page.links
+                        if link.kind == "teacher" and link.source_id == user.schedule_teacher_id
+                    ),
+                    None,
+                )
         return ScheduleList(
             items=[
                 _entry(row, list(page.links), fetched_at, group_id, teacher_id, None) for row in page.entries

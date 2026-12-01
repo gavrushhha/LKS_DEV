@@ -177,3 +177,33 @@ async def test_snapshot_age_and_sync_failure(client, entry_source, monkeypatch):
 def test_openapi_entry_contract():
     """Включить карточку в общую сверку маршрутов, ответов, параметров и авторизации."""
     verify_openapi_contract(app.openapi())
+
+
+async def test_entry_connection_error_is_503(client, entry_source, monkeypatch):
+    """Преобразовать ConnectionError сервиса карточки в 503 Problem."""
+    service = AsyncMock(spec=ScheduleService)
+    service.read_entry.side_effect = ConnectionError("db down")
+    monkeypatch.setitem(app.dependency_overrides, get_schedule_service, lambda: service)
+    response = await client.get(URL + "/mock-001", headers=HEADERS)
+    assert response.status_code == 503
+    assert response.json()["code"] == "schedule_source_unavailable"
+    validate_response(response)
+
+
+async def test_entry_cache_shared_across_students_in_same_group(client, entry_source, monkeypatch):
+    """Два студента одной группы переиспользуют один ключ кэша карточки."""
+    source = entry_source[0]
+    page = await MockScheduleSource().fetch_entry("mock-001")
+    group_id = page.items[0].group.id
+    student_a = User("u-a", "alice", ("student",), schedule_group_ids=(group_id,))
+    student_b = User("u-b", "bob", ("student",), schedule_group_ids=(group_id,))
+
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: student_a)
+    first = await client.get(URL + "/mock-001", headers=HEADERS)
+    assert first.status_code == 200
+
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: student_b)
+    second = await client.get(URL + "/mock-001", headers=HEADERS)
+    assert second.status_code == 200
+    assert second.json() == first.json()
+    assert source.fetch_entry.await_count == 1

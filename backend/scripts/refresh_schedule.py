@@ -140,8 +140,8 @@ async def refresh_schedule_once() -> int:
                     await sync_schedule_snapshot(
                         reader, session, "student", student_id, first, last, cache=cache
                     )
-            except Exception:
-                logger.warning("schedule_student_refresh_failed")
+            except Exception as exc:
+                logger.warning("schedule_student_refresh_failed", error_type=type(exc).__name__)
             else:
                 personal_count += 1
         async with sessions() as session, session.begin():

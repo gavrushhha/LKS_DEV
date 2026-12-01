@@ -203,14 +203,26 @@ async def test_bells_empty_and_missing_publication(local_source):
 
 
 @pytest.mark.parametrize("field,value", [("start_minutes", None), ("end_minutes", 500), ("pair_number", 11)])
-async def test_bells_reject_incomplete_time(local_source, field, value):
-    """Не выдумывать время или номер при неполных исходных данных."""
+async def test_bells_skip_incomplete_time(local_source, field, value):
+    """Пропустить некорректный интервал с предупреждением, сохранив остальные валидные пары."""
     db, source = local_source
     db.query(SnapshotScheduleEntry).filter_by(source_id="1").update({field: value})
     db.commit()
-    with pytest.raises(ApiError) as error:
-        await LksBellScheduleSource(source._repository).fetch_bells()
-    assert error.value.code == "schedule_data_incomplete"
+    result = await LksBellScheduleSource(source._repository).fetch_bells()
+    assert [p.model_dump() for p in result.schedules[0].pairs] == [
+        {"number": 1, "starts_at": "09:00", "ends_at": "10:30"}
+    ]
+
+
+async def test_entry_combined_teacher_and_curator_keeps_other_teacher(local_source):
+    """Для преподавателя-куратора на занятии его группы с другим преподавателем не занулять teacher."""
+    _, source = local_source
+    # Занятие 2: группа 10, преподаватель 21. Пользователь: куратор группы 10 + преподаватель 20.
+    user = User("u", "u", ("teacher", "curator"), schedule_group_ids=("10",), schedule_teacher_id="20")
+    card = await source.fetch_entry("2", user=user)
+    assert len(card.items) == 1
+    assert card.items[0].group is not None and card.items[0].group.id == "10"
+    assert card.items[0].teacher is not None and card.items[0].teacher.id == "21"
 
 
 @pytest.mark.parametrize("offset, expected", [(None, None), (180, "2026-11-28T09:00:00+03:00")])

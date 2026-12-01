@@ -18,6 +18,7 @@ from app.core.schedule_cache import SCHEDULE_CACHE_REVISION_KEY
 from app.core.schedule_deps import get_bell_schedule_service
 from app.main import app
 from app.services.bell_schedule_service import BellScheduleResult, BellScheduleService
+from app.services.schedule_circuit_breaker import ScheduleCircuitBreaker
 from app.source.mock.schedule import MockScheduleSource
 from scripts.export_openapi import verify_openapi_contract
 
@@ -49,10 +50,12 @@ def bells(monkeypatch):
 
     redis.eval = AsyncMock(side_effect=write)
     service = BellScheduleService(source, redis, scope="test")
+    breaker = ScheduleCircuitBreaker()
     monkeypatch.setitem(app.dependency_overrides, get_bell_schedule_service, lambda: service)
+    monkeypatch.setattr(app.state, "schedule_breaker", breaker, raising=False)
     monkeypatch.setattr(app.state, "schedule_source_status", None, raising=False)
     monkeypatch.setattr(app.state, "schedule_status_repository", None, raising=False)
-    return source, redis, stored
+    return source, redis, stored, breaker
 
 
 async def test_catalog_and_cache(client, bells):
@@ -108,10 +111,16 @@ async def test_no_auth(client, bells):
     bells[0].fetch_bells.assert_not_awaited()
 
 
-@pytest.mark.parametrize("role", ["student", "teacher", "parent", "curator"])
+@pytest.mark.parametrize("role", ["student", "teacher", "parent", "curator", "methodist", "admin"])
 async def test_scope(client, bells, monkeypatch, role):
-    """Сохранить закрытый доступ до реализации Т4.5."""
+    """Разрешить чтение звонкового расписания всем ролям расписания."""
     monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: User("u", "u", (role,)))
+    assert (await client.get(URL, headers=AUTH)).status_code == 200
+
+
+async def test_unknown_role_denied(client, bells, monkeypatch):
+    """Отклонить неизвестную роль до чтения источника."""
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: User("u", "u", ("unknown",)))
     assert (await client.get(URL, headers=AUTH)).status_code == 403
     bells[0].fetch_bells.assert_not_awaited()
 
@@ -144,6 +153,25 @@ async def test_bell_backup_on_source_failure(client, bells):
     assert response.status_code == 200
     assert response.json() == first.json()
     assert response.headers["X-Data-Stale"] == "true"
+
+
+async def test_bell_circuit_breaker_short_circuits_to_backup(client, bells):
+    """При открытом circuit breaker сразу отдавать резерв без нового ожидания источника."""
+    first = await client.get(URL, headers=AUTH)
+    for key in list(bells[2]):
+        if key.startswith("schedule:v1:"):
+            del bells[2][key]
+    bells[0].available = False
+    # Первый сбой открывает circuit breaker и отдаёт резерв.
+    second = await client.get(URL, headers=AUTH)
+    assert second.status_code == 200 and second.json() == first.json()
+    assert second.headers["X-Data-Stale"] == "true"
+    calls_after_open = bells[0].fetch_bells.await_count
+    # Повторный запрос при открытом breaker не дёргает источник.
+    third = await client.get(URL, headers=AUTH)
+    assert third.status_code == 200 and third.json() == first.json()
+    assert third.headers["X-Data-Stale"] == "true"
+    assert bells[0].fetch_bells.await_count == calls_after_open
 
 
 def test_contract_requires_bell_get():
