@@ -1,14 +1,35 @@
 """Журнал успеваемости (ТЗ, раздел 6)."""
 
-from fastapi import APIRouter
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Query
+
+from app.core.deps import CurrentUser
+from app.core.lks_db import LksSessionDep
+from app.repositories.journal_repository import JournalRepository
+from app.schemas.journal import OfferingList
+from app.services.journal_service import JournalService
 
 router = APIRouter(prefix="/journal", tags=["Journal"])
 
 
-@router.get("/offerings", summary="Дисциплины для ведения журнала")
-async def list_offerings() -> dict[str, object]:
-    """TODO(T7.1)."""
-    raise NotImplementedError
+@router.get(
+    "/offerings",
+    operation_id="listJournalOfferings",
+    summary="Дисциплины, доступные для ведения журнала",
+    response_model_exclude_unset=True,
+)
+async def list_offerings(
+    user: CurrentUser,
+    session: LksSessionDep,
+    group_id: Annotated[str | None, Query(pattern=r"^[1-9][0-9]{0,18}$")] = None,
+    teacher_id: UUID | None = None,
+    period_id: UUID | None = None,
+) -> OfferingList:
+    return await JournalService(JournalRepository(session)).list_offerings(
+        user, group_id=group_id, teacher_id=teacher_id, period_id=period_id
+    )
 
 
 @router.get("/offerings/{offering_id}/lessons", summary="Занятия по дисциплине")
