@@ -46,7 +46,8 @@ async def test_grade_indexes_on_postgres():
                 }
                 await connection.execute(
                     text(
-                        "INSERT INTO education.schedule_group (source_id, title) VALUES (:group_id, 'T6.2')"
+                        "INSERT INTO education.schedule_group (source_id, title) "
+                        "VALUES (:group_id, 'TEST-GROUP')"
                     ),
                     params,
                 )

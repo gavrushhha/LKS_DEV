@@ -19,7 +19,7 @@ from scripts._common import validate_lks_write_dsn
 
 GROUP_ID = "9000000000000063001"
 DISCIPLINE_ID = "9000000000000063002"
-GROUP_TITLE = "ТЕСТ-Т6.3"
+GROUP_TITLE = "ТЕСТ-ЖУРНАЛ"
 DISCIPLINE_TITLE = "Основы программирования (тест)"
 _IDS = json.loads((Path(__file__).parent / "fixtures" / "t63_ids.json").read_text(encoding="utf-8"))
 
@@ -86,7 +86,7 @@ async def seed_journal(session: AsyncSession) -> None:
     )
     await session.execute(
         insert(ScheduleDiscipline)
-        .values(source_id=DISCIPLINE_ID, title=DISCIPLINE_TITLE, number="T6.3")
+        .values(source_id=DISCIPLINE_ID, title=DISCIPLINE_TITLE, number="DEMO-01")
         .on_conflict_do_nothing(index_elements=["source_id"])
     )
     await session.execute(text("CREATE SCHEMA IF NOT EXISTS lks_test_fixtures"))

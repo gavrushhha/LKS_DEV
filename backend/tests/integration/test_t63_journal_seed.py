@@ -1,4 +1,4 @@
-"""Проверка заполнения журнала T6.3 на отдельной PostgreSQL."""
+"""Проверка заполнения тестового журнала на отдельной PostgreSQL."""
 
 import asyncio
 import os
@@ -9,12 +9,19 @@ from pathlib import Path
 import pytest
 from sqlalchemy import func, select, text
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.models.grading_scale import GradingScale
 from app.models.journal import Attendance, Grade, Lesson, Offering
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup
-from scripts.seed_t63_journal import DISCIPLINE_ID, GROUP_ID, LESSON_IDS, OFFERING_ID, STUDENT_IDS
+from scripts.seed_t63_journal import (
+    DISCIPLINE_ID,
+    GROUP_ID,
+    LESSON_IDS,
+    OFFERING_ID,
+    STUDENT_IDS,
+    seed_journal,
+)
 
 pytestmark = pytest.mark.integration
 BACKEND = Path(__file__).resolve().parents[2]
@@ -33,11 +40,13 @@ async def test_journal_seed_can_be_repeated():
     for command in (
         [sys.executable, "-m", "alembic", "upgrade", "head"],
         [sys.executable, "-m", "scripts.seed_t63_journal"],
-        [sys.executable, "-m", "scripts.seed_t63_journal"],
     ):
         await asyncio.to_thread(subprocess.run, command, cwd=BACKEND, env=env, check=True)
     engine = create_async_engine(dsn)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
     try:
+        async with sessions.begin() as session:
+            await seed_journal(session)
         async with engine.connect() as connection:
             assert (
                 await connection.scalar(
