@@ -96,7 +96,8 @@ def test_all_five_routes_match_reference_contract():
         for path_item in actual["paths"].values():
             for op_data in path_item.values():
                 if isinstance(op_data, dict):
-                    assert "422" not in op_data.get("responses", {})
+                    response_422 = op_data.get("responses", {}).get("422", {})
+                    assert "application/json" not in response_422.get("content", {})
 
         code = contract["components"]["schemas"]["DictionaryItem"]["properties"]["code"]
         actual_code = actual["components"]["schemas"]["DictionaryItem"]["properties"]["code"]

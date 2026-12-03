@@ -7,7 +7,16 @@ from app.core.config import settings
 
 
 async def test_not_implemented_returns_problem_json(client: AsyncClient) -> None:
-    response = await client.get("/api/v1/journal/offerings")
+    from app.main import app
+
+    async def pending() -> None:
+        raise NotImplementedError
+
+    app.add_api_route("/_test_not_implemented", pending, methods=["GET"], include_in_schema=False)
+    try:
+        response = await client.get("/_test_not_implemented")
+    finally:
+        app.router.routes.pop()
     assert response.status_code == 501
     assert response.headers["content-type"].startswith("application/problem+json")
     body = response.json()
