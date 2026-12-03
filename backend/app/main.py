@@ -52,7 +52,7 @@ class LKSApp(FastAPI):
         schema = super().openapi()
         # Успешный ответ /ready возвращается как JSONResponse, несмотря на класс ошибки маршрута.
         schema["paths"]["/ready"]["get"]["responses"]["200"]["content"].pop("application/problem+json", None)
-        # Общий обработчик валидации возвращает 400 вместо стандартного 422 FastAPI.
+        # Заменяем только автоматически сгенерированный 422 валидации FastAPI.
         for path_item in schema.get("paths", {}).values():
             if not isinstance(path_item, dict):
                 continue
@@ -61,6 +61,9 @@ class LKSApp(FastAPI):
                     continue
                 responses = operation.get("responses")
                 if not isinstance(responses, dict) or "422" not in responses:
+                    continue
+                validation = responses["422"].get("content", {}).get("application/json", {}).get("schema", {})
+                if validation.get("$ref") != "#/components/schemas/HTTPValidationError":
                     continue
                 responses.pop("422", None)
                 if "400" not in responses:
