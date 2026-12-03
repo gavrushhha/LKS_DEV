@@ -1,5 +1,6 @@
 """Проверки массового запроса оценок и закрытого доступа к записи."""
 
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
@@ -10,9 +11,10 @@ from httpx import AsyncClient
 from app.api.v1.journal import require_grade_write_access
 from app.core.errors import ApiError
 from app.core.journal_deps import get_journal_service
+from app.domain.rules import is_grade_lower
 from app.main import app
 from app.models.grading_scale import GradingScale
-from app.models.journal import BulkRequestRecord, Grade, Offering
+from app.models.journal import BulkRequestRecord, Grade, Lesson, Offering
 from app.repositories.journal_repository import JournalRepository
 from app.schemas.journal import BulkResult, GradeBulkItem, GradeBulkRequest
 from app.services.journal_service import JournalService
@@ -156,3 +158,117 @@ async def test_bulk_accepts_500_and_rejects_501() -> None:
     assert len(repository.bulk_create_grades.await_args.args[4]) == 500
     with pytest.raises(ValidationError):
         GradeBulkRequest.model_validate({"items": [item] * 501})
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "values", "passing", "lower"),
+    [
+        ("10", "9", ["9", "10"], None, True),
+        ("9", "10", ["9", "10"], None, False),
+        ("Зачтено", "Не зачтено", ["Не зачтено", "Зачтено"], "Зачтено", True),
+        ("Не зачтено", "Зачтено", ["Не зачтено", "Зачтено"], "Зачтено", False),
+    ],
+)
+def test_grade_order_is_not_lexicographic(old, new, values, passing, lower) -> None:
+    """Сопоставить оценки по числу или смыслу зачётной шкалы."""
+    assert is_grade_lower(old, new, values, passing) is lower
+
+
+def test_grade_order_unknown_fails_closed() -> None:
+    """Не угадывать порядок произвольных текстовых значений."""
+    with pytest.raises(ValueError):
+        is_grade_lower("A", "B", ["A", "B", "C"], None)
+
+
+@pytest.mark.parametrize(
+    ("hours", "value", "comment", "updated"),
+    [
+        (1, "4", None, False),
+        (1, "4", "Причина изменения", True),
+        (25, "5", None, False),
+        (25, "5", "Причина изменения", True),
+    ],
+)
+async def test_bulk_update_requires_comment_when_needed(hours, value, comment, updated) -> None:
+    """Проверить изменение, комментарий и запись аудита для каждой оценки."""
+    offering, actor, key, scale_id, student = (uuid4() for _ in range(5))
+    grade = Grade(
+        id=uuid4(),
+        value="5",
+        weight=Decimal("1.0"),
+        comment=None,
+        created_at=datetime.now(UTC) - timedelta(hours=hours),
+    )
+    session = MagicMock()
+    session.scalar = AsyncMock(
+        side_effect=[
+            key,
+            BulkRequestRecord(key=key, actor_id=actor, offering_id=offering, request_hash="hash"),
+            Offering(
+                id=offering,
+                period_id=uuid4(),
+                teacher_id=actor,
+                curriculum_unit_id=uuid4(),
+                group_id="1",
+                grading_scale_id=scale_id,
+            ),
+            None,
+            grade,
+        ]
+    )
+    session.get = AsyncMock(return_value=GradingScale(id=scale_id, name="Тест", values=["4", "5"]))
+    session.flush = AsyncMock()
+    item = GradeBulkItem(
+        student_id=student, value=value, grade_type="current", comment=comment, weight=Decimal("2")
+    )
+    result = await JournalRepository(session).bulk_create_grades(
+        offering, actor, key, "hash", [(0, item)], []
+    )
+    if updated:
+        assert result.updated == 1 and result.applied == 1
+        assert grade.value == value
+        assert session.add.call_args.args[0].action == "updated"
+    else:
+        assert result.updated == 0
+        assert result.errors[0].code == "comment_required"
+        session.add.assert_not_called()
+
+
+async def test_bulk_update_old_lesson_fails_closed() -> None:
+    """Не разрешать старую правку до подключения проверки роли методиста."""
+    offering, actor, key, scale_id, student, lesson_id = (uuid4() for _ in range(6))
+    grade = Grade(
+        id=uuid4(),
+        value="5",
+        weight=Decimal("1"),
+        comment=None,
+        created_at=datetime.now(UTC) - timedelta(days=31),
+    )
+    lesson = Lesson(id=lesson_id, offering_id=offering, date=(datetime.now(UTC) - timedelta(days=31)).date())
+    session = MagicMock()
+    session.scalar = AsyncMock(
+        side_effect=[
+            key,
+            BulkRequestRecord(key=key, actor_id=actor, offering_id=offering, request_hash="hash"),
+            Offering(
+                id=offering,
+                period_id=uuid4(),
+                teacher_id=actor,
+                curriculum_unit_id=uuid4(),
+                group_id="1",
+                grading_scale_id=scale_id,
+            ),
+            None,
+            grade,
+        ]
+    )
+    session.get = AsyncMock(side_effect=[GradingScale(id=scale_id, name="Тест", values=["4", "5"]), lesson])
+    session.flush = AsyncMock()
+    item = GradeBulkItem(
+        student_id=student, lesson_id=lesson_id, value="4", grade_type="current", comment="Причина изменения"
+    )
+    result = await JournalRepository(session).bulk_create_grades(
+        offering, actor, key, "hash", [(0, item)], []
+    )
+    assert result.errors[0].code == "edit_window_expired"
+    session.add.assert_not_called()
