@@ -5,7 +5,7 @@ from datetime import date
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import String, cast, func, or_, select
+from sqlalchemy import ColumnElement, String, and_, cast, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.journal import Lesson, Offering, Statement
@@ -22,6 +22,18 @@ class OfferingReadScope:
     unrestricted: bool = False
     teacher_id: UUID | None = None
     group_ids: frozenset[str] = frozenset()
+
+    def predicate(self) -> ColumnElement[bool]:
+        if self.unrestricted:
+            return true()
+        return or_(Offering.teacher_id == self.teacher_id, Offering.group_id.in_(self.group_ids))
+
+
+@dataclass(frozen=True)
+class OfferingLessons:
+    allowed: bool
+    closed: bool
+    lessons: list[Lesson]
 
 
 def _ref(record_id: UUID | str, name: str | None) -> Ref:
@@ -56,12 +68,9 @@ class JournalRepository:
             .outerjoin(ScheduleDiscipline, ScheduleDiscipline.source_id == disciplines.c.source_id)
             .outerjoin(teachers, teachers.c.guid == teacher_guid)
             .outerjoin(ScheduleTeacher, ScheduleTeacher.source_id == teachers.c.source_id)
+            .where(scope.predicate())
             .order_by(Offering.id)
         )
-        if not scope.unrestricted:
-            statement = statement.where(
-                or_(Offering.teacher_id == scope.teacher_id, Offering.group_id.in_(scope.group_ids))
-            )
         if group_id is not None:
             statement = statement.where(Offering.group_id == group_id)
         if teacher_id is not None:
@@ -99,11 +108,19 @@ class JournalRepository:
     async def list_lessons(
         self,
         offering_id: UUID,
+        scope: OfferingReadScope,
         *,
         date_from: date | None = None,
         date_to: date | None = None,
-    ) -> list[tuple[Lesson, bool]]:
-        """Прочитать занятия и признак закрытия ведомости за период дисциплины."""
+    ) -> OfferingLessons | None:
+        """Проверить доступ к дисциплине и прочитать её занятия одним запросом."""
+        allowed = scope.predicate()
+        lesson_filters = [Lesson.offering_id == Offering.id, allowed]
+        if date_from is not None:
+            lesson_filters.append(Lesson.date >= date_from)
+        if date_to is not None:
+            lesson_filters.append(Lesson.date <= date_to)
+
         latest_status = (
             select(Statement.status)
             .where(Statement.offering_id == Offering.id, Statement.period_id == Offering.period_id)
@@ -113,18 +130,18 @@ class JournalRepository:
         )
         closed = func.coalesce(latest_status.in_(("closed", "signed")), False)
         statement = (
-            select(Lesson, closed)
-            .join(Offering, Offering.id == Lesson.offering_id)
-            .where(Lesson.offering_id == offering_id)
+            select(allowed, closed, Lesson)
+            .select_from(Offering)
+            .outerjoin(Lesson, and_(*lesson_filters))
+            .where(Offering.id == offering_id)
             .order_by(Lesson.date, Lesson.pair_number, Lesson.id)
         )
-        if date_from is not None:
-            statement = statement.where(Lesson.date >= date_from)
-        if date_to is not None:
-            statement = statement.where(Lesson.date <= date_to)
 
-        result = await self._session.execute(statement)
-        return [(lesson, is_closed) for lesson, is_closed in result]
+        rows = (await self._session.execute(statement)).all()
+        if not rows:
+            return None
+        can_read, is_closed, _ = rows[0]
+        return OfferingLessons(can_read, is_closed, [lesson for _, _, lesson in rows if lesson is not None])
 
     async def upsert_grades(self, offering_id: str, items: list[dict[str, Any]]) -> dict[str, Any]:
         raise NotImplementedError("T8.2")

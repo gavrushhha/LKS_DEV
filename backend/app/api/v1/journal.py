@@ -1,17 +1,30 @@
 """Журнал успеваемости (ТЗ, раздел 6)."""
 
+from datetime import date
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Query
+from pydantic import BeforeValidator
 
 from app.core.deps import CurrentUser
+from app.core.errors import PROBLEM_CONTENT_TYPE
 from app.core.lks_db import LksSessionDep
 from app.repositories.journal_repository import JournalRepository
-from app.schemas.journal import OfferingList
+from app.schemas.journal import LessonResponse, OfferingList
 from app.services.journal_service import JournalService
 
 router = APIRouter(prefix="/journal", tags=["Journal"])
+
+
+def _parse_lesson_date(value: str) -> date:
+    parsed = date.fromisoformat(value)
+    if parsed.isoformat() != value:
+        raise ValueError("Ожидается дата в формате ГГГГ-ММ-ДД")
+    return parsed
+
+
+LessonDate = Annotated[date, BeforeValidator(_parse_lesson_date)]
 
 
 @router.get(
@@ -33,10 +46,29 @@ async def list_offerings(
     )
 
 
-@router.get("/offerings/{offering_id}/lessons", summary="Занятия по дисциплине")
-async def list_lessons(offering_id: str) -> list[dict[str, object]]:
-    """TODO(T7.2)."""
-    raise NotImplementedError(offering_id)
+@router.get(
+    "/offerings/{offering_id}/lessons",
+    operation_id="listLessons",
+    summary="Занятия журнала по дисциплине",
+    response_description="Список занятий",
+    responses={
+        code: {
+            "description": description,
+            "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
+        }
+        for code, description in ((403, "Недостаточно прав"), (404, "Ресурс не найден"))
+    },
+)
+async def list_lessons(
+    offering_id: UUID,
+    user: CurrentUser,
+    session: LksSessionDep,
+    date_from: LessonDate | None = None,
+    date_to: LessonDate | None = None,
+) -> list[LessonResponse]:
+    return await JournalService(JournalRepository(session)).list_lessons(
+        user, offering_id, date_from=date_from, date_to=date_to
+    )
 
 
 @router.post("/offerings/{offering_id}/lessons", status_code=201, summary="Создать занятие")
