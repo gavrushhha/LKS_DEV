@@ -22,6 +22,7 @@ class User:
     schedule_group_ids: tuple[str, ...] = ()
     schedule_teacher_id: str | None = None
     schedule_child_ids: tuple[str, ...] = ()
+    journal_child_group_ids: tuple[str, ...] = ()
 
 
 _bearer = HTTPBearer(auto_error=False, scheme_name="bearerAuth")

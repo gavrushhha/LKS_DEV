@@ -1,0 +1,157 @@
+"""Контракт и права чтения дисциплин журнала T7.1."""
+
+from pathlib import Path
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import pytest
+import yaml
+from jsonschema import Draft202012Validator, FormatChecker
+from sqlalchemy import create_engine
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
+
+from app.core.config import settings
+from app.core.deps import User, get_current_user
+from app.core.lks_db import get_lks_session
+from app.main import app
+from app.models.base import Base
+from app.models.grading_scale import GradingScale
+from app.models.journal import Offering
+from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleTeacher
+
+URL = "/api/v1/journal/offerings"
+CONTRACT = yaml.safe_load(
+    (Path(__file__).resolve().parents[2] / "openapi/openapi.yaml").read_text(encoding="utf-8")
+)
+pytestmark = pytest.mark.contract
+
+
+@pytest.fixture
+def journal(monkeypatch):
+    engine = create_engine("sqlite://").execution_options(schema_translate_map={"education": None})
+    try:
+        Base.metadata.create_all(engine)
+        with Session(engine, expire_on_commit=False) as session:
+            offerings = [
+                Offering(curriculum_unit_id=uuid4(), teacher_id=uuid4(), period_id=uuid4(), group_id=group)
+                for group in ("101", "101", "202")
+            ]
+            scale = GradingScale(id=uuid4(), name="Пятибалльная", values=["2", "3", "4", "5"])
+            first, _, third = offerings
+            third.grading_scale_id = scale.id
+            discipline_guid = str(first.curriculum_unit_id)
+            session.add_all(
+                [
+                    ScheduleGroup(source_id="101", short_title="ИТ-101"),
+                    ScheduleGroup(source_id="202"),
+                    ScheduleDiscipline(source_id="11", title="Математика", source_guid=discipline_guid),
+                    ScheduleDiscipline(source_id="21", title="Дубликат", source_guid=discipline_guid.upper()),
+                    ScheduleTeacher(
+                        source_id="12", role_guid=str(first.teacher_id).upper(), last_name="Иванова"
+                    ),
+                    scale,
+                    *offerings,
+                ]
+            )
+            session.commit()
+            db = AsyncMock(spec=AsyncSession)
+            db.execute.side_effect = session.execute
+            monkeypatch.setitem(app.dependency_overrides, get_lks_session, lambda: db)
+            yield offerings
+    finally:
+        engine.dispose()
+
+
+async def test_offerings_require_authentication(client, monkeypatch):
+    monkeypatch.setattr(settings, "app_env", "dev")
+    response = await client.get(URL)
+    assert response.status_code == 401
+    assert response.json()["code"] == "unauthorized"
+
+
+@pytest.mark.parametrize(
+    ("role", "children", "child_groups", "expected"),
+    [
+        ("teacher", (), (), (0,)),
+        ("student", (), (), (0, 1)),
+        ("curator", (), (), (0, 1)),
+        ("parent", ("child",), ("202",), (2,)),
+        ("parent", ("child",), (), ()),
+        ("parent", (), ("202",), ()),
+        ("methodist", (), (), (0, 1, 2)),
+        ("admin", (), (), (0, 1, 2)),
+        ("guest", (), (), None),
+    ],
+)
+async def test_offerings_match_user_scope(
+    client, journal, monkeypatch, role, children, child_groups, expected
+):
+    user = User(
+        str(journal[0].teacher_id),
+        "u",
+        (role,),
+        schedule_group_ids=("101",),
+        schedule_child_ids=children,
+        journal_child_group_ids=child_groups,
+    )
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: user)
+    response = await client.get(URL)
+    if expected is None:
+        assert response.status_code == 403
+        assert response.json()["code"] == "insufficient_scope"
+        return
+    assert response.status_code == 200
+    data = response.json()
+    assert [item["id"] for item in data["items"]] == sorted(str(journal[index].id) for index in expected)
+    assert data["meta"] == {"next_cursor": None, "total": len(expected), "limit": 50}
+
+
+async def test_filters_and_response_contract(client, journal, monkeypatch):
+    first, second, third = journal
+    user = User(str(first.teacher_id), "teacher", ("teacher",), schedule_teacher_id=str(second.teacher_id))
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: user)
+
+    response = await client.get(
+        URL,
+        params={
+            "group_id": first.group_id,
+            "teacher_id": str(first.teacher_id),
+            "period_id": str(first.period_id),
+        },
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["items"] == [
+        {
+            "id": str(first.id),
+            "discipline": {"id": "11", "name": "Математика"},
+            "group": {"id": "101", "name": "ИТ-101"},
+            "teacher": {"id": str(first.teacher_id), "name": "Иванова"},
+            "period": {"id": str(first.period_id), "name": str(first.period_id)},
+        }
+    ]
+
+    operation = CONTRACT["paths"][URL]["get"]
+    schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
+    Draft202012Validator(
+        schema | {"components": CONTRACT["components"]}, format_checker=FormatChecker()
+    ).validate(data)
+    assert app.openapi()["paths"][URL]["get"]["operationId"] == operation["operationId"]
+
+    for params in ({"teacher_id": str(second.teacher_id)}, {"period_id": str(second.period_id)}):
+        empty = await client.get(URL, params=params)
+        assert empty.status_code == 200
+        assert empty.json()["items"] == []
+
+    for params in ({"group_id": "0"}, {"teacher_id": "bad"}, {"period_id": "bad"}):
+        invalid = await client.get(URL, params=params)
+        assert invalid.status_code == 400
+        assert invalid.headers["content-type"] == "application/problem+json"
+
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: User("u", "u", ("admin",)))
+    fallback = (await client.get(URL, params={"group_id": "202"})).json()["items"][0]
+    assert fallback["group"] == {"id": "202", "name": "202"}
+    assert fallback["discipline"]["name"] == str(third.curriculum_unit_id)
+    assert fallback["teacher"]["name"] == str(third.teacher_id)
+    assert fallback["grading_scale_id"] == str(third.grading_scale_id)
