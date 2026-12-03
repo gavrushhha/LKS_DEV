@@ -4,12 +4,12 @@ from datetime import date
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header
 
 from app.core.deps import CurrentUser
 from app.core.errors import ApiError
 from app.core.journal_deps import JournalServiceDep
-from app.schemas.journal import GradeResponse
+from app.schemas.journal import BulkResult, GradeBulkRequest, GradeResponse
 
 router = APIRouter(prefix="/journal", tags=["Journal"])
 
@@ -62,10 +62,21 @@ async def list_grades(
     )
 
 
+async def require_grade_write_access(offering_id: UUID, user: CurrentUser) -> UUID:
+    """Запретить запись до проверки прав и принадлежности студентов к группе."""
+    raise ApiError(503, "access_unavailable", "Проверка прав и состава группы ещё не настроена")
+
+
 @router.post("/offerings/{offering_id}/grades:bulk", summary="Массовая запись оценок")
-async def bulk_upsert_grades(offering_id: str) -> dict[str, object]:
-    """TODO(T8.2): Idempotency-Key, частичный успех, до 500 записей."""
-    raise NotImplementedError(offering_id)
+async def bulk_upsert_grades(
+    offering_id: UUID,
+    request: GradeBulkRequest,
+    actor_id: Annotated[UUID, Depends(require_grade_write_access)],
+    service: JournalServiceDep,
+    idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
+) -> BulkResult:
+    """Применить допустимые записи и вернуть сохранённый результат запроса."""
+    return await service.bulk_create_grades(offering_id, actor_id, idempotency_key, request)
 
 
 @router.patch("/grades/{grade_id}", summary="Изменить оценку")
