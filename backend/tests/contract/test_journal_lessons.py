@@ -1,5 +1,6 @@
 """Проверки SQL-выборки и API занятий журнала T7.2."""
 
+from copy import deepcopy
 from datetime import date
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -20,7 +21,7 @@ from app.models.base import Base
 from app.models.journal import Lesson, Offering, Statement
 from app.models.schedule_dictionary import ScheduleGroup
 from app.repositories.journal_repository import JournalRepository, OfferingReadScope
-from scripts.export_openapi import _verify_parameters
+from scripts.export_openapi import _verify_parameters, verify_openapi_contract
 
 OFFERING_ID = UUID(int=1)
 OTHER_OFFERING_ID = UUID(int=2)
@@ -264,13 +265,36 @@ def test_lesson_patch_openapi_contract():
     } == expected_body["properties"]
 
     responses = patch["responses"]
-    assert set(responses) == set(expected["patch"]["responses"]) | {"400", "401", "404", "422"}
+    assert set(responses) == set(expected["patch"]["responses"]) | {"400", "401", "404", "422", "503"}
     assert all("ETag" in responses[code]["headers"] for code in ("200", "412"))
     problem = {"application/problem+json": {"schema": {"$ref": "#/components/schemas/Problem"}}}
-    assert all(responses[code]["content"] == problem for code in ("400", "401", "403", "404", "412", "422"))
+    assert all(response["content"] == problem for code, response in responses.items() if code != "200")
     lesson = responses["200"]["content"]["application/json"]["schema"]
     list_lesson = schema["paths"][ROUTE]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
     assert lesson == list_lesson["items"]
     assert set(schemas[lesson["$ref"].split("/")[-1]]["properties"]) == set(
         CONTRACT["components"]["schemas"]["Lesson"]["properties"]
     )
+
+
+@pytest.mark.parametrize(
+    ("route", "method"),
+    [
+        ("/api/v1/journal/offerings", "get"),
+        (ROUTE, "get"),
+        (ROUTE, "post"),
+        ("/api/v1/journal/lessons/{lesson_id}", "patch"),
+    ],
+)
+def test_export_rejects_missing_journal_operation(route, method):
+    schema = deepcopy(app.openapi())
+    del schema["paths"][route][method]
+    with pytest.raises(ValueError, match=method.upper()):
+        verify_openapi_contract(schema)
+
+
+def test_export_rejects_changed_lesson_create_limit():
+    schema = deepcopy(app.openapi())
+    schema["components"]["schemas"]["LessonCreate"]["properties"]["pair_number"]["maximum"] = 11
+    with pytest.raises(ValueError, match="POST"):
+        verify_openapi_contract(schema)

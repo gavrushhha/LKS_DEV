@@ -33,7 +33,7 @@ def _audit_actor_id(user: User) -> UUID:
         return actor_id
     if settings.app_env == "dev" and (user.id, user.login) == ("dev", "dev"):
         return UUID(int=0)
-    raise ApiError(403, "insufficient_scope", "Не удалось определить автора правки")
+    raise ApiError(403, "insufficient_scope", "Не удалось определить автора изменения")
 
 
 def _lesson_response(lesson: Lesson, *, closed: bool) -> LessonResponse:
@@ -134,11 +134,26 @@ class JournalService:
 
         entry_id = data.schedule_entry_external_id
         if entry_id is not None:
+            # Закрытая ведомость запрещает запись независимо от состояния расписания.
+            await self._repository.require_open_offering(offering_id)
             await _check_scheduled_lesson(schedule, entry_id, offering.group_id, data)
 
+        actor_id = _audit_actor_id(user)
         lesson = Lesson(offering_id=offering_id, extra=entry_id is None, **data.model_dump(exclude={"extra"}))
         await self._repository.create_lesson(lesson)
-        return _lesson_response(lesson, closed=False)
+        created = _lesson_response(lesson, closed=False)
+        self._repository.add_audit(
+            AuditRecord(
+                entity="lesson",
+                entity_id=lesson.id,
+                action="create",
+                actor_id=actor_id,
+                before=None,
+                after=created.model_dump(mode="json", exclude={"closed", "etag"}),
+                created_at=datetime.now(UTC),
+            )
+        )
+        return created
 
     async def patch_lesson(
         self, user: User, lesson_id: UUID, data: LessonPatch, if_match: str
@@ -177,16 +192,19 @@ class JournalService:
         comment = (data.comment or "").strip()
         if late and not comment:
             raise ApiError(422, "business_rule_violation", "Для поздней правки занятия нужен комментарий")
-        audit = None
+        after = dict(changes)
         if comment:
-            audit = AuditRecord(
+            after["comment"] = comment
+        self._repository.add_audit(
+            AuditRecord(
                 entity="lesson",
                 entity_id=lesson_id,
                 action="update",
                 actor_id=_audit_actor_id(user),
                 before=current.model_dump(include=set(changes)),
-                after={**changes, "comment": comment},
+                after=after,
                 created_at=now,
             )
-        self._repository.update_lesson(locked.lesson, changes, audit)
+        )
+        self._repository.update_lesson(locked.lesson, changes)
         return _lesson_response(locked.lesson, closed=False)

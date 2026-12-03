@@ -7,6 +7,7 @@ import sys
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -17,13 +18,17 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.core.config import settings
 from app.core.deps import User, get_current_user
 from app.core.errors import ApiError
+from app.core.schedule_cache import ScheduleCache
 from app.main import app
 from app.models.journal import AuditRecord, Lesson, Offering, Statement
 from app.models.schedule_dictionary import ScheduleGroup
 from app.repositories.journal_repository import JournalRepository
+from app.schemas.common import PageMeta, Ref
 from app.schemas.journal import LessonPatch
+from app.schemas.schedule import ScheduleEntry, ScheduleList, SourceInfo
 from app.services import journal_service
 from app.services.journal_service import JournalService
+from app.services.schedule_service import ScheduleService, ScheduleSource
 
 pytestmark = pytest.mark.integration
 BACKEND = Path(__file__).resolve().parents[2]
@@ -133,6 +138,104 @@ async def test_create_checks_latest_statement_in_offering_period(journal_postgre
         assert (error.value.status_code, error.value.code) == (409, "statement_closed")
 
 
+def assert_problem(response, status, code):
+    assert (response.status_code, response.json()["code"]) == (status, code)
+    assert response.headers["content-type"] == "application/problem+json"
+    assert response.json()["trace_id"] == response.headers["X-Request-ID"]
+
+
+async def test_post_lesson_checks_schedule_and_commits_audit(client, journal_postgres, monkeypatch):
+    sessions, offering = journal_postgres
+    today = datetime.now(UTC).date()
+    url = f"/api/v1/journal/offerings/{offering.id}/lessons"
+    body = {"date": today.isoformat(), "pair_number": 2, "lesson_type": "lab"}
+    user = User(id=str(offering.teacher_id), login="owner", roles=("teacher",))
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: user)
+    monkeypatch.setattr(app.state, "db_sessions", sessions, raising=False)
+    source = AsyncMock(spec=ScheduleSource)
+    cache = AsyncMock(spec=ScheduleCache)
+    cache.get_revision.return_value = None
+    monkeypatch.setattr(app.state, "schedule_service", ScheduleService(source, cache), raising=False)
+    entry = ScheduleEntry(
+        id="source-entry",
+        date=today,
+        pair_number=2,
+        lesson_type="lab",
+        week_parity="every",
+        group=Ref(id=offering.group_id, name="Test group"),
+        source=SourceInfo(system="tandem"),
+    )
+    scheduled = body | {"schedule_entry_external_id": entry.id}
+    for entries, payload in (
+        ([], scheduled),
+        ([entry.model_copy(update={"is_cancelled": True})], scheduled),
+        ([entry.model_copy(update={"group": Ref(id="1", name="Another group")})], scheduled),
+        ([entry], scheduled | {"pair_number": 3}),
+    ):
+        source.fetch_entry.return_value = ScheduleList(items=entries, meta=PageMeta(limit=1))
+        assert_problem(await client.post(url, json=payload), 422, "business_rule_violation")
+    source.fetch_entry.side_effect = ConnectionError
+    assert_problem(await client.post(url, json=scheduled), 503, "schedule_source_unavailable")
+    source.fetch_entry.side_effect = None
+
+    responses = await asyncio.gather(client.post(url, json=scheduled), client.post(url, json=scheduled))
+    created, duplicate = sorted(responses, key=lambda response: response.status_code)
+    assert created.status_code == 201 and created.json()["extra"] is False
+    assert source.fetch_entry.call_args.kwargs["user"].schedule_group_ids == (offering.group_id,)
+    assert (await client.get(url)).json() == [created.json()]
+    assert_problem(duplicate, 409, "duplicate_entry")
+    async with sessions.begin() as session:
+        audit = (
+            await session.scalars(
+                select(AuditRecord)
+                .join(Lesson, Lesson.id == AuditRecord.entity_id)
+                .where(Lesson.offering_id == offering.id)
+            )
+        ).one()
+        assert (audit.action, audit.before, audit.actor_id) == ("create", None, offering.teacher_id)
+        assert audit.after == {
+            key: value for key, value in created.json().items() if key not in {"closed", "etag"}
+        }
+        session.add(
+            Statement(
+                offering_id=offering.id, period_id=offering.period_id, version=1, status="closed", rows=[]
+            )
+        )
+
+    source.reset_mock()
+    source.fetch_entry.side_effect = ConnectionError
+    assert_problem(await client.post(url, json=scheduled), 409, "statement_closed")
+    source.fetch_entry.assert_not_awaited()
+
+
+async def test_lesson_mutations_roll_back_if_audit_insert_fails(client, journal_postgres, monkeypatch):
+    sessions, offering = journal_postgres
+    lesson = make_lesson(offering)
+    lesson.date = datetime.now(UTC).date()
+    async with sessions.begin() as session:
+        await JournalRepository(session).create_lesson(lesson)
+    url = f"/api/v1/journal/offerings/{offering.id}/lessons"
+    user = User(id=str(offering.teacher_id), login="owner", roles=("teacher",))
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: user)
+    monkeypatch.setattr(app.state, "db_sessions", sessions, raising=False)
+    original = (await client.get(url)).json()[0]
+
+    add_audit = JournalRepository.add_audit
+
+    def reject_audit(repository, record):
+        record.actor_id = None  # Нарушаем NOT NULL при вставке записи аудита.
+        add_audit(repository, record)
+
+    monkeypatch.setattr(JournalRepository, "add_audit", reject_audit)
+    body = {"date": lesson.date.isoformat(), "pair_number": 2, "lesson_type": "lab", "extra": True}
+    assert_problem(await client.post(url, json=body), 500, "internal_error")
+    edited = await client.patch(
+        f"/api/v1/journal/lessons/{lesson.id}", json={"topic": "Тема"}, headers={"If-Match": original["etag"]}
+    )
+    assert_problem(edited, 500, "internal_error")
+    assert (await client.get(url)).json() == [original]
+
+
 @pytest.mark.parametrize("days", [30, 31])
 async def test_lesson_patch_edit_window_and_audit(journal_postgres, monkeypatch, days):
     sessions, offering = journal_postgres
@@ -180,19 +283,19 @@ async def test_lesson_patch_edit_window_and_audit(journal_postgres, monkeypatch,
         (persisted,) = await service.list_lessons(owner, offering.id, date_from=None, date_to=None)
         assert persisted == updated and persisted.etag == updated.etag
         records = await session.scalars(select(AuditRecord).where(AuditRecord.entity_id == lesson.id))
-        entry = records.one_or_none()
-        if days == 30:
-            assert entry is None
-        else:
-            assert entry is not None
-            assert (entry.entity, entry.action, str(entry.actor_id), entry.created_at) == (
-                "lesson",
-                "update",
-                methodist.id,
-                now,
-            )
-            assert entry.before == {"topic": None, "lesson_type": "practice"}
-            assert entry.after == {"topic": "Новая тема", "lesson_type": "lab", "comment": "Уточнение темы"}
+        entry = records.one()
+        actor = owner if days == 30 else methodist
+        assert (entry.entity, entry.action, str(entry.actor_id), entry.created_at) == (
+            "lesson",
+            "update",
+            actor.id,
+            now,
+        )
+        assert entry.before == {"topic": None, "lesson_type": "practice"}
+        after = {"topic": "Новая тема", "lesson_type": "lab"}
+        if days == 31:
+            after["comment"] = "Уточнение темы"
+        assert entry.after == after
 
 
 async def test_patch_lesson_api_and_concurrent_etags(client, journal_postgres, monkeypatch):
@@ -206,17 +309,15 @@ async def test_patch_lesson_api_and_concurrent_etags(client, journal_postgres, m
     monkeypatch.setattr(settings, "app_env", "dev")
     monkeypatch.setattr(app.state, "db_sessions", sessions, raising=False)
 
-    def assert_problem(response, status, code):
-        assert (response.status_code, response.json()["code"]) == (status, code)
-        assert response.headers["content-type"] == "application/problem+json"
-        assert response.json()["trace_id"] == response.headers["X-Request-ID"]
-
     assert_problem(await client.patch(patch_url, json={}), 401, "unauthorized")
     user = User(id=str(offering.teacher_id), login="owner", roles=("teacher",))
     monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: user)
     (original,) = (await client.get(get_url)).json()
     headers = {"If-Match": original["etag"]}
     assert_problem(await client.patch(patch_url, json={}), 400, "validation_error")
+    weak = await client.patch(patch_url, json={}, headers={"If-Match": "W/" + original["etag"]})
+    assert_problem(weak, 412, "precondition_failed")
+    assert weak.headers["ETag"] == original["etag"]
     bad_values = {"topic": "x" * 501, "lesson_type": "invalid", "homework": "x" * 5001, "comment": "x" * 2001}
     for field, value in bad_values.items():
         for invalid in (None, value):
@@ -248,6 +349,8 @@ async def test_patch_lesson_api_and_concurrent_etags(client, journal_postgres, m
     assert current["etag"] == updated.headers["ETag"] == stale.headers["ETag"] != original["etag"]
 
     async with sessions.begin() as session:
+        audit = (await session.scalars(select(AuditRecord).where(AuditRecord.entity_id == lesson.id))).one()
+        assert audit.after == change
         session.add(
             Statement(
                 offering_id=offering.id, period_id=offering.period_id, version=1, status="signed", rows=[]

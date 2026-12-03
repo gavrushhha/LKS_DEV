@@ -177,14 +177,17 @@ class JournalRepository:
         statement = select(_offering_closed()).select_from(Offering).where(Offering.id == offering_id)
         return bool(await self._session.scalar(statement))
 
+    async def require_open_offering(self, offering_id: UUID) -> None:
+        if await self._is_offering_closed(offering_id):
+            raise ApiError(409, "statement_closed", "Ведомость закрыта")
+
     async def create_lesson(self, lesson: Lesson) -> None:
         """Проверить и добавить занятие в транзакции вызывающего кода."""
         offering = select(Offering.id).where(Offering.id == lesson.offering_id)
         # У T6 нет уникального ключа для дублей. Пишущие запросы ждут одну строку дисциплины.
         if await self._session.scalar(offering.with_for_update()) is None:
             raise ApiError(404, "not_found", "Дисциплина журнала не найдена")
-        if await self._is_offering_closed(lesson.offering_id):
-            raise ApiError(409, "statement_closed", "Ведомость закрыта")
+        await self.require_open_offering(lesson.offering_id)
 
         same_lesson = and_(Lesson.date == lesson.date, Lesson.pair_number == lesson.pair_number)
         if lesson.schedule_entry_external_id is not None:
@@ -198,12 +201,13 @@ class JournalRepository:
         self._session.add(lesson)
         await self._session.flush()
 
-    def update_lesson(self, lesson: Lesson, changes: dict[str, str], audit: AuditRecord | None) -> None:
-        """Сохранить правки и комментарий в транзакции, которая блокирует занятие."""
+    def update_lesson(self, lesson: Lesson, changes: dict[str, str]) -> None:
+        """Сохранить правки в транзакции, которая блокирует занятие."""
         for field, value in changes.items():
             setattr(lesson, field, value)
-        if audit is not None:
-            self._session.add(audit)
+
+    def add_audit(self, audit: AuditRecord) -> None:
+        self._session.add(audit)
 
     async def upsert_grades(self, offering_id: str, items: list[dict[str, Any]]) -> dict[str, Any]:
         raise NotImplementedError("T8.2")

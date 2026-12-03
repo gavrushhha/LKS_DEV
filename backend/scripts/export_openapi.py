@@ -34,6 +34,12 @@ SCHEDULE_ROUTES = frozenset(
 IMPLEMENTED_ROUTES = DICTIONARY_ROUTES | SCHEDULE_ROUTES | frozenset({"/health", "/ready"})
 CREATE_LESSON_ROUTE = "/api/v1/journal/offerings/{offering_id}/lessons"
 PATCH_LESSON_ROUTE = "/api/v1/journal/lessons/{lesson_id}"
+JOURNAL_EXTRA_STATUSES = {
+    ("/api/v1/journal/offerings", "get"): {"400", "401", "403", "503"},
+    (CREATE_LESSON_ROUTE, "get"): {"400", "401", "503"},
+    (CREATE_LESSON_ROUTE, "post"): {"400", "401", "403", "404", "503"},
+    (PATCH_LESSON_ROUTE, "patch"): {"400", "401", "404", "422", "503"},
+}
 _HTTP_METHODS = frozenset({"get", "put", "post", "delete", "options", "head", "patch", "trace"})
 _PARAM_CONSTRAINTS = ("type", "maxLength", "minLength", "minimum", "maximum", "default", "pattern", "enum")
 
@@ -107,6 +113,88 @@ def _verify_response_schema(
             raise ValueError(f"{spec_name}: поля ответа 200 не совпадают для {route}")
 
 
+def _journal_schema(schema: dict[str, Any], components: dict[str, Any], *, request: bool) -> dict[str, Any]:
+    """Сравнить структуру и ограничения схем T7 без оформительских полей."""
+    ref = schema.get("$ref")
+    if ref:
+        schema = components[ref.rsplit("/", 1)[-1]]
+    result = {key: value for key, value in schema.items() if key in (*_PARAM_CONSTRAINTS, "format")}
+    if "properties" in schema:
+        result["properties"] = {
+            key: _journal_schema(value, components, request=request)
+            for key, value in schema["properties"].items()
+            # В T7.1 БД ЛКС не хранит количество часов.
+            if not (ref == "#/components/schemas/Offering" and key == "hours_total")
+        }
+    if "items" in schema:
+        result["items"] = _journal_schema(schema["items"], components, request=request)
+    if request and schema.get("required"):
+        result["required"] = sorted(schema["required"])
+    if schema.get("nullable"):
+        # Эталон T7 пока описывает null в синтаксисе OpenAPI 3.0.
+        return {"anyOf": [result, {"type": "null"}]}
+    if "anyOf" in schema:
+        result["anyOf"] = [_journal_schema(option, components, request=request) for option in schema["anyOf"]]
+    return result
+
+
+def _verify_journal_contract(expected: dict[str, Any], actual: dict[str, Any]) -> None:
+    reference = expected["components"]
+    generated = actual.get("components", {})
+    problem = {"application/problem+json": {"schema": {"$ref": "#/components/schemas/Problem"}}}
+    for (route, method), extra_statuses in JOURNAL_EXTRA_STATUSES.items():
+        label = f"{method.upper()} {route}"
+        ref_path = expected["paths"][route]
+        ref_op = ref_path[method]
+        act_op = actual.get("paths", {}).get(route, {}).get(method)
+        if act_op is None:
+            raise ValueError(f"{label}: операция отсутствует")
+        if act_op.get("operationId") != ref_op["operationId"] or act_op.get("security") != [
+            {"bearerAuth": []}
+        ]:
+            raise ValueError(f"{label}: operationId или авторизация не соответствует контракту")
+        ref_params = [
+            reference["parameters"][item["$ref"].rsplit("/", 1)[-1]] if "$ref" in item else item
+            for item in ref_path.get("parameters", []) + ref_op.get("parameters", [])
+        ]
+        act_params = act_op.get("parameters", [])
+        _verify_parameters("OpenAPI", label, act_params, ref_params)
+        for param in act_params:
+            ref_param = next(p for p in ref_params if (p["name"], p["in"]) == (param["name"], param["in"]))
+            if _unwrap_nullable(param["schema"]).get("format") != ref_param["schema"].get("format"):
+                raise ValueError(f"{label}: формат параметра {param['name']} не совпадает")
+
+        ref_body = ref_op.get("requestBody")
+        act_body = act_op.get("requestBody")
+        if ref_body or act_body:
+            if not ref_body or not act_body or ref_body.get("required") != act_body.get("required"):
+                raise ValueError(f"{label}: обязательность тела запроса не совпадает")
+            act_schema = act_body["content"].get("application/json", {}).get("schema", {})
+            ref_schema = ref_body["content"]["application/json"]["schema"]
+            if _journal_schema(act_schema, generated["schemas"], request=True) != _journal_schema(
+                ref_schema, reference["schemas"], request=True
+            ):
+                raise ValueError(f"{label}: схема тела запроса не совпадает")
+
+        responses = act_op.get("responses", {})
+        if set(responses) != set(ref_op["responses"]) | extra_statuses:
+            raise ValueError(f"{label}: статусы ответов не совпадают")
+        success = "201" if method == "post" else "200"
+        ref_schema = ref_op["responses"][success]["content"]["application/json"]["schema"]
+        act_schema = responses[success]["content"].get("application/json", {}).get("schema", {})
+        if _journal_schema(act_schema, generated["schemas"], request=False) != _journal_schema(
+            ref_schema, reference["schemas"], request=False
+        ):
+            raise ValueError(f"{label}: схема ответа {success} не совпадает")
+        for status, response in responses.items():
+            if status != success and response.get("content") != problem:
+                raise ValueError(f"{label}: схема ошибки {status} не совпадает")
+        if method == "patch":
+            etag = {"schema": {"type": "string"}}
+            if any(responses[status].get("headers", {}).get("ETag") != etag for status in ("200", "412")):
+                raise ValueError(f"{label}: ответы 200 и 412 должны содержать ETag")
+
+
 def verify_openapi_contract(actual: dict[str, Any]) -> None:
     """Сверить две эталонные спеки между собой и сгенерированную схему OpenAPI с ними."""
     spec_bytes = [path.read_bytes() for path in REFERENCE_SPECS]
@@ -120,10 +208,7 @@ def verify_openapi_contract(actual: dict[str, Any]) -> None:
         missing = {route for route in IMPLEMENTED_ROUTES if "get" not in actual_paths.get(route, {})}
         if missing:
             raise ValueError(f"{spec_path.name}: отсутствуют маршруты: {', '.join(sorted(missing))}")
-        expected_create = expected["paths"][CREATE_LESSON_ROUTE]["post"]["responses"]
-        actual_create = actual_paths.get(CREATE_LESSON_ROUTE, {}).get("post", {}).get("responses", {})
-        if not expected_create.keys() <= actual_create.keys():
-            raise ValueError(f"{spec_path.name}: отсутствуют ответы POST для {CREATE_LESSON_ROUTE}")
+        _verify_journal_contract(expected, actual)
         for route, act_path_item in actual_paths.items():
             if route not in expected.get("paths", {}):
                 raise ValueError(f"{spec_path.name}: маршрут {route} отсутствует в эталонной спеке")

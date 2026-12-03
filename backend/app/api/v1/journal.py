@@ -1,6 +1,6 @@
 """Журнал успеваемости (ТЗ, раздел 6)."""
 
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
@@ -16,6 +16,17 @@ from app.services.schedule_service import ScheduleService
 
 router = APIRouter(prefix="/journal", tags=["Journal"])
 _ETAG_HEADERS = {"ETag": {"schema": {"type": "string"}}}
+_READ_ERRORS: dict[int | str, dict[str, Any]] = {
+    code: {
+        "description": description,
+        "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
+    }
+    for code, description in (
+        (401, "Требуется аутентификация"),
+        (403, "Недостаточно прав"),
+        (503, "Сервис недоступен"),
+    )
+}
 
 
 @router.get(
@@ -24,6 +35,7 @@ _ETAG_HEADERS = {"ETag": {"schema": {"type": "string"}}}
     summary="Дисциплины, доступные для ведения журнала",
     response_description="Список дисциплин",
     response_model_exclude_unset=True,
+    responses=_READ_ERRORS,
 )
 async def list_offerings(
     user: CurrentUser,
@@ -43,11 +55,11 @@ async def list_offerings(
     summary="Занятия журнала по дисциплине",
     response_description="Список занятий",
     responses={
-        code: {
-            "description": description,
+        **_READ_ERRORS,
+        404: {
+            "description": "Ресурс не найден",
             "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
-        }
-        for code, description in ((403, "Недостаточно прав"), (404, "Ресурс не найден"))
+        },
     },
 )
 async def list_lessons(
@@ -119,6 +131,7 @@ async def create_lesson(
                 (404, "Занятие не найдено"),
                 (412, "Устаревший ETag, ресурс изменён другим пользователем"),
                 (422, "Нарушено бизнес-правило"),
+                (503, "Сервис недоступен"),
             )
         },
     },
