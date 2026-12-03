@@ -32,6 +32,7 @@ SCHEDULE_ROUTES = frozenset(
     }
 )
 IMPLEMENTED_ROUTES = DICTIONARY_ROUTES | SCHEDULE_ROUTES | frozenset({"/health", "/ready"})
+CREATE_LESSON_ROUTE = "/api/v1/journal/offerings/{offering_id}/lessons"
 _HTTP_METHODS = frozenset({"get", "put", "post", "delete", "options", "head", "patch", "trace"})
 _PARAM_CONSTRAINTS = ("type", "maxLength", "minLength", "minimum", "maximum", "default", "pattern", "enum")
 
@@ -118,6 +119,10 @@ def verify_openapi_contract(actual: dict[str, Any]) -> None:
         missing = {route for route in IMPLEMENTED_ROUTES if "get" not in actual_paths.get(route, {})}
         if missing:
             raise ValueError(f"{spec_path.name}: отсутствуют маршруты: {', '.join(sorted(missing))}")
+        expected_create = expected["paths"][CREATE_LESSON_ROUTE]["post"]["responses"]
+        actual_create = actual_paths.get(CREATE_LESSON_ROUTE, {}).get("post", {}).get("responses", {})
+        if not expected_create.keys() <= actual_create.keys():
+            raise ValueError(f"{spec_path.name}: отсутствуют ответы POST для {CREATE_LESSON_ROUTE}")
         for route, act_path_item in actual_paths.items():
             if route not in expected.get("paths", {}):
                 raise ValueError(f"{spec_path.name}: маршрут {route} отсутствует в эталонной спеке")
@@ -127,8 +132,12 @@ def verify_openapi_contract(actual: dict[str, Any]) -> None:
                     continue
                 if method not in exp_path_item:
                     raise ValueError(f"{spec_path.name}: метод {method} для {route} отсутствует в спеке")
-                if "422" in act_op.get("responses", {}):
-                    raise ValueError(f"{spec_path.name}: лишний 422 в {route}")
+                response_422 = act_op.get("responses", {}).get("422")
+                if response_422 is not None and (
+                    "422" not in exp_path_item[method]["responses"]
+                    or set(response_422.get("content", {})) != {"application/problem+json"}
+                ):
+                    raise ValueError(f"{spec_path.name}: некорректный 422 в {route}")
                 if route not in IMPLEMENTED_ROUTES:
                     continue
                 exp_op = exp_path_item[method]

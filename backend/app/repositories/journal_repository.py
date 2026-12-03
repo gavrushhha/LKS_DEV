@@ -147,6 +147,9 @@ class JournalRepository:
         can_read, is_closed, _ = rows[0]
         return OfferingLessons(can_read, is_closed, [lesson for _, _, lesson in rows if lesson is not None])
 
+    async def get_offering(self, offering_id: UUID) -> Offering | None:
+        return await self._session.get(Offering, offering_id)
+
     async def create_lesson(self, lesson: Lesson) -> None:
         """Проверить и добавить занятие в транзакции вызывающего кода."""
         offering = select(Offering.id).where(Offering.id == lesson.offering_id)

@@ -220,3 +220,18 @@ async def test_lesson_response_contract_and_etag(client, journal_api, session):
         "required": list(fields),
     }
     Draft202012Validator({"type": "array", "items": schema}, format_checker=FormatChecker()).validate(closed)
+
+
+def test_lesson_create_openapi_contract():
+    schema = app.openapi()
+    operation = schema["paths"][ROUTE]["post"]
+    expected = CONTRACT["paths"][ROUTE]["post"]
+    assert operation["operationId"] == expected["operationId"]
+    assert operation["security"] == [{"bearerAuth": []}]
+    assert operation["requestBody"] == expected["requestBody"]
+    body = schema["components"]["schemas"]["LessonCreate"]
+    assert body["required"] == CONTRACT["components"]["schemas"]["LessonCreate"]["required"]
+    assert set(operation["responses"]["201"]["content"]) == {"application/json"}
+    problem = {"application/problem+json": {"schema": {"$ref": "#/components/schemas/Problem"}}}
+    for status in ("400", "401", "403", "404", "409", "422", "503"):
+        assert operation["responses"][status]["content"] == problem

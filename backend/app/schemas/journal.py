@@ -3,13 +3,44 @@
 import json
 from datetime import date
 from hashlib import sha256
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, computed_field
+from pydantic import BaseModel, BeforeValidator, Field, StrictBool, computed_field, field_validator
 from pydantic.json_schema import SkipJsonSchema
 
 from app.schemas.common import PageMeta, Ref
+
+
+def _parse_lesson_date(value: object) -> date:
+    if type(value) is date:
+        return value
+    if isinstance(value, str):
+        parsed = date.fromisoformat(value)
+        if parsed.isoformat() == value:
+            return parsed
+    raise ValueError("Ожидается дата в формате ГГГГ-ММ-ДД")
+
+
+LessonDate = Annotated[date, BeforeValidator(_parse_lesson_date)]
+LessonType = Literal["lecture", "practice", "lab", "seminar", "exam", "consultation"]
+
+
+class LessonCreate(BaseModel):
+    schedule_entry_external_id: str | None = None
+    date: LessonDate
+    pair_number: int = Field(ge=1, le=10, strict=True)
+    lesson_type: LessonType
+    topic: Annotated[str, Field(max_length=500)] | SkipJsonSchema[None] = None
+    homework: Annotated[str, Field(max_length=5000)] | SkipJsonSchema[None] = None
+    extra: StrictBool = False
+
+    @field_validator("topic", "homework")
+    @classmethod
+    def validate_text(cls, value: str | None) -> str:
+        if value is None or "\x00" in value:
+            raise ValueError("Ожидается строка без нулевых символов")
+        return value
 
 
 class OfferingResponse(BaseModel):
@@ -36,7 +67,7 @@ class LessonFields(BaseModel):
     schedule_entry_external_id: str | None
     date: date
     pair_number: int
-    lesson_type: Literal["lecture", "practice", "lab", "seminar", "exam", "consultation"]
+    lesson_type: LessonType
     topic: str | None
     homework: str | None
     extra: bool
