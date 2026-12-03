@@ -37,6 +37,13 @@ class OfferingLessons:
     lessons: list[Lesson]
 
 
+@dataclass(frozen=True)
+class LessonForUpdate:
+    lesson: Lesson
+    offering: Offering
+    closed: bool
+
+
 def _ref(record_id: UUID | str, name: str | None) -> Ref:
     identifier = str(record_id)
     return Ref(id=identifier, name=(name or "").strip() or identifier)
@@ -150,14 +157,33 @@ class JournalRepository:
     async def get_offering(self, offering_id: UUID) -> Offering | None:
         return await self._session.get(Offering, offering_id)
 
+    async def get_lesson_for_update(self, lesson_id: UUID) -> LessonForUpdate | None:
+        """Заблокировать занятие и дисциплину до завершения транзакции вызывающего кода."""
+        statement = (
+            select(Lesson, Offering)
+            .join(Offering, Offering.id == Lesson.offering_id)
+            .where(Lesson.id == lesson_id)
+            .with_for_update(of=(Lesson, Offering))
+            .execution_options(populate_existing=True)
+        )
+        row = (await self._session.execute(statement)).one_or_none()
+        if row is None:
+            return None
+        lesson, offering = row
+        # Отдельный запрос видит ведомость, зафиксированную во время ожидания блокировки.
+        return LessonForUpdate(lesson, offering, await self._is_offering_closed(offering.id))
+
+    async def _is_offering_closed(self, offering_id: UUID) -> bool:
+        statement = select(_offering_closed()).select_from(Offering).where(Offering.id == offering_id)
+        return bool(await self._session.scalar(statement))
+
     async def create_lesson(self, lesson: Lesson) -> None:
         """Проверить и добавить занятие в транзакции вызывающего кода."""
         offering = select(Offering.id).where(Offering.id == lesson.offering_id)
         # У T6 нет уникального ключа для дублей. Пишущие запросы ждут одну строку дисциплины.
         if await self._session.scalar(offering.with_for_update()) is None:
             raise ApiError(404, "not_found", "Дисциплина журнала не найдена")
-        closed = select(_offering_closed()).select_from(Offering).where(Offering.id == lesson.offering_id)
-        if await self._session.scalar(closed):
+        if await self._is_offering_closed(lesson.offering_id):
             raise ApiError(409, "statement_closed", "Ведомость закрыта")
 
         same_lesson = and_(Lesson.date == lesson.date, Lesson.pair_number == lesson.pair_number)

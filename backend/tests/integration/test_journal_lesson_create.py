@@ -1,4 +1,4 @@
-"""Проверки создания занятия через репозиторий на отдельной PostgreSQL."""
+"""Проверки записи занятий через репозиторий на отдельной PostgreSQL."""
 
 import asyncio
 import os
@@ -118,3 +118,36 @@ async def test_create_checks_latest_statement_in_offering_period(journal_postgre
         with pytest.raises(ApiError) as error:
             await JournalRepository(session).create_lesson(make_lesson(offering, pair_number=2))
         assert (error.value.status_code, error.value.code) == (409, "statement_closed")
+
+
+async def test_lesson_for_update_reads_committed_state_after_lock(journal_postgres):
+    sessions, offering = journal_postgres
+    lesson = make_lesson(offering)
+    async with sessions.begin() as session:
+        await JournalRepository(session).create_lesson(lesson)
+
+    async with sessions.begin() as contender, asyncio.TaskGroup() as tasks:
+        cached = await contender.get(Lesson, lesson.id)
+        assert cached is not None and cached.topic is None
+        pid = await contender.scalar(text("SELECT pg_backend_pid()"))
+        repository = JournalRepository(contender)
+        async with sessions.begin() as writer:
+            locked = await JournalRepository(writer).get_lesson_for_update(lesson.id)
+            assert locked is not None and not locked.closed
+            locked.lesson.topic = "Новая тема"
+            writer.add(
+                Statement(
+                    offering_id=offering.id, period_id=offering.period_id, version=1, status="closed", rows=[]
+                )
+            )
+            pending = tasks.create_task(repository.get_lesson_for_update(lesson.id))
+            async with asyncio.timeout(5):
+                blocking_count = text("SELECT cardinality(pg_blocking_pids(:pid))")
+                while not await writer.scalar(blocking_count, {"pid": pid}):  # noqa: ASYNC110
+                    await asyncio.sleep(0.01)
+
+        updated = await pending
+        assert updated is not None and updated.closed
+        assert updated.offering.id == offering.id
+        assert updated.lesson is cached and cached.topic == "Новая тема"
+        assert await repository.get_lesson_for_update(uuid4()) is None
