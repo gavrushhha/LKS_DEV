@@ -70,11 +70,12 @@ async def test_bulk_forwards_key_and_response(client: AsyncClient) -> None:
         response = await client.post(
             f"/api/v1/journal/offerings/{offering}/grades:bulk",
             json={"items": [{"student_id": str(uuid4()), "value": "5", "grade_type": "current"}]},
-            headers={"Idempotency-Key": str(key)},
+            headers={"Idempotency-Key": str(key), "Authorization": "Bearer test"},
         )
         assert response.status_code == 200
         assert response.json()["created"] == 1
         assert service.bulk_create_grades.await_args.args[:3] == (offering, actor, key)
+        assert service.bulk_create_grades.await_args.kwargs["actor_roles"] == ("methodist",)
     finally:
         app.dependency_overrides.pop(require_grade_write_access, None)
         app.dependency_overrides.pop(get_journal_service, None)
@@ -273,3 +274,78 @@ async def test_bulk_update_old_lesson_fails_closed() -> None:
     )
     assert result.errors[0].code == "edit_window_expired"
     session.add.assert_not_called()
+
+
+async def test_bulk_weight_boundaries_preserve_partial_success() -> None:
+    """Принимать 99.99 и вернуть ошибки только для недопустимых весов."""
+    repository = MagicMock()
+    repository.bulk_create_grades = AsyncMock(return_value=BulkResult())
+    service = JournalService(repository)
+    base = {"student_id": str(uuid4()), "value": "5", "grade_type": "current"}
+    request = GradeBulkRequest.model_validate(
+        {
+            "items": [
+                base | {"weight": 99.99},
+                base | {"weight": 100.0},
+                base | {"weight": "1.234"},
+                base | {"weight": "-0.01"},
+            ]
+        }
+    )
+    await service.bulk_create_grades(uuid4(), uuid4(), uuid4(), request)
+    args = repository.bulk_create_grades.await_args.args
+    assert [(index, item.weight) for index, item in args[4]] == [(0, Decimal("99.99"))]
+    assert [error.index for error in args[5]] == [1, 2, 3]
+
+
+@pytest.mark.parametrize(
+    ("roles", "comment", "allowed", "error_code"),
+    [
+        (("methodist",), "Причина изменения", True, None),
+        (("methodist",), "коротко", False, "comment_required"),
+        (("teacher",), "Причина изменения", False, "edit_window_expired"),
+    ],
+)
+async def test_bulk_old_grade_methodist_exception(roles, comment, allowed, error_code) -> None:
+    """Применить исключение методиста при правке старого занятия."""
+    offering, actor, key, scale_id, student, lesson_id = (uuid4() for _ in range(6))
+    grade = Grade(
+        id=uuid4(),
+        value="5",
+        weight=Decimal("1"),
+        comment=None,
+        created_at=datetime.now(UTC) - timedelta(days=31),
+        updated_at=datetime.now(UTC),
+    )
+    lesson = Lesson(id=lesson_id, offering_id=offering, date=(datetime.now(UTC) - timedelta(days=31)).date())
+    session = MagicMock()
+    session.scalar = AsyncMock(
+        side_effect=[
+            key,
+            BulkRequestRecord(key=key, actor_id=actor, offering_id=offering, request_hash="hash"),
+            Offering(
+                id=offering,
+                period_id=uuid4(),
+                teacher_id=actor,
+                curriculum_unit_id=uuid4(),
+                group_id="1",
+                grading_scale_id=scale_id,
+            ),
+            None,
+            grade,
+        ]
+    )
+    session.get = AsyncMock(side_effect=[GradingScale(id=scale_id, name="Тест", values=["4", "5"]), lesson])
+    session.flush = AsyncMock()
+    item = GradeBulkItem(
+        student_id=student, lesson_id=lesson_id, value="4", grade_type="current", comment=comment
+    )
+    result = await JournalRepository(session).bulk_create_grades(
+        offering, actor, key, "hash", [(0, item)], [], actor_roles=roles
+    )
+    if allowed:
+        assert result.updated == 1
+        assert session.add.call_args.args[0].actor_id == actor
+    else:
+        assert result.errors[0].code == error_code
+        session.add.assert_not_called()
