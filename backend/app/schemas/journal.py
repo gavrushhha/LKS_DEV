@@ -7,7 +7,15 @@ from hashlib import sha256
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, BeforeValidator, Field, StrictBool, computed_field, field_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    Field,
+    SkipValidation,
+    StrictBool,
+    computed_field,
+    field_validator,
+)
 from pydantic.json_schema import SkipJsonSchema
 
 from app.schemas.common import PageMeta, Ref
@@ -146,7 +154,7 @@ class GradeBulkItem(BaseModel):
 class GradeBulkRequest(BaseModel):
     """Массовый запрос с ограничением количества записей."""
 
-    items: list[GradeBulkItem] = Field(max_length=500)
+    items: list[SkipValidation[GradeBulkItem]] = Field(max_length=500)
 
 
 class GradePatchRequest(BaseModel):
@@ -154,3 +162,21 @@ class GradePatchRequest(BaseModel):
 
     value: str = Field(max_length=10)
     comment: str | None = Field(default=None, max_length=500)
+
+
+class BulkError(BaseModel):
+    """Ошибка отдельной записи массового запроса."""
+
+    index: int
+    code: str
+    message: str
+
+
+class BulkResult(BaseModel):
+    """Результат массовой записи оценок."""
+
+    applied: int = 0
+    created: int = 0
+    updated: int = 0
+    skipped: int = 0
+    errors: list[BulkError] = Field(default_factory=list)
