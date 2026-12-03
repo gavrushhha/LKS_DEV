@@ -198,6 +198,7 @@ async def test_bulk_update_requires_comment_when_needed(hours, value, comment, u
         weight=Decimal("1.0"),
         comment=None,
         created_at=datetime.now(UTC) - timedelta(hours=hours),
+        updated_at=datetime.now(UTC) - timedelta(minutes=1),
     )
     session = MagicMock()
     session.scalar = AsyncMock(

@@ -4,12 +4,12 @@ from datetime import date
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends, Header, Response
 
-from app.core.deps import CurrentUser
+from app.core.deps import CurrentUser, User
 from app.core.errors import ApiError
 from app.core.journal_deps import JournalServiceDep
-from app.schemas.journal import BulkResult, GradeBulkRequest, GradeResponse
+from app.schemas.journal import BulkResult, GradeBulkRequest, GradePatchRequest, GradeResponse
 
 router = APIRouter(prefix="/journal", tags=["Journal"])
 
@@ -79,10 +79,32 @@ async def bulk_upsert_grades(
     return await service.bulk_create_grades(offering_id, actor_id, idempotency_key, request)
 
 
+async def require_grade_patch_access(grade_id: UUID, user: CurrentUser) -> User:
+    """Проверить роль и наличие достоверного UUID автора правки."""
+    if not set(user.roles) & {"teacher", "methodist", "admin"}:
+        raise ApiError(403, "insufficient_scope", "Нет прав на изменение оценки")
+    try:
+        UUID(user.id)
+    except ValueError as exc:
+        raise ApiError(
+            503, "authentication_unavailable", "Идентификатор пользователя не подтверждён"
+        ) from exc
+    return user
+
+
 @router.patch("/grades/{grade_id}", summary="Изменить оценку")
-async def patch_grade(grade_id: str) -> dict[str, object]:
-    """TODO(T8.3): обязательный комментарий через 24 ч и при понижении."""
-    raise NotImplementedError(grade_id)
+async def patch_grade(
+    grade_id: UUID,
+    request: GradePatchRequest,
+    response: Response,
+    actor: Annotated[User, Depends(require_grade_patch_access)],
+    service: JournalServiceDep,
+    if_match: Annotated[str, Header(alias="If-Match")],
+) -> GradeResponse:
+    """Изменить значение оценки с контролем версии и комментарием."""
+    grade = await service.patch_grade(grade_id, actor, request, if_match)
+    response.headers["ETag"] = grade.etag
+    return grade
 
 
 @router.delete("/grades/{grade_id}", status_code=204, summary="Удалить оценку")
