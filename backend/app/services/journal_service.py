@@ -2,6 +2,7 @@
 
 import json
 from datetime import date
+from decimal import Decimal
 from hashlib import sha256
 from uuid import UUID
 
@@ -93,6 +94,8 @@ class JournalService:
         actor_id: UUID,
         key: UUID,
         request: GradeBulkRequest,
+        *,
+        actor_roles: tuple[str, ...] = (),
     ) -> BulkResult:
         """Проверить отдельные записи и передать сохранение в репозиторий."""
         payload = json.dumps(
@@ -108,7 +111,7 @@ class JournalService:
         for index, raw in enumerate(request.items):
             try:
                 item = GradeBulkItem.model_validate(raw)
-                if not item.weight.is_finite() or not (0 <= item.weight <= 99.99):
+                if not item.weight.is_finite() or not (Decimal("0") <= item.weight <= Decimal("99.99")):
                     raise ValueError("Вес вне диапазона")
                 exponent = item.weight.as_tuple().exponent
                 if isinstance(exponent, int) and exponent < -2:
@@ -120,5 +123,5 @@ class JournalService:
                 continue
             items.append((index, item))
         return await self._repository.bulk_create_grades(
-            offering_id, actor_id, key, fingerprint, items, errors
+            offering_id, actor_id, key, fingerprint, items, errors, actor_roles=actor_roles
         )
