@@ -43,6 +43,24 @@ class LessonCreate(BaseModel):
         return value
 
 
+class LessonPatch(BaseModel):
+    topic: Annotated[str, Field(max_length=500)] | SkipJsonSchema[None] = Field(default_factory=lambda: None)
+    lesson_type: LessonType | SkipJsonSchema[None] = Field(default_factory=lambda: None)
+    homework: Annotated[str, Field(max_length=5000)] | SkipJsonSchema[None] = Field(
+        default_factory=lambda: None
+    )
+    comment: Annotated[str, Field(max_length=2000)] | SkipJsonSchema[None] = Field(
+        default_factory=lambda: None
+    )
+
+    @field_validator("topic", "lesson_type", "homework", "comment", mode="before")
+    @classmethod
+    def reject_null_or_nul(cls, value: object) -> object:
+        if value is None or (isinstance(value, str) and "\x00" in value):
+            raise ValueError("Ожидается строка без нулевых символов")
+        return value
+
+
 class OfferingResponse(BaseModel):
     """Дисциплина преподавателя для группы в учебном периоде."""
 

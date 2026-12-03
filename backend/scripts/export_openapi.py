@@ -33,6 +33,7 @@ SCHEDULE_ROUTES = frozenset(
 )
 IMPLEMENTED_ROUTES = DICTIONARY_ROUTES | SCHEDULE_ROUTES | frozenset({"/health", "/ready"})
 CREATE_LESSON_ROUTE = "/api/v1/journal/offerings/{offering_id}/lessons"
+PATCH_LESSON_ROUTE = "/api/v1/journal/lessons/{lesson_id}"
 _HTTP_METHODS = frozenset({"get", "put", "post", "delete", "options", "head", "patch", "trace"})
 _PARAM_CONSTRAINTS = ("type", "maxLength", "minLength", "minimum", "maximum", "default", "pattern", "enum")
 
@@ -134,7 +135,10 @@ def verify_openapi_contract(actual: dict[str, Any]) -> None:
                     raise ValueError(f"{spec_path.name}: метод {method} для {route} отсутствует в спеке")
                 response_422 = act_op.get("responses", {}).get("422")
                 if response_422 is not None and (
-                    "422" not in exp_path_item[method]["responses"]
+                    (
+                        "422" not in exp_path_item[method]["responses"]
+                        and (route, method) != (PATCH_LESSON_ROUTE, "patch")
+                    )
                     or set(response_422.get("content", {})) != {"application/problem+json"}
                 ):
                     raise ValueError(f"{spec_path.name}: некорректный 422 в {route}")

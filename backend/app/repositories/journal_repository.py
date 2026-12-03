@@ -9,7 +9,7 @@ from sqlalchemy import ColumnElement, String, and_, cast, func, or_, select, tru
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ApiError
-from app.models.journal import Lesson, Offering, Statement
+from app.models.journal import AuditRecord, Lesson, Offering, Statement
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleTeacher
 from app.repositories.dictionary_read import dictionary_ids_by_guid
 from app.schemas.common import Ref
@@ -35,6 +35,13 @@ class OfferingLessons:
     allowed: bool
     closed: bool
     lessons: list[Lesson]
+
+
+@dataclass(frozen=True)
+class LessonForUpdate:
+    lesson: Lesson
+    offering: Offering
+    closed: bool
 
 
 def _ref(record_id: UUID | str, name: str | None) -> Ref:
@@ -150,14 +157,33 @@ class JournalRepository:
     async def get_offering(self, offering_id: UUID) -> Offering | None:
         return await self._session.get(Offering, offering_id)
 
+    async def get_lesson_for_update(self, lesson_id: UUID) -> LessonForUpdate | None:
+        """Заблокировать занятие и дисциплину до завершения транзакции вызывающего кода."""
+        statement = (
+            select(Lesson, Offering)
+            .join(Offering, Offering.id == Lesson.offering_id)
+            .where(Lesson.id == lesson_id)
+            .with_for_update(of=(Lesson, Offering))
+            .execution_options(populate_existing=True)
+        )
+        row = (await self._session.execute(statement)).one_or_none()
+        if row is None:
+            return None
+        lesson, offering = row
+        # Отдельный запрос видит ведомость, зафиксированную во время ожидания блокировки.
+        return LessonForUpdate(lesson, offering, await self._is_offering_closed(offering.id))
+
+    async def _is_offering_closed(self, offering_id: UUID) -> bool:
+        statement = select(_offering_closed()).select_from(Offering).where(Offering.id == offering_id)
+        return bool(await self._session.scalar(statement))
+
     async def create_lesson(self, lesson: Lesson) -> None:
         """Проверить и добавить занятие в транзакции вызывающего кода."""
         offering = select(Offering.id).where(Offering.id == lesson.offering_id)
         # У T6 нет уникального ключа для дублей. Пишущие запросы ждут одну строку дисциплины.
         if await self._session.scalar(offering.with_for_update()) is None:
             raise ApiError(404, "not_found", "Дисциплина журнала не найдена")
-        closed = select(_offering_closed()).select_from(Offering).where(Offering.id == lesson.offering_id)
-        if await self._session.scalar(closed):
+        if await self._is_offering_closed(lesson.offering_id):
             raise ApiError(409, "statement_closed", "Ведомость закрыта")
 
         same_lesson = and_(Lesson.date == lesson.date, Lesson.pair_number == lesson.pair_number)
@@ -171,6 +197,13 @@ class JournalRepository:
 
         self._session.add(lesson)
         await self._session.flush()
+
+    def update_lesson(self, lesson: Lesson, changes: dict[str, str], audit: AuditRecord | None) -> None:
+        """Сохранить правки и комментарий в транзакции, которая блокирует занятие."""
+        for field, value in changes.items():
+            setattr(lesson, field, value)
+        if audit is not None:
+            self._session.add(audit)
 
     async def upsert_grades(self, offering_id: str, items: list[dict[str, Any]]) -> dict[str, Any]:
         raise NotImplementedError("T8.2")
