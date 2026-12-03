@@ -71,12 +71,15 @@ async def require_grade_write_access(offering_id: UUID, user: CurrentUser) -> UU
 async def bulk_upsert_grades(
     offering_id: UUID,
     request: GradeBulkRequest,
+    user: CurrentUser,
     actor_id: Annotated[UUID, Depends(require_grade_write_access)],
     service: JournalServiceDep,
     idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
 ) -> BulkResult:
     """Применить допустимые записи и вернуть сохранённый результат запроса."""
-    return await service.bulk_create_grades(offering_id, actor_id, idempotency_key, request)
+    return await service.bulk_create_grades(
+        offering_id, actor_id, idempotency_key, request, actor_roles=user.roles
+    )
 
 
 @router.patch("/grades/{grade_id}", summary="Изменить оценку")

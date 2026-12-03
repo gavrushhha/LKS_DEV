@@ -66,6 +66,8 @@ class JournalRepository:
         request_hash: str,
         items: list[tuple[int, GradeBulkItem]],
         errors: list[BulkError],
+        *,
+        actor_roles: tuple[str, ...] = (),
     ) -> BulkResult:
         """Сохранить результат и допустимые оценки в одной транзакции."""
         now = datetime.now(UTC)
@@ -171,14 +173,24 @@ class JournalRepository:
                         result.skipped += 1
                         continue
                     if lesson is not None and not within_edit_window(lesson.date, now.date()):
-                        result.errors.append(
-                            BulkError(
-                                index=index,
-                                code="edit_window_expired",
-                                message="Правка после 30 дней доступна только после проверки роли методиста",
+                        if "methodist" not in actor_roles:
+                            result.errors.append(
+                                BulkError(
+                                    index=index,
+                                    code="edit_window_expired",
+                                    message="Правка доступна только методисту",
+                                )
                             )
-                        )
-                        continue
+                            continue
+                        if len((item.comment or "").strip()) < MIN_COMMENT_LENGTH:
+                            result.errors.append(
+                                BulkError(
+                                    index=index,
+                                    code="comment_required",
+                                    message="Нужен комментарий не короче 10 символов",
+                                )
+                            )
+                            continue
                     try:
                         lowering = is_grade_lower(existing.value, item.value, scale.values, scale.pass_value)
                     except ValueError:
