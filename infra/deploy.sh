@@ -74,6 +74,25 @@ fi
 root=$(git -C "$checkout" rev-parse --show-toplevel 2>/dev/null) || fail "Скрипт должен находиться в Git-копии"
 root=$(cd -- "$root" && pwd -P)
 [[ $root == "$checkout" ]] || fail "Каталог скрипта не совпадает с корнем Git-копии"
+common_dir=$(git -C "$root" rev-parse --git-common-dir 2>/dev/null) || fail "Не удалось определить каталог Git"
+[[ $common_dir == /* ]] || common_dir="$root/$common_dir"
+common_dir=$(realpath -e -- "$common_dir") || fail "Каталог Git недоступен"
+checkout_key=$(printf '%s' "$common_dir" | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')
+project_lock="/tmp/lks-deploy-project-$project.lock"
+checkout_lock="/tmp/lks-deploy-checkout-$checkout_key.lock"
+project_locked=0
+checkout_locked=0
+temporary_ref=""
+cleanup() {
+    if [[ -n $temporary_ref ]]; then git -C "$root" update-ref -d "$temporary_ref" >/dev/null 2>&1 || true; fi
+    if ((checkout_locked)); then rmdir -- "$checkout_lock" 2>/dev/null || true; fi
+    if ((project_locked)); then rmdir -- "$project_lock" 2>/dev/null || true; fi
+}
+trap cleanup EXIT
+mkdir -- "$project_lock" 2>/dev/null || fail "Для этого Compose-проекта уже выполняется развёртывание или осталась блокировка"
+project_locked=1
+mkdir -- "$checkout_lock" 2>/dev/null || fail "Для этой Git-копии уже выполняется развёртывание или осталась блокировка"
+checkout_locked=1
 branch=$(git -C "$root" symbolic-ref --quiet --short HEAD 2>/dev/null) || fail "Выберите ветку main"
 [[ $branch == main ]] || fail "Для обновления требуется ветка main"
 worktree_status=$(git -C "$root" status --porcelain --untracked-files=normal 2>/dev/null) || fail "Не удалось проверить состояние Git-копии"
@@ -94,8 +113,17 @@ compose+=(-p "$project")
 for file in "${resolved_files[@]}"; do compose+=(-f "$file"); done
 
 printf 'Обновление main...\n'
-git -C "$root" fetch --quiet --no-tags origin main >/dev/null 2>&1 || fail "Не удалось получить main из origin"
-git -C "$root" merge --quiet --ff-only --no-overwrite-ignore FETCH_HEAD >/dev/null 2>&1 || fail "Невозможно безопасно обновить main; проверьте историю и локальные файлы"
+ref_suffix=${BASH_SOURCE[0]##*.}
+temporary_ref="refs/lks-deploy/$ref_suffix"
+if git -C "$root" show-ref --verify --quiet "$temporary_ref"; then
+    temporary_ref=""
+    fail "Временная ссылка Git уже существует"
+fi
+git -C "$root" fetch --quiet --no-tags --no-write-fetch-head origin "+refs/heads/main:$temporary_ref" >/dev/null 2>&1 || fail "Не удалось получить main из origin"
+target_sha=$(git -C "$root" rev-parse --verify "$temporary_ref^{commit}" 2>/dev/null) || fail "Не удалось определить коммит main"
+[[ $target_sha =~ ^[[:xdigit:]]{40}([[:xdigit:]]{24})?$ ]] || fail "Некорректный идентификатор коммита main"
+printf 'Коммит main: %s\n' "$target_sha"
+git -C "$root" merge --quiet --ff-only --no-overwrite-ignore "$target_sha" >/dev/null 2>&1 || fail "Невозможно безопасно обновить main; проверьте историю и локальные файлы"
 
 # Не выводим полную конфигурацию: она может содержать значения окружения.
 "${compose[@]}" config -q >/dev/null 2>&1 || fail "Compose-конфигурация недоступна или несовместима с установленной версией"
@@ -141,11 +169,11 @@ printf 'Пересоздание API...\n'
 
 container_id=$("${compose[@]}" ps -q api 2>/dev/null) || fail "Не удалось определить контейнер API"
 [[ $container_id =~ ^[[:xdigit:]]{12,64}$ ]] || fail "Ожидается один контейнер API"
-for ((attempt=1; attempt<=30; attempt++)); do
+for ((attempt=0; attempt<=60; attempt++)); do
     state=$("${docker_command[@]}" inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container_id" 2>/dev/null) || fail "Не удалось проверить контейнер API"
     case "$state" in
         'running healthy') break ;;
-        'running starting') sleep 2 ;;
+        'running starting') if ((attempt < 60)); then sleep 2; fi ;;
         *) fail "API не прошёл healthcheck; проверьте состояние контейнера" ;;
     esac
 done
