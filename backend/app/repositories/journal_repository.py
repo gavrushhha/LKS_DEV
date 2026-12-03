@@ -8,6 +8,7 @@ from uuid import UUID
 from sqlalchemy import ColumnElement, String, and_, cast, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.errors import ApiError
 from app.models.journal import Lesson, Offering, Statement
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleTeacher
 from app.repositories.dictionary_read import dictionary_ids_by_guid
@@ -39,6 +40,17 @@ class OfferingLessons:
 def _ref(record_id: UUID | str, name: str | None) -> Ref:
     identifier = str(record_id)
     return Ref(id=identifier, name=(name or "").strip() or identifier)
+
+
+def _offering_closed() -> ColumnElement[bool]:
+    latest_status = (
+        select(Statement.status)
+        .where(Statement.offering_id == Offering.id, Statement.period_id == Offering.period_id)
+        .order_by(Statement.version.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    return func.coalesce(latest_status.in_(("closed", "signed")), False)
 
 
 class JournalRepository:
@@ -121,16 +133,8 @@ class JournalRepository:
         if date_to is not None:
             lesson_filters.append(Lesson.date <= date_to)
 
-        latest_status = (
-            select(Statement.status)
-            .where(Statement.offering_id == Offering.id, Statement.period_id == Offering.period_id)
-            .order_by(Statement.version.desc())
-            .limit(1)
-            .scalar_subquery()
-        )
-        closed = func.coalesce(latest_status.in_(("closed", "signed")), False)
         statement = (
-            select(allowed, closed, Lesson)
+            select(allowed, _offering_closed(), Lesson)
             .select_from(Offering)
             .outerjoin(Lesson, and_(*lesson_filters))
             .where(Offering.id == offering_id)
@@ -142,6 +146,28 @@ class JournalRepository:
             return None
         can_read, is_closed, _ = rows[0]
         return OfferingLessons(can_read, is_closed, [lesson for _, _, lesson in rows if lesson is not None])
+
+    async def create_lesson(self, lesson: Lesson) -> None:
+        """Проверить и добавить занятие в транзакции вызывающего кода."""
+        offering = select(Offering.id).where(Offering.id == lesson.offering_id)
+        # У T6 нет уникального ключа для дублей. Пишущие запросы ждут одну строку дисциплины.
+        if await self._session.scalar(offering.with_for_update()) is None:
+            raise ApiError(404, "not_found", "Дисциплина журнала не найдена")
+        closed = select(_offering_closed()).select_from(Offering).where(Offering.id == lesson.offering_id)
+        if await self._session.scalar(closed):
+            raise ApiError(409, "statement_closed", "Ведомость закрыта")
+
+        same_lesson = and_(Lesson.date == lesson.date, Lesson.pair_number == lesson.pair_number)
+        if lesson.schedule_entry_external_id is not None:
+            same_lesson = or_(
+                same_lesson, Lesson.schedule_entry_external_id == lesson.schedule_entry_external_id
+            )
+        duplicate = select(Lesson.id).where(Lesson.offering_id == lesson.offering_id, same_lesson).limit(1)
+        if await self._session.scalar(duplicate) is not None:
+            raise ApiError(409, "duplicate_entry", "Занятие уже существует")
+
+        self._session.add(lesson)
+        await self._session.flush()
 
     async def upsert_grades(self, offering_id: str, items: list[dict[str, Any]]) -> dict[str, Any]:
         raise NotImplementedError("T8.2")
