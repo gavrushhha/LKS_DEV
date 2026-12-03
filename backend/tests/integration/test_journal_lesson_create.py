@@ -4,8 +4,9 @@ import asyncio
 import os
 import subprocess
 import sys
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -13,10 +14,14 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.core.deps import User
 from app.core.errors import ApiError
-from app.models.journal import Lesson, Offering, Statement
+from app.models.journal import AuditRecord, Lesson, Offering, Statement
 from app.models.schedule_dictionary import ScheduleGroup
 from app.repositories.journal_repository import JournalRepository
+from app.schemas.journal import LessonPatch
+from app.services import journal_service
+from app.services.journal_service import JournalService
 
 pytestmark = pytest.mark.integration
 BACKEND = Path(__file__).resolve().parents[2]
@@ -51,6 +56,12 @@ async def journal_postgres():
             yield sessions, offering
         finally:
             async with sessions.begin() as session:
+                lesson_ids = select(Lesson.id).where(Lesson.offering_id == offering.id)
+                await session.execute(
+                    delete(AuditRecord).where(
+                        AuditRecord.entity == "lesson", AuditRecord.entity_id.in_(lesson_ids)
+                    )
+                )
                 await session.execute(delete(Lesson).where(Lesson.offering_id == offering.id))
                 await session.execute(delete(Statement).where(Statement.offering_id == offering.id))
                 await session.delete(offering)
@@ -151,3 +162,65 @@ async def test_lesson_for_update_reads_committed_state_after_lock(journal_postgr
         assert updated.offering.id == offering.id
         assert updated.lesson is cached and cached.topic == "Новая тема"
         assert await repository.get_lesson_for_update(uuid4()) is None
+
+
+@pytest.mark.parametrize("days", [30, 31])
+async def test_lesson_patch_edit_window_and_audit(journal_postgres, monkeypatch, days):
+    sessions, offering = journal_postgres
+    now = datetime(2026, 12, 3, 10, tzinfo=UTC)
+    monkeypatch.setattr(journal_service, "datetime", SimpleNamespace(now=lambda tz: now))
+    lesson = make_lesson(offering)
+    lesson.date = now.date() - timedelta(days=days)
+    lesson.homework = "Первое задание"
+    owner = User(id=str(offering.teacher_id), login="owner", roles=("teacher",))
+    methodist = User(id=str(uuid4()), login="methodist", roles=("methodist",))
+    changes = LessonPatch(topic="Новая тема", lesson_type="lab")
+
+    async with sessions.begin() as session:
+        repository = JournalRepository(session)
+        await repository.create_lesson(lesson)
+        service = JournalService(repository)
+        (original,) = await service.list_lessons(owner, offering.id, date_from=None, date_to=None)
+    async with sessions.begin() as session:
+        service = JournalService(JournalRepository(session))
+        if days == 30:
+            updated = await service.patch_lesson(owner, lesson.id, changes, original.etag)
+        else:
+            with pytest.raises(ApiError) as expired:
+                await service.patch_lesson(owner, lesson.id, changes, original.etag)
+            assert (expired.value.status_code, expired.value.code) == (403, "insufficient_scope")
+            for body in (changes, LessonPatch(topic="Новая тема", comment=" \t")):
+                with pytest.raises(ApiError) as missing:
+                    await service.patch_lesson(methodist, lesson.id, body, original.etag)
+                assert (missing.value.status_code, missing.value.code) == (422, "business_rule_violation")
+            justified = LessonPatch(topic="Новая тема", lesson_type="lab", comment=" Уточнение темы ")
+            updated = await service.patch_lesson(methodist, lesson.id, justified, original.etag)
+
+        assert (updated.topic, updated.lesson_type, updated.homework) == (
+            "Новая тема",
+            "lab",
+            original.homework,
+        )
+        assert updated.etag != original.etag
+        for body in (LessonPatch(), changes):
+            unchanged = await service.patch_lesson(methodist, lesson.id, body, updated.etag)
+            assert unchanged == updated
+
+    async with sessions.begin() as session:
+        service = JournalService(JournalRepository(session))
+        (persisted,) = await service.list_lessons(owner, offering.id, date_from=None, date_to=None)
+        assert persisted == updated and persisted.etag == updated.etag
+        records = await session.scalars(select(AuditRecord).where(AuditRecord.entity_id == lesson.id))
+        entry = records.one_or_none()
+        if days == 30:
+            assert entry is None
+        else:
+            assert entry is not None
+            assert (entry.entity, entry.action, str(entry.actor_id), entry.created_at) == (
+                "lesson",
+                "update",
+                methodist.id,
+                now,
+            )
+            assert entry.before == {"topic": None, "lesson_type": "practice"}
+            assert entry.after == {"topic": "Новая тема", "lesson_type": "lab", "comment": "Уточнение темы"}

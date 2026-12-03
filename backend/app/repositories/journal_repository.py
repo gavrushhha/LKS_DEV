@@ -9,7 +9,7 @@ from sqlalchemy import ColumnElement, String, and_, cast, func, or_, select, tru
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ApiError
-from app.models.journal import Lesson, Offering, Statement
+from app.models.journal import AuditRecord, Lesson, Offering, Statement
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleTeacher
 from app.repositories.dictionary_read import dictionary_ids_by_guid
 from app.schemas.common import Ref
@@ -197,6 +197,13 @@ class JournalRepository:
 
         self._session.add(lesson)
         await self._session.flush()
+
+    def update_lesson(self, lesson: Lesson, changes: dict[str, str], audit: AuditRecord | None) -> None:
+        """Сохранить правки и комментарий в транзакции, которая блокирует занятие."""
+        for field, value in changes.items():
+            setattr(lesson, field, value)
+        if audit is not None:
+            self._session.add(audit)
 
     async def upsert_grades(self, offering_id: str, items: list[dict[str, Any]]) -> dict[str, Any]:
         raise NotImplementedError("T8.2")

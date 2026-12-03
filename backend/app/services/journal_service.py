@@ -1,22 +1,39 @@
 """Сценарии работы с журналом и правила доступа."""
 
-from datetime import date
+from datetime import UTC, date, datetime
 from uuid import UUID
 
+from app.core.config import settings
 from app.core.deps import User
 from app.core.errors import ApiError
-from app.models.journal import Lesson
+from app.domain.rules import within_edit_window
+from app.models.journal import AuditRecord, Lesson
 from app.repositories.journal_repository import JournalRepository, OfferingReadScope
 from app.schemas.common import PageMeta
-from app.schemas.journal import LessonCreate, LessonFields, LessonResponse, OfferingList
+from app.schemas.journal import LessonCreate, LessonFields, LessonPatch, LessonResponse, OfferingList
 from app.services.schedule_service import ScheduleService
 
 
-def _teacher_id(user: User) -> UUID | None:
+class LessonPreconditionFailed(ApiError):
+    def __init__(self, etag: str) -> None:
+        super().__init__(412, "precondition_failed", "Занятие изменено другим запросом")
+        self.etag = etag
+
+
+def _user_id(user: User) -> UUID | None:
     try:
         return UUID(user.id)
     except ValueError:
         return None
+
+
+def _audit_actor_id(user: User) -> UUID:
+    actor_id = _user_id(user)
+    if actor_id is not None:
+        return actor_id
+    if settings.app_env == "dev" and (user.id, user.login) == ("dev", "dev"):
+        return UUID(int=0)
+    raise ApiError(403, "insufficient_scope", "Не удалось определить автора правки")
 
 
 def _lesson_response(lesson: Lesson, *, closed: bool) -> LessonResponse:
@@ -67,7 +84,7 @@ def offering_read_scope(user: User) -> OfferingReadScope:
     if "parent" in roles and user.schedule_child_ids:
         groups.update(user.journal_child_group_ids)
 
-    teacher_id = _teacher_id(user) if "teacher" in roles else None
+    teacher_id = _user_id(user) if "teacher" in roles else None
     return OfferingReadScope(teacher_id=teacher_id, group_ids=frozenset(groups))
 
 
@@ -112,7 +129,7 @@ class JournalService:
         offering = await self._repository.get_offering(offering_id)
         if offering is None:
             raise ApiError(404, "not_found", "Дисциплина журнала не найдена")
-        if not is_methodist and _teacher_id(user) != offering.teacher_id:
+        if not is_methodist and _user_id(user) != offering.teacher_id:
             raise ApiError(403, "insufficient_scope", "Нет доступа к дисциплине журнала")
 
         entry_id = data.schedule_entry_external_id
@@ -122,3 +139,54 @@ class JournalService:
         lesson = Lesson(offering_id=offering_id, extra=entry_id is None, **data.model_dump(exclude={"extra"}))
         await self._repository.create_lesson(lesson)
         return _lesson_response(lesson, closed=False)
+
+    async def patch_lesson(
+        self, user: User, lesson_id: UUID, data: LessonPatch, if_match: str
+    ) -> LessonResponse:
+        is_methodist = "methodist" in user.roles
+        if not is_methodist and "teacher" not in user.roles:
+            raise ApiError(403, "insufficient_scope", "Нет прав на редактирование занятия")
+        locked = await self._repository.get_lesson_for_update(lesson_id)
+        if locked is None:
+            raise ApiError(404, "not_found", "Занятие журнала не найдено")
+        if not is_methodist and _user_id(user) != locked.offering.teacher_id:
+            raise ApiError(403, "insufficient_scope", "Нет доступа к дисциплине журнала")
+        if locked.closed:
+            raise ApiError(403, "statement_closed", "Ведомость закрыта")
+
+        now = datetime.now(UTC)
+        late = not within_edit_window(locked.lesson.date, now.date())
+        if late and not is_methodist:
+            raise ApiError(403, "insufficient_scope", "Срок редактирования занятия истёк")
+        current = _lesson_response(locked.lesson, closed=False)
+        if if_match != current.etag:
+            raise LessonPreconditionFailed(current.etag)
+
+        changes = {
+            field: value
+            for field, value in (
+                ("topic", data.topic),
+                ("lesson_type", data.lesson_type),
+                ("homework", data.homework),
+            )
+            if value is not None and value != getattr(current, field)
+        }
+        if not changes:
+            return current
+
+        comment = (data.comment or "").strip()
+        if late and not comment:
+            raise ApiError(422, "business_rule_violation", "Для поздней правки занятия нужен комментарий")
+        audit = None
+        if comment:
+            audit = AuditRecord(
+                entity="lesson",
+                entity_id=lesson_id,
+                action="update",
+                actor_id=_audit_actor_id(user),
+                before=current.model_dump(include=set(changes)),
+                after={**changes, "comment": comment},
+                created_at=now,
+            )
+        self._repository.update_lesson(locked.lesson, changes, audit)
+        return _lesson_response(locked.lesson, closed=False)
