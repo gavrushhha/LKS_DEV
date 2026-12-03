@@ -10,8 +10,8 @@ from pydantic import ValidationError
 from app.core.config import settings
 from app.core.deps import User
 from app.core.errors import ApiError
-from app.domain.rules import within_edit_window
-from app.models.journal import AuditRecord, Lesson
+from app.domain.rules import grade_etag, within_edit_window
+from app.models.journal import AuditRecord, Grade, Lesson
 from app.repositories.journal_repository import JournalRepository, OfferingReadScope
 from app.schemas.common import PageMeta, Ref
 from app.schemas.journal import (
@@ -19,6 +19,7 @@ from app.schemas.journal import (
     BulkResult,
     GradeBulkItem,
     GradeBulkRequest,
+    GradePatchRequest,
     GradeResponse,
     LessonCreate,
     LessonFields,
@@ -107,6 +108,23 @@ async def resolve_student_names(student_ids: set[UUID]) -> dict[UUID, str]:
     if student_ids:
         raise ApiError(503, "student_directory_unavailable", "Справочник студентов ещё не подключён")
     return {}
+
+
+def _grade_response(grade: Grade, name: str) -> GradeResponse:
+    """Преобразовать оценку и имя студента в ответ API."""
+    return GradeResponse(
+        id=grade.id,
+        offering_id=grade.offering_id,
+        lesson_id=grade.lesson_id,
+        student=Ref(id=str(grade.student_id), name=name),
+        value=grade.value,
+        grade_type=grade.grade_type,
+        weight=float(grade.weight),
+        comment=grade.comment,
+        created_at=grade.created_at,
+        updated_at=grade.updated_at,
+        etag=grade_etag(grade.id, grade.updated_at),
+    )
 
 
 class JournalService:
@@ -265,22 +283,24 @@ class JournalService:
             offering_id, student_id=student_id, lesson_id=lesson_id, date_from=date_from, date_to=date_to
         )
         names = await resolve_student_names({grade.student_id for grade in grades})
-        return [
-            GradeResponse(
-                id=grade.id,
-                offering_id=grade.offering_id,
-                lesson_id=grade.lesson_id,
-                student=Ref(id=str(grade.student_id), name=names[grade.student_id]),
-                value=grade.value,
-                grade_type=grade.grade_type,
-                weight=float(grade.weight),
-                comment=grade.comment,
-                created_at=grade.created_at,
-                updated_at=grade.updated_at,
-                etag='"' + sha256(f"{grade.id}:{grade.updated_at.isoformat()}".encode()).hexdigest() + '"',
+        return [_grade_response(grade, names[grade.student_id]) for grade in grades]
+
+    async def patch_grade(
+        self, grade_id: UUID, actor: User, request: GradePatchRequest, if_match: str
+    ) -> GradeResponse:
+        """Изменить оценку и подготовить ответ в одной транзакции."""
+        async with self._repository.transaction():
+            grade = await self._repository.patch_grade(
+                grade_id,
+                UUID(actor.id),
+                request.value,
+                request.comment,
+                if_match,
+                actor.roles,
+                comment_provided="comment" in request.model_fields_set,
             )
-            for grade in grades
-        ]
+            names = await resolve_student_names({grade.student_id})
+            return _grade_response(grade, names[grade.student_id])
 
     async def bulk_create_grades(
         self,
