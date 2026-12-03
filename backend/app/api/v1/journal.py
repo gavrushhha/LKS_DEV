@@ -1,6 +1,15 @@
 """Журнал успеваемости (ТЗ, раздел 6)."""
 
-from fastapi import APIRouter
+from datetime import date
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Depends
+
+from app.core.deps import CurrentUser
+from app.core.errors import ApiError
+from app.core.journal_deps import JournalServiceDep
+from app.schemas.journal import GradeResponse
 
 router = APIRouter(prefix="/journal", tags=["Journal"])
 
@@ -29,10 +38,28 @@ async def patch_lesson(lesson_id: str) -> dict[str, object]:
     raise NotImplementedError(lesson_id)
 
 
+async def require_grade_read_access(offering_id: UUID, user: CurrentUser) -> None:
+    """Запретить чтение до реализации проверки области доступа в T10.1."""
+    # Проверка только роли не подтверждает доступ к конкретным студентам и группе.
+    raise ApiError(503, "access_unavailable", "Проверка прав на оценки ещё не настроена")
+
+
 @router.get("/offerings/{offering_id}/grades", summary="Оценки по дисциплине")
-async def list_grades(offering_id: str) -> list[dict[str, object]]:
-    """TODO(T8.1)."""
-    raise NotImplementedError(offering_id)
+async def list_grades(
+    offering_id: UUID,
+    access: Annotated[None, Depends(require_grade_read_access)],
+    service: JournalServiceDep,
+    student_id: UUID | None = None,
+    lesson_id: UUID | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+) -> list[GradeResponse]:
+    """Получить активные оценки с фильтрами студента, занятия и периода."""
+    if date_from is not None and date_to is not None and date_from > date_to:
+        raise ApiError(400, "invalid_period", "Начало периода позже его окончания")
+    return await service.list_grades(
+        offering_id, student_id=student_id, lesson_id=lesson_id, date_from=date_from, date_to=date_to
+    )
 
 
 @router.post("/offerings/{offering_id}/grades:bulk", summary="Массовая запись оценок")
