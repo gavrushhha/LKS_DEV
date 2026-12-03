@@ -1,6 +1,7 @@
 """Доменные правила журнала (ТЗ, 6.2). Реализация — T8/T11."""
 
 from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 
 EDIT_WINDOW_DAYS = 30
 COMMENT_REQUIRED_AFTER_HOURS = 24
@@ -19,3 +20,20 @@ def comment_required(
     if old_value is not None and new_value < old_value:
         return True
     return (now - grade_created_at).total_seconds() > COMMENT_REQUIRED_AFTER_HOURS * 3600
+
+
+def is_grade_lower(old_value: str, new_value: str, values: list[str], pass_value: str | None) -> bool:
+    """Определить понижение числовой или двухзначной зачётной шкалы."""
+    if old_value not in values or new_value not in values:
+        raise ValueError("Оценка не входит в шкалу")
+    if old_value == new_value:
+        return False
+    try:
+        old_number, new_number = Decimal(old_value), Decimal(new_value)
+        if old_number.is_finite() and new_number.is_finite():
+            return new_number < old_number
+    except InvalidOperation:
+        pass
+    if len(values) == 2 and pass_value in values:
+        return old_value == pass_value and new_value != pass_value
+    raise ValueError("Порядок значений шкалы не определён")

@@ -14,6 +14,12 @@ from sqlalchemy.orm import aliased
 
 from app.core.config import settings
 from app.core.errors import ApiError
+from app.domain.rules import (
+    COMMENT_REQUIRED_AFTER_HOURS,
+    MIN_COMMENT_LENGTH,
+    is_grade_lower,
+    within_edit_window,
+)
 from app.models.base import Base
 from app.models.grading_scale import GradingScale
 from app.models.journal import AuditRecord, BulkRequestRecord, Grade, Lesson, Offering, Statement
@@ -341,6 +347,18 @@ class JournalRepository:
                         BulkError(index=index, code="invalid_grade_value", message="Оценка не входит в шкалу")
                     )
                     continue
+                lesson = None
+                if item.lesson_id is not None:
+                    lesson = await self._session.get(Lesson, item.lesson_id)
+                    if lesson is None or lesson.offering_id != offering_id:
+                        result.errors.append(
+                            BulkError(
+                                index=index,
+                                code="invalid_lesson",
+                                message="Занятие не относится к дисциплине",
+                            )
+                        )
+                        continue
                 existing = await self._session.scalar(
                     select(Grade)
                     .where(
@@ -360,25 +378,63 @@ class JournalRepository:
                     ):
                         result.skipped += 1
                         continue
-                    result.errors.append(
-                        BulkError(
-                            index=index,
-                            code="update_unavailable",
-                            message="Обновление существующей оценки пока не реализовано",
-                        )
-                    )
-                    continue
-                if item.lesson_id is not None:
-                    lesson = await self._session.get(Lesson, item.lesson_id)
-                    if lesson is None or lesson.offering_id != offering_id:
+                    if lesson is not None and not within_edit_window(lesson.date, now.date()):
                         result.errors.append(
                             BulkError(
                                 index=index,
-                                code="invalid_lesson",
-                                message="Занятие не относится к дисциплине",
+                                code="edit_window_expired",
+                                message="Правка после 30 дней доступна только после проверки роли методиста",
                             )
                         )
                         continue
+                    try:
+                        lowering = is_grade_lower(existing.value, item.value, scale.values, scale.pass_value)
+                    except ValueError:
+                        result.errors.append(
+                            BulkError(
+                                index=index,
+                                code="grade_order_unavailable",
+                                message="Не удалось определить порядок значений шкалы",
+                            )
+                        )
+                        continue
+                    is_late = (
+                        now - existing.created_at
+                    ).total_seconds() > COMMENT_REQUIRED_AFTER_HOURS * 3600
+                    if (lowering or is_late) and len((item.comment or "").strip()) < MIN_COMMENT_LENGTH:
+                        result.errors.append(
+                            BulkError(
+                                index=index,
+                                code="comment_required",
+                                message="Нужен комментарий не короче 10 символов",
+                            )
+                        )
+                        continue
+                    before = {
+                        "value": existing.value,
+                        "weight": str(existing.weight),
+                        "comment": existing.comment,
+                    }
+                    existing.value = item.value
+                    existing.weight = item.weight
+                    existing.comment = item.comment
+                    existing.updated_at = now
+                    self._session.add(
+                        AuditRecord(
+                            id=uuid4(),
+                            entity="grade",
+                            entity_id=existing.id,
+                            action="updated",
+                            actor_id=actor_id,
+                            before=before,
+                            after={"value": item.value, "weight": str(item.weight), "comment": item.comment},
+                            created_at=now,
+                        )
+                    )
+                    await self._session.flush()
+                    result.applied += 1
+                    result.updated += 1
+                    continue
                 grade_id = uuid4()
                 grade = Grade(
                     id=grade_id,
