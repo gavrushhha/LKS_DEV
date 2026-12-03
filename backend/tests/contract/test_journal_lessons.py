@@ -20,6 +20,7 @@ from app.models.base import Base
 from app.models.journal import Lesson, Offering, Statement
 from app.models.schedule_dictionary import ScheduleGroup
 from app.repositories.journal_repository import JournalRepository, OfferingReadScope
+from scripts.export_openapi import _verify_parameters
 
 OFFERING_ID = UUID(int=1)
 OTHER_OFFERING_ID = UUID(int=2)
@@ -235,3 +236,41 @@ def test_lesson_create_openapi_contract():
     problem = {"application/problem+json": {"schema": {"$ref": "#/components/schemas/Problem"}}}
     for status in ("400", "401", "403", "404", "409", "422", "503"):
         assert operation["responses"][status]["content"] == problem
+
+
+def test_lesson_patch_openapi_contract():
+    route = "/api/v1/journal/lessons/{lesson_id}"
+    expected = CONTRACT["paths"][route]
+    schema = app.openapi()
+    patch = schema["paths"][route]["patch"]
+    assert patch["operationId"] == expected["patch"]["operationId"]
+    assert patch["security"] == [{"bearerAuth": []}]
+    _verify_parameters(
+        "OpenAPI",
+        route,
+        patch["parameters"],
+        [expected["parameters"][0], CONTRACT["components"]["parameters"]["IfMatch"]],
+    )
+    assert next(param for param in patch["parameters"] if param["in"] == "path")["schema"]["format"] == "uuid"
+    body = patch["requestBody"]
+    assert body["required"] is True
+    schemas = schema["components"]["schemas"]
+    actual_body = schemas[body["content"]["application/json"]["schema"]["$ref"].split("/")[-1]]
+    assert actual_body["type"] == "object" and not actual_body.get("required")
+    expected_body = expected["patch"]["requestBody"]["content"]["application/json"]["schema"]
+    assert {
+        name: {k: v for k, v in prop.items() if k != "title"}
+        for name, prop in actual_body["properties"].items()
+    } == expected_body["properties"]
+
+    responses = patch["responses"]
+    assert set(responses) == set(expected["patch"]["responses"]) | {"400", "401", "404", "422"}
+    assert all("ETag" in responses[code]["headers"] for code in ("200", "412"))
+    problem = {"application/problem+json": {"schema": {"$ref": "#/components/schemas/Problem"}}}
+    assert all(responses[code]["content"] == problem for code in ("400", "401", "403", "404", "412", "422"))
+    lesson = responses["200"]["content"]["application/json"]["schema"]
+    list_lesson = schema["paths"][ROUTE]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+    assert lesson == list_lesson["items"]
+    assert set(schemas[lesson["$ref"].split("/")[-1]]["properties"]) == set(
+        CONTRACT["components"]["schemas"]["Lesson"]["properties"]
+    )

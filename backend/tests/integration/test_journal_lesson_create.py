@@ -14,8 +14,10 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.core.deps import User
+from app.core.config import settings
+from app.core.deps import User, get_current_user
 from app.core.errors import ApiError
+from app.main import app
 from app.models.journal import AuditRecord, Lesson, Offering, Statement
 from app.models.schedule_dictionary import ScheduleGroup
 from app.repositories.journal_repository import JournalRepository
@@ -131,39 +133,6 @@ async def test_create_checks_latest_statement_in_offering_period(journal_postgre
         assert (error.value.status_code, error.value.code) == (409, "statement_closed")
 
 
-async def test_lesson_for_update_reads_committed_state_after_lock(journal_postgres):
-    sessions, offering = journal_postgres
-    lesson = make_lesson(offering)
-    async with sessions.begin() as session:
-        await JournalRepository(session).create_lesson(lesson)
-
-    async with sessions.begin() as contender, asyncio.TaskGroup() as tasks:
-        cached = await contender.get(Lesson, lesson.id)
-        assert cached is not None and cached.topic is None
-        pid = await contender.scalar(text("SELECT pg_backend_pid()"))
-        repository = JournalRepository(contender)
-        async with sessions.begin() as writer:
-            locked = await JournalRepository(writer).get_lesson_for_update(lesson.id)
-            assert locked is not None and not locked.closed
-            locked.lesson.topic = "Новая тема"
-            writer.add(
-                Statement(
-                    offering_id=offering.id, period_id=offering.period_id, version=1, status="closed", rows=[]
-                )
-            )
-            pending = tasks.create_task(repository.get_lesson_for_update(lesson.id))
-            async with asyncio.timeout(5):
-                blocking_count = text("SELECT cardinality(pg_blocking_pids(:pid))")
-                while not await writer.scalar(blocking_count, {"pid": pid}):  # noqa: ASYNC110
-                    await asyncio.sleep(0.01)
-
-        updated = await pending
-        assert updated is not None and updated.closed
-        assert updated.offering.id == offering.id
-        assert updated.lesson is cached and cached.topic == "Новая тема"
-        assert await repository.get_lesson_for_update(uuid4()) is None
-
-
 @pytest.mark.parametrize("days", [30, 31])
 async def test_lesson_patch_edit_window_and_audit(journal_postgres, monkeypatch, days):
     sessions, offering = journal_postgres
@@ -224,3 +193,65 @@ async def test_lesson_patch_edit_window_and_audit(journal_postgres, monkeypatch,
             )
             assert entry.before == {"topic": None, "lesson_type": "practice"}
             assert entry.after == {"topic": "Новая тема", "lesson_type": "lab", "comment": "Уточнение темы"}
+
+
+async def test_patch_lesson_api_and_concurrent_etags(client, journal_postgres, monkeypatch):
+    sessions, offering = journal_postgres
+    lesson = make_lesson(offering)
+    lesson.date = datetime.now(UTC).date()
+    async with sessions.begin() as session:
+        await JournalRepository(session).create_lesson(lesson)
+    get_url = f"/api/v1/journal/offerings/{offering.id}/lessons"
+    patch_url = f"/api/v1/journal/lessons/{lesson.id}"
+    monkeypatch.setattr(settings, "app_env", "dev")
+    monkeypatch.setattr(app.state, "db_sessions", sessions, raising=False)
+
+    def assert_problem(response, status, code):
+        assert (response.status_code, response.json()["code"]) == (status, code)
+        assert response.headers["content-type"] == "application/problem+json"
+        assert response.json()["trace_id"] == response.headers["X-Request-ID"]
+
+    assert_problem(await client.patch(patch_url, json={}), 401, "unauthorized")
+    user = User(id=str(offering.teacher_id), login="owner", roles=("teacher",))
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: user)
+    (original,) = (await client.get(get_url)).json()
+    headers = {"If-Match": original["etag"]}
+    assert_problem(await client.patch(patch_url, json={}), 400, "validation_error")
+    bad_values = {"topic": "x" * 501, "lesson_type": "invalid", "homework": "x" * 5001, "comment": "x" * 2001}
+    for field, value in bad_values.items():
+        for invalid in (None, value):
+            bad = await client.patch(patch_url, json={field: invalid}, headers=headers)
+            assert_problem(bad, 400, "validation_error")
+    missing = await client.patch(f"/api/v1/journal/lessons/{uuid4()}", json={}, headers=headers)
+    assert_problem(missing, 404, "not_found")
+    user = User(id=str(uuid4()), login="other", roles=("teacher",))
+    assert_problem(await client.patch(patch_url, json={}, headers=headers), 403, "insufficient_scope")
+    user = User(id=str(offering.teacher_id), login="owner", roles=("teacher",))
+
+    first_body, second_body = {"topic": "Тема"}, {"homework": "Задание"}
+    async with asyncio.TaskGroup() as tasks:
+        async with sessions.begin() as gate:
+            await JournalRepository(gate).get_lesson_for_update(lesson.id)
+            first_task = tasks.create_task(client.patch(patch_url, json=first_body, headers=headers))
+            second_task = tasks.create_task(client.patch(patch_url, json=second_body, headers=headers))
+            waiting = text("SELECT count(DISTINCT pid) FROM pg_locks WHERE NOT granted")
+            async with asyncio.timeout(5):
+                while await gate.scalar(waiting) < 2:  # noqa: ASYNC110
+                    await asyncio.sleep(0.01)
+    first, second = first_task.result(), second_task.result()
+    updated, stale = sorted((first, second), key=lambda response: response.status_code)
+    assert updated.status_code == 200
+    assert_problem(stale, 412, "precondition_failed")
+    (current,) = (await client.get(get_url)).json()
+    change = first_body if updated is first else second_body
+    assert current == updated.json() == original | change | {"etag": current["etag"]}
+    assert current["etag"] == updated.headers["ETag"] == stale.headers["ETag"] != original["etag"]
+
+    async with sessions.begin() as session:
+        session.add(
+            Statement(
+                offering_id=offering.id, period_id=offering.period_id, version=1, status="signed", rows=[]
+            )
+        )
+    user = User(id=str(uuid4()), login="methodist", roles=("methodist",))
+    assert_problem(await client.patch(patch_url, json=change, headers=headers), 403, "statement_closed")

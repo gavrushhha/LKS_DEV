@@ -3,18 +3,19 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 
 from app.core.deps import CurrentUser
-from app.core.errors import PROBLEM_CONTENT_TYPE
+from app.core.errors import PROBLEM_CONTENT_TYPE, problem_response
 from app.core.lks_db import LksSessionDep
 from app.core.schedule_deps import get_schedule_service
 from app.repositories.journal_repository import JournalRepository
-from app.schemas.journal import LessonCreate, LessonDate, LessonResponse, OfferingList
-from app.services.journal_service import JournalService
+from app.schemas.journal import LessonCreate, LessonDate, LessonPatch, LessonResponse, OfferingList
+from app.services.journal_service import JournalService, LessonPreconditionFailed
 from app.services.schedule_service import ScheduleService
 
 router = APIRouter(prefix="/journal", tags=["Journal"])
+_ETAG_HEADERS = {"ETag": {"schema": {"type": "string"}}}
 
 
 @router.get(
@@ -96,10 +97,52 @@ async def create_lesson(
         )
 
 
-@router.patch("/lessons/{lesson_id}", summary="Изменить занятие")
-async def patch_lesson(lesson_id: str) -> dict[str, object]:
-    """TODO(T7.4): окно 30 дней, If-Match."""
-    raise NotImplementedError(lesson_id)
+@router.patch(
+    "/lessons/{lesson_id}",
+    operation_id="patchLesson",
+    summary="Изменить занятие — тема, тип, домашнее задание",
+    description="Правка возможна в течение 30 дней после даты занятия, далее только methodist.",
+    response_model=LessonResponse,
+    response_description="Обновлённое занятие",
+    responses={
+        200: {"headers": _ETAG_HEADERS},
+        **{
+            code: {
+                "description": description,
+                "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
+                **({"headers": _ETAG_HEADERS} if code == 412 else {}),
+            }
+            for code, description in (
+                (400, "Некорректный запрос"),
+                (401, "Требуется аутентификация"),
+                (403, "Недостаточно прав"),
+                (404, "Занятие не найдено"),
+                (412, "Устаревший ETag, ресурс изменён другим пользователем"),
+                (422, "Нарушено бизнес-правило"),
+            )
+        },
+    },
+)
+async def patch_lesson(
+    lesson_id: UUID,
+    data: LessonPatch,
+    user: CurrentUser,
+    session: LksSessionDep,
+    if_match: Annotated[str, Header(alias="If-Match", description="Текущий ETag ресурса")],
+    request: Request,
+    response: Response,
+) -> LessonResponse | Response:
+    try:
+        async with session.begin():
+            updated = await JournalService(JournalRepository(session)).patch_lesson(
+                user, lesson_id, data, if_match.strip(" \t")
+            )
+    except LessonPreconditionFailed as exc:
+        problem = problem_response(exc.status_code, exc.code, exc.title, trace_id=request.state.trace_id)
+        problem.headers["ETag"] = exc.etag
+        return problem
+    response.headers["ETag"] = updated.etag
+    return updated
 
 
 @router.get("/offerings/{offering_id}/grades", summary="Оценки по дисциплине")
