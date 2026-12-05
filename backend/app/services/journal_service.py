@@ -30,6 +30,7 @@ from app.schemas.journal import (
 )
 from app.services.schedule_service import ScheduleService
 
+
 class LessonPreconditionFailed(ApiError):
     def __init__(self, etag: str) -> None:
         super().__init__(412, "precondition_failed", "Занятие изменено другим запросом")
@@ -302,6 +303,14 @@ class JournalService:
             )
             names = await resolve_student_names({grade.student_id})
             return _grade_response(grade, names[grade.student_id])
+
+    async def delete_grade(self, grade_id: UUID, actor: User, reason: str) -> None:
+        """Удалить оценку и записать аудит в единой транзакции."""
+        reason = reason.strip()
+        if len(reason) < 3 or len(reason) > 300:
+            raise ApiError(422, "business_rule_violation", "Причина должна содержать от 3 до 300 символов")
+        async with self._repository.transaction():
+            await self._repository.delete_grade(grade_id, UUID(actor.id), actor.roles, reason)
 
     async def bulk_create_grades(
         self,

@@ -20,6 +20,7 @@ from pydantic.json_schema import SkipJsonSchema
 
 from app.schemas.common import PageMeta, Ref
 
+
 def _parse_lesson_date(value: object) -> date:
     if type(value) is date:
         return value

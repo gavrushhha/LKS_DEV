@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from functools import cache
-from typing import Any, cast as type_cast
+from typing import cast as type_cast
 from uuid import UUID, uuid4
 
 from sqlalchemy import ColumnElement, MetaData, String, Table, and_, cast, func, or_, select, true
@@ -28,6 +28,7 @@ from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, Sc
 from app.repositories.dictionary_read import dictionary_ids_by_guid
 from app.schemas.common import Ref
 from app.schemas.journal import BulkError, BulkResult, GradeBulkItem, OfferingResponse
+
 
 @dataclass(frozen=True)
 class OfferingReadScope:
@@ -265,8 +266,6 @@ class JournalRepository:
         result = await self._session.scalars(query.order_by(Grade.created_at, Grade.id))
         return list(result.all())
 
-
-
     def transaction(self) -> AsyncSessionTransaction:
         """Начать общую транзакцию чтения, проверки и изменения оценки."""
         return self._session.begin()
@@ -359,6 +358,71 @@ class JournalRepository:
         )
         await self._session.flush()
         return grade
+
+    async def delete_grade(
+        self, grade_id: UUID, actor_id: UUID, actor_roles: tuple[str, ...], reason: str
+    ) -> None:
+        """Пометить оценку удалённой и сохранить причину и прежнее состояние."""
+        offering_id = await self._session.scalar(
+            select(Grade.offering_id).where(Grade.id == grade_id, Grade.deleted_at.is_(None))
+        )
+        if offering_id is None:
+            raise ApiError(404, "grade_not_found", "Оценка не найдена")
+        offering = await self._session.scalar(
+            select(Offering).where(Offering.id == offering_id).with_for_update()
+        )
+        grade = await self._session.scalar(
+            select(Grade)
+            .where(Grade.id == grade_id, Grade.offering_id == offering_id, Grade.deleted_at.is_(None))
+            .with_for_update()
+        )
+        if offering is None or grade is None:
+            raise ApiError(404, "grade_not_found", "Оценка не найдена")
+        roles = set(actor_roles)
+        if "methodist" not in roles and not ("teacher" in roles and actor_id == offering.teacher_id):
+            raise ApiError(403, "insufficient_scope", "Нет прав на дисциплину")
+        status = await self._session.scalar(
+            select(Statement.status)
+            .where(Statement.offering_id == offering_id, Statement.period_id == offering.period_id)
+            .order_by(Statement.version.desc())
+            .limit(1)
+        )
+        if status in {"closed", "signed"}:
+            raise ApiError(403, "statement_closed", "Ведомость закрыта")
+        now = datetime.now(UTC)
+        if grade.lesson_id is not None:
+            lesson = await self._session.get(Lesson, grade.lesson_id)
+            if lesson is None or lesson.offering_id != offering_id:
+                raise ApiError(503, "lesson_unavailable", "Занятие оценки недоступно")
+            if not within_edit_window(lesson.date, now.date()):
+                if "methodist" not in roles:
+                    raise ApiError(403, "edit_window_expired", "Удаление доступно только методисту")
+        before = {
+            "offering_id": str(grade.offering_id),
+            "student_id": str(grade.student_id),
+            "lesson_id": str(grade.lesson_id) if grade.lesson_id else None,
+            "value": grade.value,
+            "grade_type": grade.grade_type,
+            "weight": str(grade.weight),
+            "comment": grade.comment,
+            "deleted_at": None,
+        }
+        grade.deleted_at = now
+        grade.updated_at = max(now, grade.updated_at + timedelta(microseconds=1))
+        self._session.add(
+            AuditRecord(
+                id=uuid4(),
+                entity="grade",
+                entity_id=grade.id,
+                action="deleted",
+                actor_id=actor_id,
+                before=before,
+                after={"deleted_at": now.isoformat(), "reason": reason},
+                created_at=now,
+            )
+        )
+        # TODO(T13.1): добавить grade.updated в transactional outbox той же транзакции.
+        await self._session.flush()
 
     async def bulk_create_grades(
         self,
