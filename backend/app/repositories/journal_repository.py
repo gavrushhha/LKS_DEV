@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import ColumnElement, MetaData, String, Table, and_, cast, func, or_, select, true
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, AsyncSessionTransaction
 from sqlalchemy.orm import aliased
 
 from app.core.config import settings
@@ -17,6 +17,7 @@ from app.core.errors import ApiError
 from app.domain.rules import (
     COMMENT_REQUIRED_AFTER_HOURS,
     MIN_COMMENT_LENGTH,
+    grade_etag,
     is_grade_lower,
     within_edit_window,
 )
@@ -266,6 +267,99 @@ class JournalRepository:
 
 
 
+    def transaction(self) -> AsyncSessionTransaction:
+        """Начать общую транзакцию чтения, проверки и изменения оценки."""
+        return self._session.begin()
+
+    async def patch_grade(
+        self,
+        grade_id: UUID,
+        actor_id: UUID,
+        value: str,
+        comment: str | None,
+        if_match: str,
+        actor_roles: tuple[str, ...],
+        *,
+        comment_provided: bool = True,
+    ) -> Grade:
+        """Изменить оценку с проверкой версии и записью аудита."""
+        offering_id = await self._session.scalar(
+            select(Grade.offering_id).where(Grade.id == grade_id, Grade.deleted_at.is_(None))
+        )
+        if offering_id is None:
+            raise ApiError(404, "grade_not_found", "Оценка не найдена")
+        offering = await self._session.scalar(
+            select(Offering).where(Offering.id == offering_id).with_for_update()
+        )
+        grade = await self._session.scalar(
+            select(Grade)
+            .where(Grade.id == grade_id, Grade.offering_id == offering_id, Grade.deleted_at.is_(None))
+            .with_for_update()
+        )
+        if offering is None or grade is None:
+            raise ApiError(404, "grade_not_found", "Оценка не найдена")
+        roles = set(actor_roles)
+        if not (roles & {"methodist", "admin"}) and not (
+            "teacher" in roles and actor_id == offering.teacher_id
+        ):
+            raise ApiError(403, "insufficient_scope", "Нет прав на дисциплину")
+        current_etag = grade_etag(grade.id, grade.updated_at)
+        if if_match != current_etag:
+            raise ApiError(412, "precondition_failed", "Оценка была изменена", headers={"ETag": current_etag})
+        status = await self._session.scalar(
+            select(Statement.status)
+            .where(Statement.offering_id == offering_id, Statement.period_id == offering.period_id)
+            .order_by(Statement.version.desc())
+            .limit(1)
+        )
+        if status in {"closed", "signed"}:
+            raise ApiError(403, "statement_closed", "Ведомость закрыта")
+        scale = (
+            await self._session.get(GradingScale, offering.grading_scale_id)
+            if offering.grading_scale_id
+            else None
+        )
+        if scale is None:
+            raise ApiError(503, "grading_scale_unavailable", "Шкала оценивания не настроена")
+        if value not in scale.values:
+            raise ApiError(422, "business_rule_violation", "Оценка не входит в шкалу")
+        now = datetime.now(UTC)
+        if grade.lesson_id is not None:
+            lesson = await self._session.get(Lesson, grade.lesson_id)
+            if lesson is None or lesson.offering_id != offering_id:
+                raise ApiError(503, "lesson_unavailable", "Занятие оценки недоступно")
+            if not within_edit_window(lesson.date, now.date()):
+                if "methodist" not in roles:
+                    raise ApiError(403, "edit_window_expired", "Правка доступна только методисту")
+                if len((comment or "").strip()) < MIN_COMMENT_LENGTH:
+                    raise ApiError(422, "business_rule_violation", "Нужен комментарий не короче 10 символов")
+        try:
+            lowering = is_grade_lower(grade.value, value, scale.values, scale.pass_value)
+        except ValueError as exc:
+            raise ApiError(422, "business_rule_violation", "Не удалось определить порядок шкалы") from exc
+        late = (now - grade.created_at).total_seconds() > COMMENT_REQUIRED_AFTER_HOURS * 3600
+        if (lowering or late) and len((comment or "").strip()) < MIN_COMMENT_LENGTH:
+            raise ApiError(422, "business_rule_violation", "Нужен комментарий не короче 10 символов")
+        before = {"value": grade.value, "comment": grade.comment}
+        new_comment = comment if comment_provided else grade.comment
+        # Версия должна измениться даже при совпадении времени с предыдущей правкой.
+        next_version_time = max(now, grade.updated_at + timedelta(microseconds=1))
+        grade.value, grade.comment, grade.updated_at = value, new_comment, next_version_time
+        self._session.add(
+            AuditRecord(
+                id=uuid4(),
+                entity="grade",
+                entity_id=grade.id,
+                action="updated",
+                actor_id=actor_id,
+                before=before,
+                after={"value": value, "comment": new_comment},
+                created_at=now,
+            )
+        )
+        await self._session.flush()
+        return grade
+
     async def bulk_create_grades(
         self,
         offering_id: UUID,
@@ -430,7 +524,8 @@ class JournalRepository:
                     existing.value = item.value
                     existing.weight = item.weight
                     existing.comment = item.comment
-                    existing.updated_at = now
+                    # Массовая правка тоже меняет версию для последующих PATCH.
+                    existing.updated_at = max(now, existing.updated_at + timedelta(microseconds=1))
                     self._session.add(
                         AuditRecord(
                             id=uuid4(),

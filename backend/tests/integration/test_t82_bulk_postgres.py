@@ -56,8 +56,18 @@ async def test_bulk_replay_and_partial_failure() -> None:
                     await session.commit()
                 request = GradeBulkRequest(
                     items=[
-                        {"student_id": str(student), "value": "5", "grade_type": "current", "weight": 99.99},
-                        {"student_id": str(uuid4()), "value": "4", "grade_type": "current", "weight": 100.0},
+                        {
+                            "student_id": str(student),
+                            "value": "5",
+                            "grade_type": "current",
+                            "weight": 99.99,
+                        },
+                        {
+                            "student_id": str(uuid4()),
+                            "value": "4",
+                            "grade_type": "current",
+                            "weight": 100.0,
+                        },
                         {"student_id": "invalid", "value": "4", "grade_type": "current"},
                     ]
                 )
@@ -93,6 +103,9 @@ async def test_bulk_replay_and_partial_failure() -> None:
                     )
                     == 1
                 )
+                assert await connection.scalar(
+                    select(Grade.weight).where(Grade.offering_id == offering)
+                ) == Decimal("99.99")
                 assert (
                     await connection.scalar(
                         select(func.count()).select_from(AuditRecord).where(AuditRecord.actor_id == actor)
