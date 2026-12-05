@@ -61,11 +61,13 @@ def test_migrations_create_expected_columns_and_are_reversible():
     config = Config(str(BACKEND / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND / "migrations"))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["20261130_01"]
+    assert scripts.get_heads() == ["20261203_01"]
 
     first = load_revision("20261127_01_schedule_snapshot.py")
     second = load_revision("7b44e6b809df_add_grading_scales.py")
     third = load_revision("20261130_01_journal.py")
+    fourth = load_revision("20261203_01_bulk_idempotency.py")
+    assert fourth.down_revision == "20261130_01"
     assert first.down_revision is None
     assert second.down_revision == "20261127_01"
     assert third.down_revision == "7b44e6b809df"
@@ -144,6 +146,12 @@ def test_migrations_create_expected_columns_and_are_reversible():
         # Миграция добавляет две базовые шкалы оценивания («Пятибалльная» и «Зачётная»).
         names = set(connection.execute(text("SELECT name FROM grading_scale")).scalars().all())
         assert names == {"Пятибалльная", "Зачётная"}
+        with Operations.context(context):
+            fourth.upgrade()
+        assert "bulk_request" in inspect(connection).get_table_names()
+        with Operations.context(context):
+            fourth.downgrade()
+        assert "bulk_request" not in inspect(connection).get_table_names()
         with Operations.context(context):
             third.downgrade()
         assert set(connection.execute(text("SELECT name FROM grading_scale")).scalars()) == names

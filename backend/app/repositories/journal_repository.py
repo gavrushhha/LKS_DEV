@@ -1,13 +1,24 @@
 """Доступ к БД ЛКС (схема education). Реализация — T6–T10."""
 
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.journal import Grade, Lesson
+from app.core.errors import ApiError
+from app.domain.rules import (
+    COMMENT_REQUIRED_AFTER_HOURS,
+    MIN_COMMENT_LENGTH,
+    is_grade_lower,
+    within_edit_window,
+)
+from app.models.grading_scale import GradingScale
+from app.models.journal import AuditRecord, BulkRequestRecord, Grade, Lesson, Offering, Statement
+from app.schemas.journal import BulkError, BulkResult, GradeBulkItem
 
 
 class JournalRepository:
@@ -47,5 +58,244 @@ class JournalRepository:
     async def list_lessons(self, offering_id: str) -> list[dict[str, Any]]:
         raise NotImplementedError("T7.2")
 
-    async def upsert_grades(self, offering_id: str, items: list[dict[str, Any]]) -> dict[str, Any]:
-        raise NotImplementedError("T8.2")
+    async def bulk_create_grades(
+        self,
+        offering_id: UUID,
+        actor_id: UUID,
+        key: UUID,
+        request_hash: str,
+        items: list[tuple[int, GradeBulkItem]],
+        errors: list[BulkError],
+        *,
+        actor_roles: tuple[str, ...] = (),
+    ) -> BulkResult:
+        """Сохранить результат и допустимые оценки в одной транзакции."""
+        now = datetime.now(UTC)
+        async with self._session.begin():
+            record_key = (
+                BulkRequestRecord.key == key,
+                BulkRequestRecord.actor_id == actor_id,
+                BulkRequestRecord.offering_id == offering_id,
+            )
+            reservation = (
+                insert(BulkRequestRecord)
+                .values(
+                    key=key,
+                    actor_id=actor_id,
+                    offering_id=offering_id,
+                    request_hash=request_hash,
+                    expires_at=now + timedelta(hours=24),
+                    result=None,
+                )
+                .on_conflict_do_update(
+                    index_elements=[
+                        BulkRequestRecord.key,
+                        BulkRequestRecord.actor_id,
+                        BulkRequestRecord.offering_id,
+                    ],
+                    set_={
+                        "request_hash": request_hash,
+                        "expires_at": now + timedelta(hours=24),
+                        "result": None,
+                    },
+                    where=BulkRequestRecord.expires_at <= now,
+                )
+                .returning(BulkRequestRecord.key)
+            )
+            reserved = await self._session.scalar(reservation)
+            record = await self._session.scalar(
+                select(BulkRequestRecord).where(*record_key).with_for_update()
+            )
+            if record is None:
+                raise ApiError(503, "idempotency_unavailable", "Результат запроса недоступен")
+            if reserved is None:
+                if record.request_hash != request_hash:
+                    raise ApiError(409, "idempotency_conflict", "Ключ уже использован для другого запроса")
+                if record.result is None:
+                    raise ApiError(503, "idempotency_unavailable", "Результат запроса недоступен")
+                return BulkResult.model_validate(record.result)
+            offering = await self._session.scalar(
+                select(Offering).where(Offering.id == offering_id).with_for_update()
+            )
+            if offering is None:
+                raise ApiError(404, "offering_not_found", "Дисциплина не найдена")
+            latest_status = await self._session.scalar(
+                select(Statement.status)
+                .where(Statement.offering_id == offering_id, Statement.period_id == offering.period_id)
+                .order_by(Statement.version.desc())
+                .limit(1)
+            )
+            if latest_status in {"closed", "signed"}:
+                raise ApiError(403, "statement_closed", "Ведомость закрыта")
+            scale = (
+                await self._session.get(GradingScale, offering.grading_scale_id)
+                if offering.grading_scale_id is not None
+                else None
+            )
+            if scale is None:
+                raise ApiError(503, "grading_scale_unavailable", "Шкала оценивания не настроена")
+            result = BulkResult(errors=errors)
+            for index, item in items:
+                if item.value not in scale.values:
+                    result.errors.append(
+                        BulkError(index=index, code="invalid_grade_value", message="Оценка не входит в шкалу")
+                    )
+                    continue
+                lesson = None
+                if item.lesson_id is not None:
+                    lesson = await self._session.get(Lesson, item.lesson_id)
+                    if lesson is None or lesson.offering_id != offering_id:
+                        result.errors.append(
+                            BulkError(
+                                index=index,
+                                code="invalid_lesson",
+                                message="Занятие не относится к дисциплине",
+                            )
+                        )
+                        continue
+                existing = await self._session.scalar(
+                    select(Grade)
+                    .where(
+                        Grade.offering_id == offering_id,
+                        Grade.student_id == item.student_id,
+                        Grade.lesson_id == item.lesson_id,
+                        Grade.grade_type == item.grade_type,
+                        Grade.deleted_at.is_(None),
+                    )
+                    .with_for_update()
+                )
+                if existing is not None:
+                    if (existing.value, existing.weight, existing.comment) == (
+                        item.value,
+                        item.weight,
+                        item.comment,
+                    ):
+                        result.skipped += 1
+                        continue
+                    if lesson is not None and not within_edit_window(lesson.date, now.date()):
+                        if "methodist" not in actor_roles:
+                            result.errors.append(
+                                BulkError(
+                                    index=index,
+                                    code="edit_window_expired",
+                                    message="Правка доступна только методисту",
+                                )
+                            )
+                            continue
+                        if len((item.comment or "").strip()) < MIN_COMMENT_LENGTH:
+                            result.errors.append(
+                                BulkError(
+                                    index=index,
+                                    code="comment_required",
+                                    message="Нужен комментарий не короче 10 символов",
+                                )
+                            )
+                            continue
+                    try:
+                        lowering = is_grade_lower(existing.value, item.value, scale.values, scale.pass_value)
+                    except ValueError:
+                        result.errors.append(
+                            BulkError(
+                                index=index,
+                                code="grade_order_unavailable",
+                                message="Не удалось определить порядок значений шкалы",
+                            )
+                        )
+                        continue
+                    is_late = (
+                        now - existing.created_at
+                    ).total_seconds() > COMMENT_REQUIRED_AFTER_HOURS * 3600
+                    if (lowering or is_late) and len((item.comment or "").strip()) < MIN_COMMENT_LENGTH:
+                        result.errors.append(
+                            BulkError(
+                                index=index,
+                                code="comment_required",
+                                message="Нужен комментарий не короче 10 символов",
+                            )
+                        )
+                        continue
+                    before = {
+                        "value": existing.value,
+                        "weight": str(existing.weight),
+                        "comment": existing.comment,
+                    }
+                    existing.value = item.value
+                    existing.weight = item.weight
+                    existing.comment = item.comment
+                    existing.updated_at = now
+                    self._session.add(
+                        AuditRecord(
+                            id=uuid4(),
+                            entity="grade",
+                            entity_id=existing.id,
+                            action="updated",
+                            actor_id=actor_id,
+                            before=before,
+                            after={"value": item.value, "weight": str(item.weight), "comment": item.comment},
+                            created_at=now,
+                        )
+                    )
+                    await self._session.flush()
+                    result.applied += 1
+                    result.updated += 1
+                    continue
+                grade_id = uuid4()
+                grade = Grade(
+                    id=grade_id,
+                    offering_id=offering_id,
+                    lesson_id=item.lesson_id,
+                    student_id=item.student_id,
+                    value=item.value,
+                    grade_type=item.grade_type,
+                    weight=item.weight,
+                    comment=item.comment,
+                    created_by=actor_id,
+                    created_at=now,
+                    updated_at=now,
+                )
+                audit = AuditRecord(
+                    id=uuid4(),
+                    entity="grade",
+                    entity_id=grade_id,
+                    action="created",
+                    actor_id=actor_id,
+                    before=None,
+                    after={
+                        "value": item.value,
+                        "grade_type": item.grade_type,
+                        "student_id": str(item.student_id),
+                        "offering_id": str(offering_id),
+                        "lesson_id": str(item.lesson_id) if item.lesson_id else None,
+                        "weight": str(item.weight),
+                        "comment": item.comment,
+                    },
+                    created_at=now,
+                )
+                try:
+                    async with self._session.begin_nested():
+                        self._session.add_all([grade, audit])
+                        await self._session.flush()
+                except IntegrityError as exc:
+                    original = exc.orig
+                    constraint = getattr(original, "constraint_name", None) or getattr(
+                        getattr(original, "__cause__", None), "constraint_name", None
+                    )
+                    if getattr(original, "sqlstate", None) != "23505" or constraint not in {
+                        "uq_grade_with_lesson",
+                        "uq_grade_without_lesson",
+                    }:
+                        raise
+                    result.errors.append(
+                        BulkError(
+                            index=index,
+                            code="duplicate_entry",
+                            message="Оценка уже существует или данные нарушают ограничения",
+                        )
+                    )
+                    continue
+                result.applied += 1
+                result.created += 1
+            result.errors.sort(key=lambda error: error.index)
+            record.result = result.model_dump(mode="json")
+            await self._session.flush()
+            return result

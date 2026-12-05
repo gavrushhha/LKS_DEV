@@ -1,13 +1,17 @@
 """Сервис чтения оценок журнала."""
 
+import json
 from datetime import date
+from decimal import Decimal
 from hashlib import sha256
 from uuid import UUID
+
+from pydantic import ValidationError
 
 from app.core.errors import ApiError
 from app.repositories.journal_repository import JournalRepository
 from app.schemas.common import Ref
-from app.schemas.journal import GradeResponse
+from app.schemas.journal import BulkError, BulkResult, GradeBulkItem, GradeBulkRequest, GradeResponse
 
 
 async def resolve_student_names(student_ids: set[UUID]) -> dict[UUID, str]:
@@ -54,3 +58,41 @@ class JournalService:
             )
             for grade in grades
         ]
+
+    async def bulk_create_grades(
+        self,
+        offering_id: UUID,
+        actor_id: UUID,
+        key: UUID,
+        request: GradeBulkRequest,
+        *,
+        actor_roles: tuple[str, ...] = (),
+    ) -> BulkResult:
+        """Проверить отдельные записи и передать сохранение в репозиторий."""
+        payload = json.dumps(
+            request.model_dump(mode="json", warnings=False),
+            sort_keys=True,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            allow_nan=True,
+        )
+        fingerprint = sha256(payload.encode("utf-8")).hexdigest()
+        items: list[tuple[int, GradeBulkItem]] = []
+        errors: list[BulkError] = []
+        for index, raw in enumerate(request.items):
+            try:
+                item = GradeBulkItem.model_validate(raw)
+                if not item.weight.is_finite() or not (Decimal("0") <= item.weight <= Decimal("99.99")):
+                    raise ValueError("Вес вне диапазона")
+                exponent = item.weight.as_tuple().exponent
+                if isinstance(exponent, int) and exponent < -2:
+                    raise ValueError("Слишком много знаков после запятой")
+            except (ValidationError, ValueError):
+                errors.append(
+                    BulkError(index=index, code="invalid_grade", message="Некорректные данные оценки")
+                )
+                continue
+            items.append((index, item))
+        return await self._repository.bulk_create_grades(
+            offering_id, actor_id, key, fingerprint, items, errors, actor_roles=actor_roles
+        )
