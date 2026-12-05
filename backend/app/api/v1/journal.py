@@ -4,7 +4,7 @@ from datetime import date
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Response
+from fastapi import APIRouter, Depends, Header, Query, Response
 
 from app.core.deps import CurrentUser, User
 from app.core.errors import ApiError
@@ -110,10 +110,28 @@ async def patch_grade(
     return grade
 
 
+async def require_grade_delete_access(grade_id: UUID, user: CurrentUser) -> User:
+    """Проверить роль и подтверждённый идентификатор автора удаления."""
+    if not set(user.roles) & {"teacher", "methodist"}:
+        raise ApiError(403, "insufficient_scope", "Нет прав на удаление оценки")
+    try:
+        UUID(user.id)
+    except ValueError as exc:
+        raise ApiError(
+            503, "authentication_unavailable", "Идентификатор пользователя не подтверждён"
+        ) from exc
+    return user
+
+
 @router.delete("/grades/{grade_id}", status_code=204, summary="Удалить оценку")
-async def delete_grade(grade_id: str) -> None:
-    """TODO(T8.4): мягкое удаление с причиной."""
-    raise NotImplementedError(grade_id)
+async def delete_grade(
+    grade_id: UUID,
+    actor: Annotated[User, Depends(require_grade_delete_access)],
+    service: JournalServiceDep,
+    reason: Annotated[str, Query(min_length=3, max_length=300)],
+) -> None:
+    """Мягко удалить оценку и сохранить причину в аудите."""
+    await service.delete_grade(grade_id, actor, reason)
 
 
 @router.post("/offerings/{offering_id}/attendance:bulk", summary="Массовая отметка посещаемости")
