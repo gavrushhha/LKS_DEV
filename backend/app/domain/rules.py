@@ -2,6 +2,8 @@
 
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
+from hashlib import sha256
+from uuid import UUID
 
 EDIT_WINDOW_DAYS = 30
 COMMENT_REQUIRED_AFTER_HOURS = 24
@@ -37,3 +39,8 @@ def is_grade_lower(old_value: str, new_value: str, values: list[str], pass_value
     if len(values) == 2 and pass_value in values:
         return old_value == pass_value and new_value != pass_value
     raise ValueError("Порядок значений шкалы не определён")
+
+
+def grade_etag(grade_id: UUID, updated_at: datetime) -> str:
+    """Вычислить ETag оценки из идентификатора и версии изменения."""
+    return '"' + sha256(f"{grade_id}:{updated_at.isoformat()}".encode()).hexdigest() + '"'
