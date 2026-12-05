@@ -3,8 +3,7 @@
 from dataclasses import dataclass
 from datetime import date
 from functools import cache
-from typing import Any
-from typing import cast as type_cast
+from typing import Any, cast as type_cast
 from uuid import UUID
 
 from sqlalchemy import ColumnElement, MetaData, String, Table, and_, cast, func, or_, select, true
@@ -14,12 +13,11 @@ from sqlalchemy.orm import aliased
 from app.core.config import settings
 from app.core.errors import ApiError
 from app.models.base import Base
-from app.models.journal import AuditRecord, Lesson, Offering, Statement
+from app.models.journal import AuditRecord, Grade, Lesson, Offering, Statement
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleTeacher
 from app.repositories.dictionary_read import dictionary_ids_by_guid
 from app.schemas.common import Ref
 from app.schemas.journal import OfferingResponse
-
 
 @dataclass(frozen=True)
 class OfferingReadScope:
@@ -232,6 +230,32 @@ class JournalRepository:
 
     def add_audit(self, audit: AuditRecord) -> None:
         self._session.add(audit)
+
+    async def list_grades(
+        self,
+        offering_id: UUID,
+        *,
+        student_id: UUID | None = None,
+        lesson_id: UUID | None = None,
+        date_from: date | None = None,
+        date_to: date | None = None,
+    ) -> list[Grade]:
+        """Получить активные оценки с фильтрами по занятию и его дате."""
+        query = select(Grade).where(Grade.offering_id == offering_id, Grade.deleted_at.is_(None))
+        if student_id is not None:
+            query = query.where(Grade.student_id == student_id)
+        if lesson_id is not None:
+            query = query.where(Grade.lesson_id == lesson_id)
+        if date_from is not None or date_to is not None:
+            query = query.join(Lesson, Grade.lesson_id == Lesson.id)
+            if date_from is not None:
+                query = query.where(Lesson.date >= date_from)
+            if date_to is not None:
+                query = query.where(Lesson.date <= date_to)
+        result = await self._session.scalars(query.order_by(Grade.created_at, Grade.id))
+        return list(result.all())
+
+
 
     async def upsert_grades(self, offering_id: str, items: list[dict[str, Any]]) -> dict[str, Any]:
         raise NotImplementedError("T8.2")
