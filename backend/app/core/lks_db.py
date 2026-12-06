@@ -1,6 +1,5 @@
 """Сессии БД ЛКС из общего пула приложения."""
 
-import socket
 from collections.abc import AsyncIterator
 from typing import Annotated, Any, cast
 
@@ -23,8 +22,14 @@ def create_lks_engine(dsn: str) -> AsyncEngine:
     ) -> Any:
         try:
             return dialect.connect(*args, **params)
-        except socket.gaierror as exc:
-            raise ConnectionError("PostgreSQL hostname resolution failed") from exc
+        except OSError as exc:
+            raise ConnectionError("PostgreSQL connection failed") from exc
+        except ExceptionGroup as exc:
+            # asyncio can report one failure per address with all_errors=True.
+            _, other_errors = exc.split(OSError)
+            if other_errors is not None:
+                raise
+            raise ConnectionError("PostgreSQL connection failed") from exc
 
     return engine
 

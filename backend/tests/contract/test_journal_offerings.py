@@ -1,10 +1,12 @@
 """Контракт и права чтения дисциплин журнала T7.1."""
 
+import errno
 import socket
 from pathlib import Path
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+import asyncpg
 import pytest
 import yaml
 from jsonschema import Draft202012Validator, FormatChecker
@@ -233,5 +235,37 @@ async def test_offerings_database_dns_failure_returns_problem(client, monkeypatc
         assert response.status_code == 503
         assert response.headers["content-type"] == "application/problem+json"
         assert response.json()["code"] == "schedule_source_unavailable"
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("error", "status", "code"),
+    [
+        (OSError(errno.ENETUNREACH, "network unreachable"), 503, "schedule_source_unavailable"),
+        (OSError(errno.EHOSTUNREACH, "host unreachable"), 503, "schedule_source_unavailable"),
+        (OSError(errno.ECONNREFUSED, "connection refused"), 503, "schedule_source_unavailable"),
+        (
+            OSError("Multiple exceptions: host unreachable, connection refused"),
+            503,
+            "schedule_source_unavailable",
+        ),
+        (ExceptionGroup("addresses", [OSError("IPv4"), OSError("IPv6")]), 503, "schedule_source_unavailable"),
+        (ExceptionGroup("mixed", [OSError("IPv4"), ValueError("invalid option")]), 500, "internal_error"),
+        (ValueError("invalid option"), 500, "internal_error"),
+    ],
+)
+async def test_offerings_database_connect_errors(client, monkeypatch, error, status, code):
+    connect = AsyncMock(side_effect=error)
+    monkeypatch.setattr(asyncpg, "connect", connect)
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: User("u", "u", ("admin",)))
+    engine = create_lks_engine("postgresql+asyncpg://journal-db.invalid/test")
+    try:
+        monkeypatch.setattr(app.state, "db_sessions", async_sessionmaker(engine), raising=False)
+        response = await client.get(URL)
+        connect.assert_awaited_once()
+        assert response.status_code == status
+        assert response.headers["content-type"] == "application/problem+json"
+        assert response.json()["code"] == code
     finally:
         await engine.dispose()
