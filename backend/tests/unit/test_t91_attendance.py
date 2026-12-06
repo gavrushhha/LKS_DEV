@@ -30,7 +30,7 @@ async def test_partial_validation_and_stable_fingerprint() -> None:
     """Передать только допустимые записи, сохранив индексы ошибок."""
     repository = MagicMock()
     repository.bulk_upsert = AsyncMock(return_value=BulkResult())
-    service = AttendanceService(repository)
+    service = AttendanceService(repository, AsyncMock(has_access=AsyncMock(return_value=True)))
     user = User(id=str(uuid4()), login="teacher", roles=("teacher",))
     offering, key, student = uuid4(), uuid4(), uuid4()
     request = AttendanceBulkRequest(
@@ -66,7 +66,7 @@ async def test_reject_untrusted_actor(roles, user_id, status) -> None:
     repository = MagicMock()
     repository.bulk_upsert = AsyncMock()
     with pytest.raises(ApiError) as error:
-        await AttendanceService(repository).bulk_upsert(
+        await AttendanceService(repository, AsyncMock(has_access=AsyncMock(return_value=True))).bulk_upsert(
             uuid4(), User(user_id, "test", roles), uuid4(), AttendanceBulkRequest(lesson_id=uuid4(), items=[])
         )
     assert error.value.status_code == status
