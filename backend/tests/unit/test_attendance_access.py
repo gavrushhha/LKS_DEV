@@ -1,6 +1,7 @@
 """Проверки ресурсной авторизации посещаемости."""
 
-from unittest.mock import AsyncMock, MagicMock
+import asyncio
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
@@ -87,3 +88,66 @@ async def test_access_dependency_uses_shared_client_and_reports_missing_lifespan
     assert error.value.code == "access_unavailable"
     app.state.access_client = AccessClient()
     assert await get_access_client(request) is app.state.access_client
+
+
+@pytest.mark.parametrize("configured", [False, True])
+async def test_unimplemented_access_client_never_grants_permission(monkeypatch, configured):
+    """Вернуть 503, пока реальная интеграция ресурсных прав не подключена."""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "access_base_url", "http://test" if configured else "")
+    repository = MagicMock(bulk_upsert=AsyncMock())
+    with pytest.raises(ApiError) as error:
+        await AttendanceService(repository, AccessClient()).bulk_upsert(
+            uuid4(),
+            User(str(uuid4()), "test", ("teacher",)),
+            uuid4(),
+            AttendanceBulkRequest(lesson_id=uuid4(), items=[]),
+        )
+    assert (error.value.status_code, error.value.code) == (503, "access_unavailable")
+    repository.bulk_upsert.assert_not_awaited()
+
+
+async def test_access_lookup_is_bounded_and_cancelled_on_timeout():
+    """Ограничить ожидание зависшего решения и отменить внешнюю проверку."""
+    cancelled = asyncio.Event()
+
+    async def blocked(*_args):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    access = AsyncMock(spec=AccessClient)
+    access.has_access.side_effect = blocked
+    repository = MagicMock(bulk_upsert=AsyncMock())
+    with pytest.raises(ApiError) as error:
+        async with asyncio.timeout(5):
+            await AttendanceService(repository, access).bulk_upsert(
+                uuid4(),
+                User(str(uuid4()), "test", ("teacher",)),
+                uuid4(),
+                AttendanceBulkRequest(lesson_id=uuid4(), items=[]),
+            )
+    assert error.value.code == "access_unavailable"
+    assert cancelled.is_set()
+    repository.bulk_upsert.assert_not_awaited()
+
+
+async def test_lifespan_provides_shared_resource_access_dependency():
+    """Инициализировать клиент для Depends при каждом запуске приложения."""
+    from fastapi import FastAPI
+
+    from app.main import lifespan
+
+    application = FastAPI()
+    with patch("app.main.Redis.from_url") as factory:
+        factory.return_value.aclose = AsyncMock()
+        async with lifespan(application):
+            request = ASGIRequest({"type": "http", "app": application})
+            client = await get_access_client(request)
+            assert isinstance(client, AccessClient)
+            assert await get_access_client(request) is client
+        async with lifespan(application):
+            request = ASGIRequest({"type": "http", "app": application})
+            assert await get_access_client(request) is not client

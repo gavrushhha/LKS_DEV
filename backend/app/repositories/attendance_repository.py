@@ -36,7 +36,10 @@ class AttendanceRepository:
         async with self._session.begin():
             # Общий порядок блокировок журнала: дисциплина, затем занятие.
             offering = await self._session.scalar(
-                select(Offering).where(Offering.id == offering_id).with_for_update()
+                select(Offering)
+                .where(Offering.id == offering_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
             )
             if offering is None:
                 raise ApiError(404, "offering_not_found", "Дисциплина не найдена")
@@ -48,6 +51,7 @@ class AttendanceRepository:
                 select(Lesson)
                 .where(Lesson.id == lesson_id, Lesson.offering_id == offering_id)
                 .with_for_update()
+                .execution_options(populate_existing=True)
             )
             if lesson is None:
                 raise ApiError(404, "lesson_not_found", "Занятие дисциплины не найдено")

@@ -328,6 +328,12 @@ async def delete_grade(
     "/offerings/{offering_id}/attendance:bulk",
     operation_id="bulkUpsertAttendance",
     summary="Массовая отметка посещаемости",
+    description=(
+        "До 200 записей за вызов, идемпотентно по Idempotency-Key. "
+        "Требуются право записи в дисциплину через access и занятие этой дисциплины. "
+        "Преподаватель ведёт только свою дисциплину. Отказ в доступе — 403, "
+        "недоступная проверка прав — 503."
+    ),
     response_description="Результат",
     responses={
         code: {
