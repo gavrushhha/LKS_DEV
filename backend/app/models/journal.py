@@ -177,10 +177,10 @@ class AuditRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
-class BulkRequestRecord(Base):
-    """Сохранённый результат идемпотентного массового запроса."""
+class BulkRequestRecordBase(Base):
+    """Общие поля результатов идемпотентных операций журнала."""
 
-    __tablename__ = "bulk_request"
+    __abstract__ = True
 
     key: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
     actor_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
@@ -189,4 +189,17 @@ class BulkRequestRecord(Base):
     result: Mapped[dict[str, object] | None] = mapped_column(
         JSONB(none_as_null=True).with_variant(JSON(none_as_null=True), "sqlite")
     )
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class BulkRequestRecord(BulkRequestRecordBase):
+    """Прежнее хранилище идемпотентных запросов оценок Т8."""
+
+    __tablename__ = "bulk_request"
+    __table_args__ = (Index("ix_education_bulk_request_expires_at", "expires_at"),)
+
+
+class AttendanceBulkRequestRecord(BulkRequestRecordBase):
+    """Отдельная область идемпотентных запросов посещаемости Т9."""
+
+    __tablename__ = "attendance_bulk_request"

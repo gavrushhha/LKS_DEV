@@ -33,6 +33,7 @@ def test_source_status_stale_after_24_hours(extra_microseconds: int, expected_st
 
 
 async def test_source_status_before_first_read(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "tandem_mode", "replica")
     store = AsyncMock()
     store.load.return_value = {}
     monkeypatch.setattr(app.state, "schedule_source_status", store, raising=False)
@@ -52,6 +53,7 @@ async def test_source_status_before_first_read(client: AsyncClient, monkeypatch:
 
 
 async def test_source_status_with_bad_date(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "tandem_mode", "replica")
     store = AsyncMock()
     store.load.return_value = {
         "last_attempt_at": "2026-11-28T12:00:00+00:00",

@@ -42,6 +42,14 @@ GRADE_OPERATIONS = {
 }
 JOURNAL_EXTRA_STATUSES = {
     **{operation: {"400"} for operation in GRADE_OPERATIONS},
+    ("/api/v1/journal/offerings/{offering_id}/attendance:bulk", "post"): {
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "503",
+    },
     ("/api/v1/journal/offerings", "get"): {"400", "401", "403", "503"},
     (CREATE_LESSON_ROUTE, "get"): {"400", "401", "503"},
     (CREATE_LESSON_ROUTE, "post"): {"400", "401", "403", "404", "503"},
