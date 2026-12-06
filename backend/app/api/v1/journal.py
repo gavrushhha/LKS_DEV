@@ -8,10 +8,11 @@ from fastapi import APIRouter, Depends, Header, Query, Request, Response
 
 from app.core.deps import CurrentUser, User
 from app.core.errors import PROBLEM_CONTENT_TYPE, ApiError, problem_response
-from app.core.journal_deps import JournalServiceDep
+from app.core.journal_deps import AttendanceServiceDep, JournalServiceDep
 from app.core.lks_db import LksSessionDep
 from app.core.schedule_deps import get_schedule_service
 from app.repositories.journal_repository import JournalRepository
+from app.schemas.attendance import AttendanceBulkRequest
 from app.schemas.journal import (
     BulkResult,
     GradeBulkRequest,
@@ -270,10 +271,35 @@ async def delete_grade(
     await service.delete_grade(grade_id, actor, reason)
 
 
-@router.post("/offerings/{offering_id}/attendance:bulk", summary="Массовая отметка посещаемости")
-async def bulk_upsert_attendance(offering_id: str) -> dict[str, object]:
-    """TODO(T9.1): до 200 записей."""
-    raise NotImplementedError(offering_id)
+@router.post(
+    "/offerings/{offering_id}/attendance:bulk",
+    operation_id="bulkUpsertAttendance",
+    summary="Массовая отметка посещаемости",
+    response_description="Результат",
+    responses={
+        code: {
+            "description": description,
+            "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
+        }
+        for code, description in (
+            (400, "Некорректный запрос"),
+            (401, "Требуется аутентификация"),
+            (403, "Недостаточно прав или ведомость закрыта"),
+            (404, "Дисциплина или занятие не найдено"),
+            (409, "Ключ использован для другого запроса"),
+            (503, "Зависимость недоступна"),
+        )
+    },
+)
+async def bulk_upsert_attendance(
+    offering_id: UUID,
+    request: AttendanceBulkRequest,
+    user: CurrentUser,
+    service: AttendanceServiceDep,
+    idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
+) -> BulkResult:
+    """Применить до 200 отметок одного занятия с частичными ошибками."""
+    return await service.bulk_upsert(offering_id, user, idempotency_key, request)
 
 
 @router.get("/offerings/{offering_id}/summary", summary="Сводка и БРС")

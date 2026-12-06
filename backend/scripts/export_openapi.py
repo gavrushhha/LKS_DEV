@@ -35,6 +35,14 @@ IMPLEMENTED_ROUTES = DICTIONARY_ROUTES | SCHEDULE_ROUTES | frozenset({"/health",
 CREATE_LESSON_ROUTE = "/api/v1/journal/offerings/{offering_id}/lessons"
 PATCH_LESSON_ROUTE = "/api/v1/journal/lessons/{lesson_id}"
 JOURNAL_EXTRA_STATUSES = {
+    ("/api/v1/journal/offerings/{offering_id}/attendance:bulk", "post"): {
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "503",
+    },
     ("/api/v1/journal/offerings", "get"): {"400", "401", "403", "503"},
     (CREATE_LESSON_ROUTE, "get"): {"400", "401", "503"},
     (CREATE_LESSON_ROUTE, "post"): {"400", "401", "403", "404", "503"},
@@ -179,7 +187,7 @@ def _verify_journal_contract(expected: dict[str, Any], actual: dict[str, Any]) -
         responses = act_op.get("responses", {})
         if set(responses) != set(ref_op["responses"]) | extra_statuses:
             raise ValueError(f"{label}: статусы ответов не совпадают")
-        success = "201" if method == "post" else "200"
+        success = "201" if (route, method) == (CREATE_LESSON_ROUTE, "post") else "200"
         ref_schema = ref_op["responses"][success]["content"]["application/json"]["schema"]
         act_schema = responses[success]["content"].get("application/json", {}).get("schema", {})
         if _journal_schema(act_schema, generated["schemas"], request=False) != _journal_schema(

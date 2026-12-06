@@ -6,7 +6,6 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import ColumnElement, String, and_, cast, func, or_, select, true
-from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, AsyncSessionTransaction
 
@@ -19,8 +18,9 @@ from app.domain.rules import (
     within_edit_window,
 )
 from app.models.grading_scale import GradingScale
-from app.models.journal import AuditRecord, BulkRequestRecord, Grade, Lesson, Offering, Statement
+from app.models.journal import AuditRecord, Grade, Lesson, Offering, Statement
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleTeacher
+from app.repositories.bulk_idempotency import reserve_bulk_request
 from app.repositories.dictionary_read import dictionary_ids_by_guid
 from app.schemas.common import Ref
 from app.schemas.journal import BulkError, BulkResult, GradeBulkItem, OfferingResponse
@@ -421,47 +421,10 @@ class JournalRepository:
         """Сохранить результат и допустимые оценки в одной транзакции."""
         now = datetime.now(UTC)
         async with self._session.begin():
-            record_key = (
-                BulkRequestRecord.key == key,
-                BulkRequestRecord.actor_id == actor_id,
-                BulkRequestRecord.offering_id == offering_id,
+            record, reserved = await reserve_bulk_request(
+                self._session, key, actor_id, offering_id, "grades:bulk", request_hash, now
             )
-            reservation = (
-                insert(BulkRequestRecord)
-                .values(
-                    key=key,
-                    actor_id=actor_id,
-                    offering_id=offering_id,
-                    request_hash=request_hash,
-                    expires_at=now + timedelta(hours=24),
-                    result=None,
-                )
-                .on_conflict_do_update(
-                    index_elements=[
-                        BulkRequestRecord.key,
-                        BulkRequestRecord.actor_id,
-                        BulkRequestRecord.offering_id,
-                    ],
-                    set_={
-                        "request_hash": request_hash,
-                        "expires_at": now + timedelta(hours=24),
-                        "result": None,
-                    },
-                    where=BulkRequestRecord.expires_at <= now,
-                )
-                .returning(BulkRequestRecord.key)
-            )
-            reserved = await self._session.scalar(reservation)
-            record = await self._session.scalar(
-                select(BulkRequestRecord).where(*record_key).with_for_update()
-            )
-            if record is None:
-                raise ApiError(503, "idempotency_unavailable", "Результат запроса недоступен")
-            if reserved is None:
-                if record.request_hash != request_hash:
-                    raise ApiError(409, "idempotency_conflict", "Ключ уже использован для другого запроса")
-                if record.result is None:
-                    raise ApiError(503, "idempotency_unavailable", "Результат запроса недоступен")
+            if not reserved:
                 return BulkResult.model_validate(record.result)
             offering = await self._session.scalar(
                 select(Offering).where(Offering.id == offering_id).with_for_update()
