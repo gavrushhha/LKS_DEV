@@ -83,7 +83,10 @@ case " $* " in
     *' config --format json '*)
         if [[ ${TEST_BAD_CONTEXT:-0} == 1 ]]; then context='/wrong/backend'; else context="$TEST_ROOT/backend"; fi
         if command -v cygpath >/dev/null 2>&1; then context=$(cygpath -m "$context"); fi
-        printf '{"services":{"api":{"build":{"context":"%s","dockerfile":"%s"},"command":["%s","app.main:app"]}}}\n' "$context" "${TEST_DOCKERFILE:-Dockerfile}" "${TEST_COMMAND:-uvicorn}" ;;
+        recipe=$(printf '"dockerfile":"%s"' "${TEST_DOCKERFILE:-Dockerfile}")
+        if [[ ${TEST_INLINE:-0} == 1 ]]; then recipe='"dockerfile_inline":"FROM scratch"'; fi
+        printf '{"services":{"api":{"build":{"context":"%s",%s},"command":["%s","app.main:app"]%s}}}\n' \
+            "$context" "$recipe" "${TEST_COMMAND:-uvicorn}" "${TEST_MOUNTS:-}" ;;
     *' config --services '*) printf 'api\nredis\npostgres\n' ;;
     *' build api '*)
         if [[ -n ${EXPECTED_SOURCE:-} ]]; then
@@ -217,6 +220,25 @@ assert_trace_absent 'build api|up -d'
 reset_test
 TEST_DOCKERFILE=OtherDockerfile assert_failed
 assert_trace_absent 'build api|up -d'
+
+reset_test
+TEST_INLINE=1 assert_failed
+assert_trace_absent 'build api|alembic upgrade|up -d'
+
+for target in /app/app /app/migrations /app /app/app/main.py /app/migrations/versions /app/alembic.ini; do
+    reset_test
+    TEST_MOUNTS=$(printf ',"volumes":[{"type":"volume","source":"data","target":"%s"}]' "$target") assert_failed
+    assert_trace_absent 'build api|alembic upgrade|up -d'
+done
+for mounts in ',"tmpfs":["/app/app:ro"]' ',"configs":[{"source":"config","target":"/app/alembic.ini"}]' \
+              ',"secrets":[{"source":"secret","target":"/app/app/secret"}]' ',"volumes_from":["other"]'; do
+    reset_test
+    TEST_MOUNTS="$mounts" assert_failed
+    assert_trace_absent 'build api|alembic upgrade|up -d'
+done
+reset_test
+TEST_MOUNTS=',"volumes":[{"type":"volume","source":"data","target":"/app/app-data"}]' run_deploy
+grep -q 'run --rm -T api alembic upgrade head' "$TRACE"
 
 reset_test
 TEST_COMMAND=python assert_failed

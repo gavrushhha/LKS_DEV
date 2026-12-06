@@ -147,12 +147,37 @@ fi
 # Проверяем итоговый build.context, не выводя конфигурацию с окружением в логи.
 # Оверрайд может изменить context, даже если первый файл лежит в этой копии.
 if ! "${compose[@]}" config --format json 2>/dev/null | python3 -c '
-import json, os, shlex, sys
+import json, os, posixpath, shlex, sys
+
+def check_mount(target):
+    if not posixpath.isabs(target):
+        raise ValueError("relative mount target")
+    target = posixpath.normpath("/" + target.lstrip("/"))
+    for protected in ("/app/app", "/app/migrations", "/app/alembic.ini"):
+        if posixpath.commonpath([protected, target]) in (protected, target):
+            raise ValueError("mount overlaps application files")
+
+
 try:
     api = json.load(sys.stdin)["services"]["api"]
     build = api["build"]
-    context = build if isinstance(build, str) else build["context"]
-    dockerfile = "Dockerfile" if isinstance(build, str) else build.get("dockerfile", "Dockerfile")
+    if isinstance(build, str):
+        build = {"context": build}
+    if "dockerfile_inline" in build:
+        raise ValueError("inline Dockerfile")
+    context = build["context"]
+    dockerfile = build.get("dockerfile", "Dockerfile")
+    if api.get("volumes_from"):
+        raise ValueError("inherited mount targets are unknown")
+    for volume in api.get("volumes", []):
+        check_mount(volume["target"])
+    for tmpfs in api.get("tmpfs", []):
+        check_mount(tmpfs.split(":", 1)[0])
+    for kind, base in (("configs", "/"), ("secrets", "/run/secrets")):
+        for item in api.get(kind, []):
+            if isinstance(item, str):
+                item = {"source": item}
+            check_mount(posixpath.join(base, item.get("target") or item["source"]))
     expected = os.path.realpath(sys.argv[1])
     command = api.get("command")
     if isinstance(command, str):
@@ -168,7 +193,7 @@ except (KeyError, TypeError, ValueError):
     valid = False
 sys.exit(0 if valid else 1)
 ' "$root/backend" >/dev/null 2>&1; then
-    fail "Проверьте контекст, Dockerfile и команду Uvicorn API в Compose-конфигурации"
+    fail "Проверьте контекст, Dockerfile, монтирования и команду Uvicorn API в Compose-конфигурации"
 fi
 services=$("${compose[@]}" config --services 2>/dev/null) || fail "Не удалось получить список сервисов"
 for service in api "${restart_services[@]}"; do
