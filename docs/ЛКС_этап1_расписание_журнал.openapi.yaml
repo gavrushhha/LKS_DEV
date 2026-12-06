@@ -673,7 +673,10 @@ paths:
       summary: "Массовая отметка посещаемости"
       description: "До 200 записей за вызов, идемпотентно по Idempotency-Key."
       parameters:
-        - $ref: "#/components/parameters/IdempotencyKey"
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: {type: string, format: uuid}
       requestBody:
         required: true
         content:
@@ -1293,20 +1296,21 @@ components:
           maxItems: 200
           items:
             type: object
-            required: [student_id, status]
+            required: [student_id]
             properties:
               student_id: {type: string, format: uuid}
               status:
                 type: string
                 enum: [present, absent, late, excused, sick]
+                default: absent
 
     BulkResult:
       type: object
       properties:
-        applied: {type: integer}
-        created: {type: integer}
-        updated: {type: integer}
-        skipped: {type: integer}
+        applied: {type: integer, default: 0}
+        created: {type: integer, default: 0}
+        updated: {type: integer, default: 0}
+        skipped: {type: integer, default: 0}
         errors:
           type: array
           items:
