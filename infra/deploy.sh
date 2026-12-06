@@ -11,12 +11,13 @@ fail() {
 usage() {
     cat <<'HELP'
 Использование:
-  bash infra/deploy.sh --project ИМЯ --compose-file ФАЙЛ [--compose-file ФАЙЛ ...] [--sudo] [--restart СЕРВИС ...]
+  bash infra/deploy.sh --project ИМЯ --compose-file ФАЙЛ [--compose-file ФАЙЛ ...] [--commit SHA] [--sudo] [--restart СЕРВИС ...]
 
 Первый Compose-файл должен находиться в Git-копии проекта. Дополнительные
 файлы могут находиться вне неё. Относительные пути задаются от корня копии.
-Скрипт обновляет main, пересобирает и пересоздаёт api; дополнительные сервисы
-пересоздаются только при явном указании --restart. Тома не удаляются.
+Скрипт собирает api из выбранного коммита main (по умолчанию из вершины),
+пересоздаёт сервисы из --restart, запускает зависимости, применяет миграции
+и пересоздаёт api. Тома не удаляются.
 HELP
 }
 
@@ -36,16 +37,21 @@ fi
 checkout=$2
 shift 2
 project=""
+selected_sha=""
 use_sudo=0
 declare -a compose_files=() restart_services=()
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --project|--compose-file|--restart)
+        --project|--compose-file|--commit|--restart)
             [[ $# -ge 2 && -n $2 && $2 != --* ]] || fail "Для $1 требуется значение"
             case "$1" in
                 --project) [[ -z $project ]] || fail "Проект указан несколько раз"; project=$2 ;;
                 --compose-file) compose_files+=("$2") ;;
+                --commit)
+                    [[ -z $selected_sha ]] || fail "Коммит указан несколько раз"
+                    [[ $2 =~ ^[[:xdigit:]]{40}([[:xdigit:]]{24})?$ ]] || fail "Укажите полный SHA коммита"
+                    selected_sha=${2,,} ;;
                 --restart) restart_services+=("$2") ;;
             esac
             shift 2 ;;
@@ -93,8 +99,8 @@ mkdir -- "$project_lock" 2>/dev/null || fail "Для этого Compose-прое
 project_locked=1
 mkdir -- "$checkout_lock" 2>/dev/null || fail "Для этой Git-копии уже выполняется развёртывание или осталась блокировка"
 checkout_locked=1
-branch=$(git -C "$root" symbolic-ref --quiet --short HEAD 2>/dev/null) || fail "Выберите ветку main"
-[[ $branch == main ]] || fail "Для обновления требуется ветка main"
+branch=$(git -C "$root" rev-parse --abbrev-ref HEAD) || fail "Не удалось определить текущую ветку"
+[[ $branch == main || $branch == HEAD ]] || fail "Для обновления требуется main или отделённый HEAD"
 worktree_status=$(git -C "$root" status --porcelain --untracked-files=normal 2>/dev/null) || fail "Не удалось проверить состояние Git-копии"
 [[ -z $worktree_status ]] || fail "В Git-копии есть незакоммиченные или неотслеживаемые изменения"
 
@@ -120,10 +126,21 @@ if git -C "$root" show-ref --verify --quiet "$temporary_ref"; then
     fail "Временная ссылка Git уже существует"
 fi
 git -C "$root" fetch --quiet --no-tags --no-write-fetch-head origin "+refs/heads/main:$temporary_ref" >/dev/null 2>&1 || fail "Не удалось получить main из origin"
-target_sha=$(git -C "$root" rev-parse --verify "$temporary_ref^{commit}" 2>/dev/null) || fail "Не удалось определить коммит main"
-[[ $target_sha =~ ^[[:xdigit:]]{40}([[:xdigit:]]{24})?$ ]] || fail "Некорректный идентификатор коммита main"
+main_sha=$(git -C "$root" rev-parse --verify "$temporary_ref^{commit}") || fail "Не удалось определить коммит main"
+target_sha=${selected_sha:-$main_sha}
+if [[ -n $selected_sha ]]; then
+    [[ $(git -C "$root" cat-file -t "$target_sha" 2>/dev/null) == commit ]] || fail "Коммит не найден"
+    git -C "$root" merge-base --is-ancestor "$target_sha" "$main_sha" || fail "Коммит не входит в полученную main"
+fi
 printf 'Коммит main: %s\n' "$target_sha"
-git -C "$root" merge --quiet --ff-only --no-overwrite-ignore "$target_sha" >/dev/null 2>&1 || fail "Невозможно безопасно обновить main; проверьте историю и локальные файлы"
+if [[ $branch == main && -z $selected_sha ]]; then
+    git -C "$root" merge --quiet --ff-only --no-overwrite-ignore "$target_sha" || fail "Невозможно безопасно обновить main"
+else
+    if [[ $branch == HEAD ]]; then
+        git -C "$root" merge-base --is-ancestor HEAD "$main_sha" || fail "Сначала сохраните текущий отделённый HEAD в ветке и выберите main"
+    fi
+    git -C "$root" checkout --quiet --detach --no-overwrite-ignore "$target_sha" || fail "Невозможно безопасно выбрать коммит"
+fi
 
 # Не выводим полную конфигурацию: она может содержать значения окружения.
 "${compose[@]}" config -q >/dev/null 2>&1 || fail "Compose-конфигурация недоступна или несовместима с установленной версией"
@@ -158,12 +175,15 @@ for service in api "${restart_services[@]}"; do
     printf '%s\n' "$services" | grep -Fxq -- "$service" || fail "Сервис $service отсутствует в Compose-конфигурации"
 done
 
+[[ $(git -C "$root" rev-parse --verify HEAD) == "$target_sha" ]] || fail "HEAD не совпадает с выбранным SHA; проверьте локальную main"
 printf 'Сборка образа API...\n'
 "${compose[@]}" build api >/dev/null 2>&1 || fail "Сборка API не удалась; запущенные контейнеры не пересоздавались"
 if ((${#restart_services[@]})); then
     printf 'Пересоздание выбранных дополнительных сервисов...\n'
     "${compose[@]}" up -d --no-deps --force-recreate "${restart_services[@]}" >/dev/null 2>&1 || fail "Не удалось пересоздать дополнительные сервисы"
 fi
+printf 'Запуск зависимостей и применение миграций...\n'
+"${compose[@]}" run --rm -T api alembic upgrade head >/dev/null 2>&1 || fail "Не удалось запустить зависимости API или применить миграции"
 printf 'Пересоздание API...\n'
 "${compose[@]}" up -d --no-deps --force-recreate api >/dev/null 2>&1 || fail "Не удалось пересоздать API; проверьте состояние сервиса"
 

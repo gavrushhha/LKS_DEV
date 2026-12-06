@@ -22,7 +22,10 @@ trap cleanup_test EXIT
 mkdir -p "$test_dir/bin" "$test_dir/checkout/infra" "$test_dir/checkout/backend" "$test_dir/checkout/.git" "$test_dir/outside"
 cp -- "$source_dir/infra/deploy.sh" "$test_dir/checkout/infra/deploy.sh"
 touch "$test_dir/checkout/docker-compose.yml" "$test_dir/outside/override.yml"
+export TEST_STATE="$test_dir/services"
+mkdir "$TEST_STATE"
 export TEST_ROOT="$test_dir/checkout" TRACE="$test_dir/trace"
+real_git=$(command -v git)
 export PATH="$test_dir/bin:$PATH"
 
 cat > "$test_dir/bin/git" <<'MOCK'
@@ -35,10 +38,11 @@ case "$1" in
         case "${2:-}" in
             --show-toplevel) printf '%s\n' "$TEST_ROOT" ;;
             --git-common-dir) printf '%s\n' "$TEST_ROOT/.git" ;;
+            --abbrev-ref) printf '%s\n' "${TEST_BRANCH:-main}" ;;
             --verify) printf '%040d\n' 1 ;;
             *) exit 2 ;;
         esac ;;
-    symbolic-ref) printf '%s\n' "${TEST_BRANCH:-main}" ;;
+
     status) printf '%s' "${TEST_STATUS:-}" ;;
     fetch)
         [[ ${TEST_FETCH_FAIL:-0} != 1 ]] || exit 1
@@ -82,11 +86,23 @@ case " $* " in
         printf '{"services":{"api":{"build":{"context":"%s","dockerfile":"%s"},"command":["%s","app.main:app"]}}}\n' "$context" "${TEST_DOCKERFILE:-Dockerfile}" "${TEST_COMMAND:-uvicorn}" ;;
     *' config --services '*) printf 'api\nredis\npostgres\n' ;;
     *' build api '*)
+        if [[ -n ${EXPECTED_SOURCE:-} ]]; then
+            [[ $(git -C "$TEST_ROOT" rev-parse HEAD) == "$EXPECTED_SOURCE" ]]
+            [[ $(cat "$TEST_ROOT/backend/version") == A ]]
+        fi
         [[ ${TEST_BUILD_FAIL:-0} != 1 ]] || exit 1
         if [[ ${TEST_BLOCK_BUILD:-0} == 1 ]]; then
             touch "$TEST_ROOT/build-started"
             while [[ ! -f "$TEST_ROOT/release-build" ]]; do sleep 0.1; done
         fi ;;
+    *' run --rm -T api alembic upgrade head '*)
+        for service in postgres redis rabbitmq; do
+            if [[ ! -f "$TEST_STATE/$service" ]]; then
+                printf 'start %s\n' "$service" >> "$TRACE"
+                touch "$TEST_STATE/$service"
+            fi
+        done
+        [[ ${TEST_MIGRATION_FAIL:-0} != 1 ]] ;;
     *' up -d --no-deps --force-recreate '*) [[ ${TEST_UP_FAIL:-0} != 1 ]] ;;
     *' ps -q api '*) printf '0123456789ab\n' ;;
     *) exit 2 ;;
@@ -133,6 +149,18 @@ assert_failed() {
     fi
 }
 
+assert_trace_absent() {
+    local result=0
+    grep -E -- "$1" "$TRACE" >&2 || result=$?
+    [[ $result == 1 ]] || { printf 'Ошибка проверки журнала: %s\n' "$1" >&2; exit 1; }
+}
+
+printf 'forbidden\n' > "$TRACE"
+if (assert_trace_absent forbidden) 2>/dev/null; then exit 1; fi
+: > "$TRACE"
+assert_trace_absent forbidden
+if (TRACE="$test_dir/missing"; assert_trace_absent forbidden) 2>/dev/null; then exit 1; fi
+
 reset_test
 run_deploy --compose-file "$test_dir/outside/override.yml" --restart redis || {
     cat "$test_dir/output" >&2
@@ -143,7 +171,14 @@ grep -q 'git .*merge --quiet --ff-only --no-overwrite-ignore 0000000000000000000
 grep -q 'build api' "$TRACE"
 grep -q 'up -d --no-deps --force-recreate api' "$TRACE"
 grep -q 'up -d --no-deps --force-recreate redis' "$TRACE"
-! grep -Eq 'down|--volumes| -v( |$)' "$TRACE"
+assert_trace_absent 'down|--volumes| -v( |$)'
+
+for service in postgres redis rabbitmq; do grep -Fxq "start $service" "$TRACE"; done
+rm -- "$TEST_STATE/redis"
+reset_test
+run_deploy
+grep -Fxq 'start redis' "$TRACE"
+assert_trace_absent '^start (postgres|rabbitmq)$|force-recreate (postgres|redis|rabbitmq)'
 
 reset_test
 run_deploy --sudo
@@ -152,48 +187,54 @@ grep -q '^sudo docker compose' "$TRACE"
 
 reset_test
 TEST_STATUS=' M app/main.py' assert_failed
-! grep -q 'fetch\|docker ' "$TRACE"
+assert_trace_absent 'fetch|docker '
 
 reset_test
 TEST_BRANCH=feature assert_failed
-! grep -q 'fetch\|docker ' "$TRACE"
+assert_trace_absent 'fetch|docker '
 
 reset_test
 TEST_FETCH_FAIL=1 assert_failed
-! grep -q 'build api\|up -d' "$TRACE"
+assert_trace_absent 'build api|up -d'
 
 reset_test
 TEST_FETCH_HEAD_RACE=1 run_deploy
 grep -q 'merge --quiet --ff-only --no-overwrite-ignore 0000000000000000000000000000000000000001' "$TRACE"
-! grep -q 'merge .*FETCH_HEAD' "$TRACE"
+assert_trace_absent 'merge .*FETCH_HEAD'
 
 reset_test
 TEST_MERGE_FAIL=1 assert_failed
-! grep -q 'build api\|up -d' "$TRACE"
+assert_trace_absent 'build api|up -d'
 
 reset_test
 TEST_CONFIG_FAIL=1 assert_failed
-! grep -q 'build api\|up -d' "$TRACE"
+assert_trace_absent 'build api|up -d'
 
 reset_test
 TEST_BAD_CONTEXT=1 assert_failed
-! grep -q 'build api\|up -d' "$TRACE"
+assert_trace_absent 'build api|up -d'
 
 reset_test
 TEST_DOCKERFILE=OtherDockerfile assert_failed
-! grep -q 'build api\|up -d' "$TRACE"
+assert_trace_absent 'build api|up -d'
 
 reset_test
 TEST_COMMAND=python assert_failed
-! grep -q 'build api\|up -d' "$TRACE"
+assert_trace_absent 'build api|up -d'
 
 reset_test
 TEST_BUILD_FAIL=1 assert_failed
-! grep -q 'up -d' "$TRACE"
+assert_trace_absent 'up -d'
+
+reset_test
+TEST_MIGRATION_FAIL=1 assert_failed
+grep -q 'run --rm -T api alembic upgrade head' "$TRACE"
+assert_trace_absent 'force-recreate api|ps -q api|docker inspect'
+if grep -q 'контейнер healthy' "$test_dir/output"; then exit 1; fi
 
 reset_test
 TEST_UP_FAIL=1 assert_failed
-! grep -q 'ps -q api\|docker inspect' "$TRACE"
+assert_trace_absent 'ps -q api|docker inspect'
 
 reset_test
 TEST_HEALTH='running unhealthy' assert_failed --restart redis
@@ -221,17 +262,50 @@ first_pid=""
 
 reset_test
 assert_failed --restart unknown
-! grep -q 'build api\|up -d' "$TRACE"
+assert_trace_absent 'build api|up -d'
 
 reset_test
 if bash "$TEST_ROOT/infra/deploy.sh" --project lkscheck --compose-file "$test_dir/outside/override.yml" >"$test_dir/output" 2>&1; then
     printf 'Внешний первый Compose-файл должен отклоняться.\n' >&2
     exit 1
 fi
-! grep -q 'fetch\|docker ' "$TRACE"
+assert_trace_absent 'fetch|docker '
 
 reset_test
 TEST_CHANGE_SCRIPT=1 run_deploy
 grep -q 'up -d --no-deps --force-recreate api' "$TRACE"
+
+# Проверяем содержимое контекста сборки на реальной истории A → B.
+reset_test
+rm -- "$test_dir/bin/git"
+hash -r
+author_name=$("$real_git" -C "$source_dir" config user.name || "$real_git" -C "$source_dir" log -1 --format=%an)
+author_email=$("$real_git" -C "$source_dir" config user.email || "$real_git" -C "$source_dir" log -1 --format=%ae)
+export GIT_AUTHOR_NAME="$author_name" GIT_COMMITTER_NAME="$author_name"
+export GIT_AUTHOR_EMAIL="$author_email" GIT_COMMITTER_EMAIL="$author_email"
+git init -q --bare "$test_dir/origin.git"
+git -C "$TEST_ROOT" init -q -b main
+git -C "$TEST_ROOT" config core.autocrlf false
+git -C "$TEST_ROOT" remote add origin "$test_dir/origin.git"
+printf 'A\n' > "$TEST_ROOT/backend/version"
+git -C "$TEST_ROOT" add .
+git -C "$TEST_ROOT" commit -qm A
+sha_a=$(git -C "$TEST_ROOT" rev-parse HEAD)
+printf 'B\n' > "$TEST_ROOT/backend/version"
+git -C "$TEST_ROOT" commit -qam B
+git -C "$TEST_ROOT" push -q origin main
+printf 'local\n' > "$TEST_ROOT/backend/version"
+git -C "$TEST_ROOT" commit -qam local
+local_tip=$(git -C "$TEST_ROOT" rev-parse HEAD)
+
+assert_failed
+assert_trace_absent 'build api'
+assert_failed --commit "$local_tip"
+assert_failed --commit 0000000000000000000000000000000000000001
+assert_trace_absent 'build api'
+EXPECTED_SOURCE="$sha_a" run_deploy --commit "$sha_a"
+EXPECTED_SOURCE="$sha_a" run_deploy --commit "$sha_a"
+[[ $(git -C "$TEST_ROOT" rev-parse main) == "$local_tip" ]]
+grep -q 'build api' "$TRACE"
 
 printf 'Проверки deploy.sh прошли.\n'
