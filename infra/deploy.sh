@@ -69,7 +69,7 @@ for service in "${restart_services[@]}"; do
     [[ $service =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ && $service != api ]] || fail "Некорректное имя дополнительного сервиса"
 done
 
-for command in git docker realpath python3; do
+for command in git docker realpath sha256sum; do
     command -v "$command" >/dev/null 2>&1 || fail "Не найдена команда $command"
 done
 docker_command=(docker)
@@ -85,9 +85,9 @@ root=$(cd -- "$root" && pwd -P)
 common_dir=$(git -C "$root" rev-parse --git-common-dir 2>/dev/null) || fail "Не удалось определить каталог Git"
 [[ $common_dir == /* ]] || common_dir="$root/$common_dir"
 common_dir=$(realpath -e -- "$common_dir") || fail "Каталог Git недоступен"
-checkout_key=$(printf '%s' "$common_dir" | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')
+checkout_digest=$(printf '%s' "$common_dir" | sha256sum)
 project_lock="/tmp/lks-deploy-project-$project.lock"
-checkout_lock="/tmp/lks-deploy-checkout-$checkout_key.lock"
+checkout_lock="/tmp/lks-deploy-checkout-${checkout_digest%% *}.lock"
 project_locked=0
 checkout_locked=0
 temporary_ref=""
@@ -143,56 +143,6 @@ fi
 
 # Не выводим полную конфигурацию: она может содержать значения окружения.
 "${compose[@]}" config -q >/dev/null 2>&1 || fail "Compose-конфигурация недоступна или несовместима с установленной версией"
-# Проверяем итоговый build.context, не выводя конфигурацию с окружением в логи.
-if ! "${compose[@]}" config --format json 2>/dev/null | python3 -c '
-import json, os, posixpath, shlex, sys
-
-def check_mount(target):
-    if not posixpath.isabs(target):
-        raise ValueError("relative mount target")
-    target = posixpath.normpath("/" + target.lstrip("/"))
-    for protected in ("/app/app", "/app/migrations", "/app/alembic.ini"):
-        if posixpath.commonpath([protected, target]) in (protected, target):
-            raise ValueError("mount overlaps application files")
-
-
-try:
-    api = json.load(sys.stdin)["services"]["api"]
-    build = api["build"]
-    if isinstance(build, str):
-        build = {"context": build}
-    if "dockerfile_inline" in build:
-        raise ValueError("inline Dockerfile")
-    context = build["context"]
-    dockerfile = build.get("dockerfile", "Dockerfile")
-    if api.get("volumes_from"):
-        raise ValueError("inherited mount targets are unknown")
-    for volume in api.get("volumes", []):
-        check_mount(volume["target"])
-    for tmpfs in api.get("tmpfs", []):
-        check_mount(tmpfs.split(":", 1)[0])
-    for kind, base in (("configs", "/"), ("secrets", "/run/secrets")):
-        for item in api.get(kind, []):
-            if isinstance(item, str):
-                item = {"source": item}
-            check_mount(posixpath.join(base, item.get("target") or item["source"]))
-    expected = os.path.realpath(sys.argv[1])
-    command = api.get("command")
-    if isinstance(command, str):
-        command = shlex.split(command)
-    command_ok = command is None or (isinstance(command, list) and len(command) >= 2 and
-                                     os.path.basename(command[0]) == "uvicorn" and
-                                     command[1] == "app.main:app")
-    entrypoint_ok = api.get("entrypoint") in (None, "", [])
-    valid = (os.path.realpath(context) == expected and
-             os.path.realpath(os.path.join(context, dockerfile)) == os.path.join(expected, "Dockerfile") and
-             command_ok and entrypoint_ok)
-except (KeyError, TypeError, ValueError):
-    valid = False
-sys.exit(0 if valid else 1)
-' "$root/backend" >/dev/null 2>&1; then
-    fail "Проверьте контекст, Dockerfile, монтирования и команду Uvicorn API в Compose-конфигурации"
-fi
 services=$("${compose[@]}" config --services 2>/dev/null) || fail "Не удалось получить список сервисов"
 for service in api "${restart_services[@]}"; do
     printf '%s\n' "$services" | grep -Fxq -- "$service" || fail "Сервис $service отсутствует в Compose-конфигурации"

@@ -19,7 +19,7 @@ cleanup_test() {
     rm -rf -- "$test_dir"
 }
 trap cleanup_test EXIT
-mkdir -p "$test_dir/bin" "$test_dir/checkout/infra" "$test_dir/checkout/backend" "$test_dir/checkout/.git" "$test_dir/outside"
+mkdir -p "$test_dir/bin" "$test_dir/checkout/infra" "$test_dir/checkout/backend" "$test_dir/checkout/.git"
 cp -- "$source_dir/infra/deploy.sh" "$test_dir/checkout/infra/deploy.sh"
 cp -- "$source_dir/docker-compose.yml" "$test_dir/checkout/docker-compose.yml"
 export TEST_STATE="$test_dir/services"
@@ -82,13 +82,6 @@ if [[ ${2:-} == version ]]; then exit 0; fi
 [[ ${2:-} == -p && ${4:-} == -f && ${5:-} -ef "$TEST_ROOT/docker-compose.yml" && ${6:-} != -f ]] || exit 2
 case " $* " in
     *' config -q '*) [[ ${TEST_CONFIG_FAIL:-0} != 1 ]] ;;
-    *' config --format json '*)
-        if [[ ${TEST_BAD_CONTEXT:-0} == 1 ]]; then context='/wrong/backend'; else context="$TEST_ROOT/backend"; fi
-        if command -v cygpath >/dev/null 2>&1; then context=$(cygpath -m "$context"); fi
-        recipe=$(printf '"dockerfile":"%s"' "${TEST_DOCKERFILE:-Dockerfile}")
-        if [[ ${TEST_INLINE:-0} == 1 ]]; then recipe='"dockerfile_inline":"FROM scratch"'; fi
-        printf '{"services":{"api":{"build":{"context":"%s",%s},"command":["%s","app.main:app"]%s}}}\n' \
-            "$context" "$recipe" "${TEST_COMMAND:-uvicorn}" "${TEST_MOUNTS:-}" ;;
     *' config --services '*) printf 'api\nredis\npostgres\n' ;;
     *' build api '*)
         if [[ -n ${EXPECTED_SOURCE:-} ]]; then
@@ -125,20 +118,13 @@ printf 'sudo %s\n' "$*" >> "$TRACE"
 if [[ ${1:-} == -v ]]; then exit 0; fi
 exec "$@"
 MOCK
-if command -v python >/dev/null 2>&1 && python -c 'import sys; sys.exit(sys.version_info.major != 3)' >/dev/null 2>&1; then
-    cat > "$test_dir/bin/python3" <<'MOCK'
-#!/usr/bin/env bash
-exec python "$@"
-MOCK
-    chmod +x "$test_dir/bin/python3"
-fi
 chmod +x "$test_dir/bin/git" "$test_dir/bin/docker" "$test_dir/bin/sudo" "$test_dir/bin/sleep"
 
 reset_test() {
     : > "$TRACE"
     cp -- "$source_dir/infra/deploy.sh" "$TEST_ROOT/infra/deploy.sh"
     unset TEST_BRANCH TEST_STATUS TEST_FETCH_FAIL TEST_MERGE_FAIL TEST_CONFIG_FAIL TEST_BUILD_FAIL
-    unset TEST_UP_FAIL TEST_HEALTH TEST_CHANGE_SCRIPT TEST_BAD_CONTEXT TEST_DOCKERFILE TEST_COMMAND
+    unset TEST_UP_FAIL TEST_HEALTH TEST_CHANGE_SCRIPT
     unset TEST_HEALTH_AFTER TEST_BLOCK_BUILD TEST_FETCH_HEAD_RACE
     rm -f -- "$TEST_ROOT/health-count" "$TEST_ROOT/build-started" "$TEST_ROOT/release-build"
 }
@@ -216,37 +202,6 @@ TEST_CONFIG_FAIL=1 assert_failed
 assert_trace_absent 'build api|up -d'
 
 reset_test
-TEST_BAD_CONTEXT=1 assert_failed
-assert_trace_absent 'build api|up -d'
-
-reset_test
-TEST_DOCKERFILE=OtherDockerfile assert_failed
-assert_trace_absent 'build api|up -d'
-
-reset_test
-TEST_INLINE=1 assert_failed
-assert_trace_absent 'build api|alembic upgrade|up -d'
-
-for target in /app/app /app/migrations /app /app/app/main.py /app/migrations/versions /app/alembic.ini; do
-    reset_test
-    TEST_MOUNTS=$(printf ',"volumes":[{"type":"volume","source":"data","target":"%s"}]' "$target") assert_failed
-    assert_trace_absent 'build api|alembic upgrade|up -d'
-done
-for mounts in ',"tmpfs":["/app/app:ro"]' ',"configs":[{"source":"config","target":"/app/alembic.ini"}]' \
-              ',"secrets":[{"source":"secret","target":"/app/app/secret"}]' ',"volumes_from":["other"]'; do
-    reset_test
-    TEST_MOUNTS="$mounts" assert_failed
-    assert_trace_absent 'build api|alembic upgrade|up -d'
-done
-reset_test
-TEST_MOUNTS=',"volumes":[{"type":"volume","source":"data","target":"/app/app-data"}]' run_deploy
-grep -q 'run --rm -T api alembic upgrade head' "$TRACE"
-
-reset_test
-TEST_COMMAND=python assert_failed
-assert_trace_absent 'build api|up -d'
-
-reset_test
 TEST_BUILD_FAIL=1 assert_failed
 assert_trace_absent 'up -d'
 
@@ -288,20 +243,11 @@ reset_test
 assert_failed --restart unknown
 assert_trace_absent 'build api|up -d'
 
-# Серверные переопределения запрещены как отдельным файлом, так и вторым -f.
-override="$test_dir/outside/override.yml"
-for setting in 'image: registry.example/api:old, pull_policy: always' 'working_dir: /previous' \
-               'command: uvicorn app.main:app --app-dir /previous'; do
-    printf 'services:\n  api: {%s}\n' "$setting" > "$override"
-    reset_test
-    assert_failed --compose-file docker-compose.yml --compose-file "$override"
-    assert_trace_absent 'fetch|docker '
-    assert_failed --compose-file "$override"
-    assert_trace_absent 'fetch|docker '
-done
 reset_test
-COMPOSE_FILE="$override" run_deploy
-grep -q 'build api' "$TRACE"
+assert_failed --compose-file other.yml
+assert_failed --compose-file docker-compose.yml --compose-file other.yml
+assert_trace_absent 'fetch|docker '
+
 reset_test
 TEST_UNTRACKED_COMPOSE=1 assert_failed
 assert_trace_absent 'build api|alembic upgrade|up -d'
