@@ -8,14 +8,16 @@ from uuid import UUID, uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from pydantic import SecretStr
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.core.config import settings
 from app.core.deps import User, get_current_user
 from app.core.errors import ApiError
 from app.integrations.access import AccessClient
-from app.main import app
+from app.main import app, lifespan, purge_expired_bulk_results
 from app.models.journal import (
     Attendance,
     AttendanceBulkRequestRecord,
@@ -34,7 +36,7 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-async def stand(monkeypatch):
+async def journal_data():
     """Подготовить только собственные синтетические записи и удалить их после проверки."""
     dsn = os.environ.get("LKS_T91_TEST_DSN", "")
     if not dsn:
@@ -42,9 +44,6 @@ async def stand(monkeypatch):
     url = make_url(dsn)
     if url.drivername != "postgresql+asyncpg" or not (url.database or "").endswith("_test"):
         pytest.fail("Разрешена только PostgreSQL БД с именем *_test")
-    access = AsyncMock(spec=AccessClient)
-    access.has_access.return_value = True
-    monkeypatch.setattr(app.state, "access_client", access, raising=False)
     engine = create_async_engine(dsn)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     offering, lesson, teacher, period = uuid4(), uuid4(), uuid4(), uuid4()
@@ -70,14 +69,8 @@ async def stand(monkeypatch):
             )
         )
 
-    async def apply(items, key=None, actor=user, lesson_id=lesson):
-        async with sessions() as s:
-            return await AttendanceService(AttendanceRepository(s), access).bulk_upsert(
-                offering, actor, key or uuid4(), AttendanceBulkRequest(lesson_id=lesson_id, items=items)
-            )
-
     try:
-        yield sessions, offering, lesson, user, period, apply
+        yield sessions, offering, lesson, user, period
     finally:
         async with sessions.begin() as s:
             ids = select(Attendance.id).where(Attendance.lesson_id == lesson)
@@ -94,6 +87,22 @@ async def stand(monkeypatch):
             await s.execute(delete(Offering).where(Offering.id == offering))
             await s.execute(delete(ScheduleGroup).where(ScheduleGroup.source_id == group))
         await engine.dispose()
+
+
+@pytest.fixture
+def stand(journal_data, monkeypatch):
+    sessions, offering, lesson, user, period = journal_data
+    access = AsyncMock(spec=AccessClient)
+    access.has_access.return_value = True
+    monkeypatch.setattr(app.state, "access_client", access, raising=False)
+
+    async def apply(items, key=None, actor=user, lesson_id=lesson):
+        async with sessions() as s:
+            return await AttendanceService(AttendanceRepository(s), access).bulk_upsert(
+                offering, actor, key or uuid4(), AttendanceBulkRequest(lesson_id=lesson_id, items=items)
+            )
+
+    return sessions, offering, lesson, user, period, apply
 
 
 async def test_upsert_defaults_partial_errors_audit_and_replay(stand):
@@ -540,3 +549,70 @@ async def test_waiting_request_observes_new_teacher_after_lock_release(stand):
     error = pending.result()
     assert isinstance(error, ApiError)
     assert (error.status_code, error.code) == (403, "insufficient_scope")
+
+
+@pytest.mark.parametrize(
+    ("env", "access_url", "status", "code"),
+    [
+        ("dev", "", 200, None),
+        ("dev", "http://test", 503, "access_unavailable"),
+        ("stage", "", 503, "authentication_unavailable"),
+        ("prod", "", 503, "authentication_unavailable"),
+    ],
+)
+async def test_http_attendance_with_application_dependencies(
+    client, journal_data, monkeypatch, env, access_url, status, code
+):
+    sessions, offering, lesson, _, _ = journal_data
+    monkeypatch.setattr(settings, "app_env", env)
+    monkeypatch.setattr(settings, "access_base_url", access_url)
+    monkeypatch.setattr(settings, "lks_db_dsn", SecretStr(os.environ["LKS_T91_TEST_DSN"]))
+    student, key = uuid4(), uuid4()
+    async with lifespan(app):
+        response = await client.post(
+            f"/api/v1/journal/offerings/{offering}/attendance:bulk",
+            headers={"Authorization": "Bearer local", "Idempotency-Key": str(key)},
+            json={"lesson_id": str(lesson), "items": [{"student_id": str(student), "status": "present"}]},
+        )
+    assert response.status_code == status, response.text
+    async with sessions() as session:
+        mark = await session.scalar(select(Attendance).where(Attendance.lesson_id == lesson))
+        record = await session.scalar(
+            select(AttendanceBulkRequestRecord).where(AttendanceBulkRequestRecord.key == key)
+        )
+        audit = await session.scalar(
+            select(AuditRecord).where(AuditRecord.after["student_id"].as_string() == str(student))
+        )
+        if status == 200:
+            assert response.json()["created"] == 1
+            assert (mark.student_id, mark.status) == (student, "present")
+            assert audit.entity_id == mark.id
+            assert audit.actor_id == record.actor_id == UUID(int=0)
+        else:
+            assert response.json()["code"] == code
+            assert mark is None and record is None and audit is None
+
+
+async def test_purge_expired_results_for_both_bulk_operations(journal_data):
+    sessions, offering, _, user, _ = journal_data
+    expired, active = uuid4(), uuid4()
+    actor = UUID(user.id)
+    models = (BulkRequestRecord, AttendanceBulkRequestRecord)
+    async with sessions.begin() as session:
+        for model in models:
+            for key, hours in ((expired, -1), (active, 1)):
+                session.add(
+                    model(
+                        key=key,
+                        actor_id=actor,
+                        offering_id=offering,
+                        request_hash="0" * 64,
+                        expires_at=datetime.now(UTC) + timedelta(hours=hours),
+                        result={"created": 1},
+                    )
+                )
+    await purge_expired_bulk_results(sessions)
+    async with sessions() as session:
+        for model in models:
+            assert await session.get(model, (expired, actor, offering)) is None
+            assert (await session.get(model, (active, actor, offering))).result == {"created": 1}

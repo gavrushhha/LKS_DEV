@@ -8,7 +8,7 @@ from uuid import UUID
 from httpx import HTTPError
 from pydantic import ValidationError
 
-from app.core.deps import User
+from app.core.deps import User, grade_actor_id
 from app.core.errors import ApiError
 from app.core.logging import get_logger
 from app.integrations.access import AccessClient
@@ -37,12 +37,7 @@ class AttendanceService:
         """Проверить автора и строки запроса, затем сохранить результат одной транзакцией."""
         if not set(user.roles) & {"teacher", "methodist", "admin"}:
             raise ApiError(403, "insufficient_scope", "Нет прав на отметку посещаемости")
-        try:
-            actor_id = UUID(user.id)
-        except ValueError as exc:
-            raise ApiError(
-                503, "authentication_unavailable", "Идентификатор пользователя не подтверждён"
-            ) from exc
+        actor_id = grade_actor_id(user)
         # Проверять ресурс и при повторе: прежний ключ не продлевает отозванные права.
         try:
             async with asyncio.timeout(3):
