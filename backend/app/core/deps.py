@@ -3,6 +3,7 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Annotated, cast
+from uuid import UUID
 
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -23,6 +24,17 @@ class User:
     schedule_teacher_id: str | None = None
     schedule_child_ids: tuple[str, ...] = ()
     journal_child_group_ids: tuple[str, ...] = ()
+
+
+def grade_actor_id(user: User) -> UUID:
+    if settings.app_env == "dev" and (user.id, user.login, user.roles) == ("dev", "dev", ("methodist",)):
+        return UUID(int=0)
+    try:
+        return UUID(user.id)
+    except ValueError as exc:
+        raise ApiError(
+            503, "authentication_unavailable", "Идентификатор пользователя не подтверждён"
+        ) from exc
 
 
 _bearer = HTTPBearer(auto_error=False, scheme_name="bearerAuth")

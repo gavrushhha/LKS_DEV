@@ -3,7 +3,7 @@
 import asyncio
 import re
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import Any
 from uuid import uuid4
 
@@ -13,7 +13,9 @@ from pydantic import BaseModel
 from redis.asyncio import Redis
 from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
-from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlalchemy import delete, func
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 
@@ -28,6 +30,7 @@ from app.core.logging import configure_logging, get_logger
 from app.core.schedule_cache import ScheduleCache
 from app.core.schedule_snapshot_store import RedisScheduleSnapshotStore
 from app.core.schedule_source_status_store import RedisScheduleSourceStatusStore
+from app.models.journal import BulkRequestRecord
 from app.repositories.dictionary_repository import DictionaryRepository
 from app.repositories.lks_dictionaries import LksDictionarySource
 from app.repositories.schedule_repository import ScheduleRepository
@@ -75,6 +78,20 @@ class LKSApp(FastAPI):
                         },
                     }
         return schema
+
+
+async def purge_expired_bulk_results(sessions: async_sessionmaker[AsyncSession]) -> None:
+    async with sessions.begin() as session:
+        await session.execute(delete(BulkRequestRecord).where(BulkRequestRecord.expires_at <= func.now()))
+
+
+async def _maintain_bulk_results(sessions: async_sessionmaker[AsyncSession]) -> None:
+    while True:
+        try:
+            await purge_expired_bulk_results(sessions)
+        except (SQLAlchemyError, OSError):
+            logger.warning("bulk_result_cleanup_failed", exc_info=True)
+        await asyncio.sleep(60)
 
 
 @asynccontextmanager
@@ -157,9 +174,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             settings.schedule_cache_ttl_seconds,
             access_scope="lks:snapshot:all:v1",
         )
+    cleanup = asyncio.create_task(_maintain_bulk_results(app.state.db_sessions))
     try:
         yield
     finally:
+        cleanup.cancel()
+        with suppress(asyncio.CancelledError):
+            await cleanup
         if app.state.rabbitmq is not None:
             await app.state.rabbitmq.close()
         await app.state.redis.aclose()

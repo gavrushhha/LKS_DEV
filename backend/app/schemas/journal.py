@@ -1,13 +1,22 @@
 """Схемы API журнала."""
 
 import json
-from datetime import date
+from datetime import date, datetime
+from decimal import Decimal
 from hashlib import sha256
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, BeforeValidator, Field, StrictBool, computed_field, field_validator
-from pydantic.json_schema import SkipJsonSchema
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    Field,
+    SkipValidation,
+    StrictBool,
+    computed_field,
+    field_validator,
+)
+from pydantic.json_schema import SkipJsonSchema, WithJsonSchema
 
 from app.schemas.common import PageMeta, Ref
 
@@ -111,3 +120,82 @@ class LessonResponse(LessonFields):
         fields = self.model_dump(mode="json", exclude={"etag"})
         payload = json.dumps(fields, sort_keys=True, separators=(",", ":"))
         return f'"{sha256(payload.encode("utf-8")).hexdigest()}"'
+
+
+GradeType = Literal["current", "control", "credit", "exam", "coursework"]
+
+
+class GradeResponse(BaseModel):
+    """Оценка в формате контракта журнала."""
+
+    id: UUID
+    offering_id: UUID
+    lesson_id: UUID | None
+    student: Ref
+    value: str
+    grade_type: GradeType
+    weight: float
+    comment: str | None
+    created_at: datetime
+    updated_at: datetime
+    etag: str
+
+
+class GradeWriteFields(BaseModel):
+    value: str = Field(max_length=10)
+    comment: Annotated[str, Field(max_length=500)] | SkipJsonSchema[None] = Field(
+        default_factory=lambda: None
+    )
+
+    @field_validator("value", "comment")
+    @classmethod
+    def validate_text(cls, value: str | None) -> str:
+        if value is None or "\x00" in value:
+            raise ValueError("Ожидается строка без нулевых символов")
+        return value
+
+
+class GradeBulkItem(GradeWriteFields):
+    """Одна запись массового запроса оценок."""
+
+    student_id: UUID
+    lesson_id: UUID | None = Field(default_factory=lambda: None)
+    grade_type: GradeType
+    weight: Annotated[Decimal, WithJsonSchema({"type": "number"}, mode="validation")] = Field(
+        default=Decimal("1.0"), json_schema_extra={"default": 1.0}
+    )
+
+    @field_validator("weight", mode="before")
+    @classmethod
+    def require_numeric_weight(cls, value: object) -> object:
+        if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+            raise ValueError("Вес должен быть числом")
+        return value
+
+
+class GradeBulkRequest(BaseModel):
+    """Массовый запрос с ограничением количества записей."""
+
+    items: list[SkipValidation[GradeBulkItem]] = Field(max_length=500)
+
+
+class GradePatchRequest(GradeWriteFields):
+    """Новые значение и комментарий к оценке."""
+
+
+class BulkError(BaseModel):
+    """Ошибка отдельной записи массового запроса."""
+
+    index: int
+    code: str
+    message: str
+
+
+class BulkResult(BaseModel):
+    """Результат массовой записи оценок."""
+
+    applied: int = 0
+    created: int = 0
+    updated: int = 0
+    skipped: int = 0
+    errors: list[BulkError] = Field(default_factory=list)

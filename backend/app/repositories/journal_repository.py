@@ -1,24 +1,41 @@
 """Доступ к БД ЛКС (схема education). Реализация — T6–T10."""
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from functools import cache
-from typing import Any
 from typing import cast as type_cast
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import ColumnElement, MetaData, String, Table, and_, cast, func, or_, select, true
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession, AsyncSessionTransaction
 from sqlalchemy.orm import aliased
 
 from app.core.config import settings
+from app.core.deps import User
 from app.core.errors import ApiError
+from app.domain.rules import (
+    COMMENT_REQUIRED_AFTER_HOURS,
+    MIN_COMMENT_LENGTH,
+    grade_etag,
+    is_grade_lower,
+    within_edit_window,
+)
 from app.models.base import Base
-from app.models.journal import AuditRecord, Lesson, Offering, Statement
+from app.models.grading_scale import GradingScale
+from app.models.journal import (
+    AuditRecord,
+    BulkRequestRecord,
+    Grade,
+    JournalStudent,
+    Lesson,
+    Offering,
+    Statement,
+)
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleTeacher
 from app.repositories.dictionary_read import dictionary_ids_by_guid
 from app.schemas.common import Ref
-from app.schemas.journal import OfferingResponse
+from app.schemas.journal import BulkError, BulkResult, GradeBulkItem, OfferingResponse
 
 
 @dataclass(frozen=True)
@@ -233,5 +250,482 @@ class JournalRepository:
     def add_audit(self, audit: AuditRecord) -> None:
         self._session.add(audit)
 
-    async def upsert_grades(self, offering_id: str, items: list[dict[str, Any]]) -> dict[str, Any]:
-        raise NotImplementedError("T8.2")
+    async def student_names(self, ids: set[UUID]) -> dict[UUID, str]:
+        if not ids:
+            return {}
+        rows = await self._session.execute(
+            select(JournalStudent.id, JournalStudent.name).where(JournalStudent.id.in_(ids))
+        )
+        names = {sid: name for sid, name in rows if name.strip()}
+        if names.keys() != ids:
+            raise ApiError(503, "student_directory_unavailable", "В справочнике отсутствуют имена студентов")
+        return names
+
+    async def list_grades(
+        self,
+        offering_id: UUID,
+        *,
+        user: User,
+        student_id: UUID | None = None,
+        lesson_id: UUID | None = None,
+        date_from: date | None = None,
+        date_to: date | None = None,
+    ) -> list[Grade]:
+        """Получить активные оценки с фильтрами по занятию и его дате."""
+        query = select(Grade).where(Grade.offering_id == offering_id, Grade.deleted_at.is_(None))
+        roles = set(user.roles)
+        if not roles & {"methodist", "admin"}:
+            own = {user.id} if "student" in roles else set()
+            if "parent" in roles:
+                own.update(user.schedule_child_ids)
+            visible = []
+            for identifier in own:
+                try:
+                    visible.append(UUID(identifier))
+                except ValueError:
+                    continue
+            group_scope = OfferingReadScope(
+                teacher_id=UUID(user.id) if "teacher" in roles else None,
+                group_ids=frozenset(user.schedule_group_ids) if "curator" in roles else frozenset(),
+            )
+            roster = (
+                select(JournalStudent.id)
+                .where(JournalStudent.group_id == Offering.group_id)
+                .correlate(Offering)
+            )
+            query = query.join(Offering, Offering.id == Grade.offering_id).where(
+                or_(
+                    Grade.student_id.in_(visible), and_(group_scope.predicate(), Grade.student_id.in_(roster))
+                )
+            )
+        if student_id is not None:
+            query = query.where(Grade.student_id == student_id)
+        if lesson_id is not None:
+            query = query.where(Grade.lesson_id == lesson_id)
+        if date_from is not None or date_to is not None:
+            query = query.join(Lesson, Grade.lesson_id == Lesson.id)
+            if date_from is not None:
+                query = query.where(Lesson.date >= date_from)
+            if date_to is not None:
+                query = query.where(Lesson.date <= date_to)
+        result = await self._session.scalars(query.order_by(Grade.created_at, Grade.id))
+        return list(result.all())
+
+    def transaction(self) -> AsyncSessionTransaction:
+        """Начать общую транзакцию чтения, проверки и изменения оценки."""
+        return self._session.begin()
+
+    async def patch_grade(
+        self,
+        grade_id: UUID,
+        actor_id: UUID,
+        value: str,
+        comment: str | None,
+        if_match: str,
+        actor_roles: tuple[str, ...],
+        *,
+        comment_provided: bool = True,
+    ) -> Grade:
+        """Изменить оценку с проверкой версии и записью аудита."""
+        offering_id = await self._session.scalar(
+            select(Grade.offering_id).where(Grade.id == grade_id, Grade.deleted_at.is_(None))
+        )
+        if offering_id is None:
+            raise ApiError(404, "grade_not_found", "Оценка не найдена")
+        offering = await self._session.scalar(
+            select(Offering).where(Offering.id == offering_id).with_for_update()
+        )
+        grade = await self._session.scalar(
+            select(Grade)
+            .where(Grade.id == grade_id, Grade.offering_id == offering_id, Grade.deleted_at.is_(None))
+            .with_for_update()
+        )
+        if offering is None or grade is None:
+            raise ApiError(404, "grade_not_found", "Оценка не найдена")
+        roles = set(actor_roles)
+        if not (roles & {"methodist", "admin"}) and not (
+            "teacher" in roles and actor_id == offering.teacher_id
+        ):
+            raise ApiError(403, "insufficient_scope", "Нет прав на дисциплину")
+        current_etag = grade_etag(grade.id, grade.updated_at)
+        if if_match != current_etag:
+            raise ApiError(412, "precondition_failed", "Оценка была изменена", headers={"ETag": current_etag})
+        status = await self._session.scalar(
+            select(Statement.status)
+            .where(Statement.offering_id == offering_id, Statement.period_id == offering.period_id)
+            .order_by(Statement.version.desc())
+            .limit(1)
+        )
+        if status in {"closed", "signed"}:
+            raise ApiError(403, "statement_closed", "Ведомость закрыта")
+        scale = (
+            await self._session.get(GradingScale, offering.grading_scale_id)
+            if offering.grading_scale_id
+            else None
+        )
+        if scale is None:
+            raise ApiError(503, "grading_scale_unavailable", "Шкала оценивания не настроена")
+        if value not in scale.values:
+            raise ApiError(422, "business_rule_violation", "Оценка не входит в шкалу")
+        now = datetime.now(UTC)
+        if grade.lesson_id is not None:
+            lesson = await self._session.get(Lesson, grade.lesson_id)
+            if lesson is None or lesson.offering_id != offering_id:
+                raise ApiError(503, "lesson_unavailable", "Занятие оценки недоступно")
+            if not within_edit_window(lesson.date, now.date()):
+                if "methodist" not in roles:
+                    raise ApiError(403, "edit_window_expired", "Правка доступна только методисту")
+                if len((comment or "").strip()) < MIN_COMMENT_LENGTH:
+                    raise ApiError(422, "business_rule_violation", "Нужен комментарий не короче 10 символов")
+        try:
+            lowering = is_grade_lower(grade.value, value, scale.values, scale.pass_value)
+        except ValueError as exc:
+            raise ApiError(422, "business_rule_violation", "Не удалось определить порядок шкалы") from exc
+        late = (now - grade.created_at).total_seconds() > COMMENT_REQUIRED_AFTER_HOURS * 3600
+        if (lowering or late) and len((comment or "").strip()) < MIN_COMMENT_LENGTH:
+            raise ApiError(422, "business_rule_violation", "Нужен комментарий не короче 10 символов")
+        before = {"value": grade.value, "comment": grade.comment}
+        new_comment = comment if comment_provided else grade.comment
+        # Версия должна измениться даже при совпадении времени с предыдущей правкой.
+        next_version_time = max(now, grade.updated_at + timedelta(microseconds=1))
+        grade.value, grade.comment, grade.updated_at = value, new_comment, next_version_time
+        self._session.add(
+            AuditRecord(
+                id=uuid4(),
+                entity="grade",
+                entity_id=grade.id,
+                action="updated",
+                actor_id=actor_id,
+                before=before,
+                after={"value": value, "comment": new_comment},
+                created_at=now,
+            )
+        )
+        await self._session.flush()
+        return grade
+
+    async def delete_grade(
+        self, grade_id: UUID, actor_id: UUID, actor_roles: tuple[str, ...], reason: str
+    ) -> None:
+        """Пометить оценку удалённой и сохранить причину и прежнее состояние."""
+        offering_id = await self._session.scalar(
+            select(Grade.offering_id).where(Grade.id == grade_id, Grade.deleted_at.is_(None))
+        )
+        if offering_id is None:
+            raise ApiError(404, "grade_not_found", "Оценка не найдена")
+        offering = await self._session.scalar(
+            select(Offering).where(Offering.id == offering_id).with_for_update()
+        )
+        grade = await self._session.scalar(
+            select(Grade)
+            .where(Grade.id == grade_id, Grade.offering_id == offering_id, Grade.deleted_at.is_(None))
+            .with_for_update()
+        )
+        if offering is None or grade is None:
+            raise ApiError(404, "grade_not_found", "Оценка не найдена")
+        roles = set(actor_roles)
+        if "methodist" not in roles and not ("teacher" in roles and actor_id == offering.teacher_id):
+            raise ApiError(403, "insufficient_scope", "Нет прав на дисциплину")
+        status = await self._session.scalar(
+            select(Statement.status)
+            .where(Statement.offering_id == offering_id, Statement.period_id == offering.period_id)
+            .order_by(Statement.version.desc())
+            .limit(1)
+        )
+        if status in {"closed", "signed"}:
+            raise ApiError(403, "statement_closed", "Ведомость закрыта")
+        now = datetime.now(UTC)
+        if grade.lesson_id is not None:
+            lesson = await self._session.get(Lesson, grade.lesson_id)
+            if lesson is None or lesson.offering_id != offering_id:
+                raise ApiError(503, "lesson_unavailable", "Занятие оценки недоступно")
+            if not within_edit_window(lesson.date, now.date()):
+                if "methodist" not in roles:
+                    raise ApiError(403, "edit_window_expired", "Удаление доступно только методисту")
+        before = {
+            "offering_id": str(grade.offering_id),
+            "student_id": str(grade.student_id),
+            "lesson_id": str(grade.lesson_id) if grade.lesson_id else None,
+            "value": grade.value,
+            "grade_type": grade.grade_type,
+            "weight": str(grade.weight),
+            "comment": grade.comment,
+            "deleted_at": None,
+        }
+        grade.deleted_at = now
+        grade.updated_at = max(now, grade.updated_at + timedelta(microseconds=1))
+        self._session.add(
+            AuditRecord(
+                id=uuid4(),
+                entity="grade",
+                entity_id=grade.id,
+                action="deleted",
+                actor_id=actor_id,
+                before=before,
+                after={"deleted_at": now.isoformat(), "reason": reason},
+                created_at=now,
+            )
+        )
+        # TODO(T13.1): добавить grade.updated в transactional outbox той же транзакции.
+        await self._session.flush()
+
+    async def bulk_create_grades(
+        self,
+        offering_id: UUID,
+        actor_id: UUID,
+        key: UUID | None,
+        request_hash: str,
+        items: list[tuple[int, GradeBulkItem]],
+        errors: list[BulkError],
+        *,
+        actor_roles: tuple[str, ...] = (),
+    ) -> BulkResult:
+        """Сохранить результат и допустимые оценки в одной транзакции."""
+        async with self._session.begin():
+            offering = await self._session.scalar(
+                select(Offering).where(Offering.id == offering_id).with_for_update()
+            )
+            if offering is None:
+                raise ApiError(404, "offering_not_found", "Дисциплина не найдена")
+            if not (
+                set(actor_roles) & {"methodist", "admin"}
+                or ("teacher" in actor_roles and actor_id == offering.teacher_id)
+            ):
+                raise ApiError(403, "insufficient_scope", "Нет прав на дисциплину")
+            now = datetime.now(UTC)
+            record = None
+            if key is not None:
+                record_key = (
+                    BulkRequestRecord.key == key,
+                    BulkRequestRecord.actor_id == actor_id,
+                    BulkRequestRecord.offering_id == offering_id,
+                )
+                reservation = (
+                    insert(BulkRequestRecord)
+                    .values(
+                        key=key,
+                        actor_id=actor_id,
+                        offering_id=offering_id,
+                        request_hash=request_hash,
+                        expires_at=now + timedelta(hours=24),
+                        result=None,
+                    )
+                    .on_conflict_do_update(
+                        index_elements=[
+                            BulkRequestRecord.key,
+                            BulkRequestRecord.actor_id,
+                            BulkRequestRecord.offering_id,
+                        ],
+                        set_={
+                            "request_hash": request_hash,
+                            "expires_at": now + timedelta(hours=24),
+                            "result": None,
+                        },
+                        where=BulkRequestRecord.expires_at <= now,
+                    )
+                    .returning(BulkRequestRecord.key)
+                )
+                reserved = await self._session.scalar(reservation)
+                record = await self._session.scalar(
+                    select(BulkRequestRecord).where(*record_key).with_for_update()
+                )
+                if record is None:
+                    raise ApiError(503, "idempotency_unavailable", "Результат запроса недоступен")
+                if reserved is None:
+                    if record.request_hash != request_hash:
+                        raise ApiError(
+                            409, "idempotency_conflict", "Ключ уже использован для другого запроса"
+                        )
+                    if record.result is None:
+                        raise ApiError(503, "idempotency_unavailable", "Результат запроса недоступен")
+                    return BulkResult.model_validate(record.result)
+            latest_status = await self._session.scalar(
+                select(Statement.status)
+                .where(Statement.offering_id == offering_id, Statement.period_id == offering.period_id)
+                .order_by(Statement.version.desc())
+                .limit(1)
+            )
+            if latest_status in {"closed", "signed"}:
+                raise ApiError(403, "statement_closed", "Ведомость закрыта")
+            scale = (
+                await self._session.get(GradingScale, offering.grading_scale_id)
+                if offering.grading_scale_id is not None
+                else None
+            )
+            if scale is None:
+                raise ApiError(503, "grading_scale_unavailable", "Шкала оценивания не настроена")
+            students = {item.student_id for _, item in items}
+            # Все писатели оценок блокируют offering до чтения и изменения строк.
+            enrolled = set(
+                await self._session.scalars(
+                    select(JournalStudent.id)
+                    .where(JournalStudent.id.in_(students), JournalStudent.group_id == offering.group_id)
+                    .with_for_update(read=True)
+                )
+            )
+            lesson_ids = {item.lesson_id for _, item in items if item.lesson_id is not None}
+            lessons = (
+                {
+                    lesson.id: lesson
+                    for lesson in await self._session.scalars(
+                        select(Lesson).where(Lesson.offering_id == offering_id, Lesson.id.in_(lesson_ids))
+                    )
+                }
+                if lesson_ids
+                else {}
+            )
+            existing_rows = await self._session.scalars(
+                select(Grade)
+                .where(
+                    Grade.offering_id == offering_id,
+                    Grade.student_id.in_(students),
+                    or_(Grade.lesson_id.in_(lesson_ids), Grade.lesson_id.is_(None)),
+                    Grade.deleted_at.is_(None),
+                )
+                .with_for_update()
+            )
+            grades = {(g.student_id, g.lesson_id, g.grade_type): g for g in existing_rows}
+            result = BulkResult(errors=errors)
+            for index, item in items:
+                if item.student_id not in enrolled:
+                    result.errors.append(
+                        BulkError(
+                            index=index, code="student_not_enrolled", message="Студент не зачислен в группу"
+                        )
+                    )
+                    continue
+                if item.value not in scale.values:
+                    result.errors.append(
+                        BulkError(index=index, code="invalid_grade_value", message="Оценка не входит в шкалу")
+                    )
+                    continue
+                lesson = None
+                if item.lesson_id is not None:
+                    lesson = lessons.get(item.lesson_id)
+                    if lesson is None or lesson.offering_id != offering_id:
+                        result.errors.append(
+                            BulkError(
+                                index=index,
+                                code="invalid_lesson",
+                                message="Занятие не относится к дисциплине",
+                            )
+                        )
+                        continue
+                grade_key = (item.student_id, item.lesson_id, item.grade_type)
+                existing = grades.get(grade_key)
+                if existing is not None:
+                    if (existing.value, existing.weight, existing.comment) == (
+                        item.value,
+                        item.weight,
+                        item.comment,
+                    ):
+                        result.skipped += 1
+                        continue
+                    if lesson is not None and not within_edit_window(lesson.date, now.date()):
+                        if "methodist" not in actor_roles:
+                            result.errors.append(
+                                BulkError(
+                                    index=index,
+                                    code="edit_window_expired",
+                                    message="Правка доступна только методисту",
+                                )
+                            )
+                            continue
+                        if len((item.comment or "").strip()) < MIN_COMMENT_LENGTH:
+                            result.errors.append(
+                                BulkError(
+                                    index=index,
+                                    code="comment_required",
+                                    message="Нужен комментарий не короче 10 символов",
+                                )
+                            )
+                            continue
+                    try:
+                        lowering = is_grade_lower(existing.value, item.value, scale.values, scale.pass_value)
+                    except ValueError:
+                        result.errors.append(
+                            BulkError(
+                                index=index,
+                                code="grade_order_unavailable",
+                                message="Не удалось определить порядок значений шкалы",
+                            )
+                        )
+                        continue
+                    is_late = (
+                        now - existing.created_at
+                    ).total_seconds() > COMMENT_REQUIRED_AFTER_HOURS * 3600
+                    if (lowering or is_late) and len((item.comment or "").strip()) < MIN_COMMENT_LENGTH:
+                        result.errors.append(
+                            BulkError(
+                                index=index,
+                                code="comment_required",
+                                message="Нужен комментарий не короче 10 символов",
+                            )
+                        )
+                        continue
+                    before = {
+                        "value": existing.value,
+                        "weight": str(existing.weight),
+                        "comment": existing.comment,
+                    }
+                    existing.value = item.value
+                    existing.weight = item.weight
+                    existing.comment = item.comment
+                    # Массовая правка тоже меняет версию для последующих PATCH.
+                    existing.updated_at = max(now, existing.updated_at + timedelta(microseconds=1))
+                    self._session.add(
+                        AuditRecord(
+                            id=uuid4(),
+                            entity="grade",
+                            entity_id=existing.id,
+                            action="updated",
+                            actor_id=actor_id,
+                            before=before,
+                            after={"value": item.value, "weight": str(item.weight), "comment": item.comment},
+                            created_at=now,
+                        )
+                    )
+                    result.applied += 1
+                    result.updated += 1
+                    continue
+                grade_id = uuid4()
+                grade = Grade(
+                    id=grade_id,
+                    offering_id=offering_id,
+                    lesson_id=item.lesson_id,
+                    student_id=item.student_id,
+                    value=item.value,
+                    grade_type=item.grade_type,
+                    weight=item.weight,
+                    comment=item.comment,
+                    created_by=actor_id,
+                    created_at=now,
+                    updated_at=now,
+                )
+                audit = AuditRecord(
+                    id=uuid4(),
+                    entity="grade",
+                    entity_id=grade_id,
+                    action="created",
+                    actor_id=actor_id,
+                    before=None,
+                    after={
+                        "value": item.value,
+                        "grade_type": item.grade_type,
+                        "student_id": str(item.student_id),
+                        "offering_id": str(offering_id),
+                        "lesson_id": str(item.lesson_id) if item.lesson_id else None,
+                        "weight": str(item.weight),
+                        "comment": item.comment,
+                    },
+                    created_at=now,
+                )
+                self._session.add_all([grade, audit])
+                grades[grade_key] = grade
+                result.applied += 1
+                result.created += 1
+            result.errors.sort(key=lambda error: error.index)
+            if record is not None:
+                record.result = result.model_dump(mode="json")
+            await self._session.flush()
+            return result

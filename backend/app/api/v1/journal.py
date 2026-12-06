@@ -1,16 +1,32 @@
 """Журнал успеваемости (ТЗ, раздел 6)."""
 
+import asyncio
+from datetime import date
 from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from httpx import HTTPError
 
-from app.core.deps import CurrentUser
-from app.core.errors import PROBLEM_CONTENT_TYPE, problem_response
+from app.core.config import settings
+from app.core.deps import CurrentUser, User, grade_actor_id
+from app.core.errors import PROBLEM_CONTENT_TYPE, ApiError, problem_response
+from app.core.journal_deps import JournalServiceDep
 from app.core.lks_db import LksSessionDep
 from app.core.schedule_deps import get_schedule_service
+from app.integrations.access import AccessClient
 from app.repositories.journal_repository import JournalRepository
-from app.schemas.journal import LessonCreate, LessonDate, LessonPatch, LessonResponse, OfferingList
+from app.schemas.journal import (
+    BulkResult,
+    GradeBulkRequest,
+    GradePatchRequest,
+    GradeResponse,
+    LessonCreate,
+    LessonDate,
+    LessonPatch,
+    LessonResponse,
+    OfferingList,
+)
 from app.services.journal_service import JournalService, LessonPreconditionFailed, check_scheduled_lesson
 from app.services.schedule_service import ScheduleService
 
@@ -27,6 +43,24 @@ _READ_ERRORS: dict[int | str, dict[str, Any]] = {
         (503, "Сервис недоступен"),
     )
 }
+
+
+def _grade_errors(*codes: int) -> dict[int | str, dict[str, Any]]:
+    descriptions = {
+        400: "Некорректный запрос",
+        403: "Недостаточно прав",
+        409: "Конфликт ключа идемпотентности",
+        412: "Устаревший ETag",
+        422: "Нарушено бизнес-правило",
+    }
+    return {
+        code: {
+            "description": descriptions[code],
+            "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
+            **({"headers": _ETAG_HEADERS} if code == 412 else {}),
+        }
+        for code in codes
+    }
 
 
 @router.get(
@@ -164,28 +198,129 @@ async def patch_lesson(
     return updated
 
 
-@router.get("/offerings/{offering_id}/grades", summary="Оценки по дисциплине")
-async def list_grades(offering_id: str) -> list[dict[str, object]]:
-    """TODO(T8.1)."""
-    raise NotImplementedError(offering_id)
+async def require_grade_read_access(offering_id: UUID, user: CurrentUser) -> User:
+    if not set(user.roles) & {"admin", "methodist", "student", "parent", "curator", "teacher"}:
+        raise ApiError(403, "insufficient_scope", "Нет прав на чтение оценок")
+    if "teacher" in user.roles:
+        grade_actor_id(user)
+    await _check_grade_resource(user, offering_id, "read")
+    return user
 
 
-@router.post("/offerings/{offering_id}/grades:bulk", summary="Массовая запись оценок")
-async def bulk_upsert_grades(offering_id: str) -> dict[str, object]:
-    """TODO(T8.2): Idempotency-Key, частичный успех, до 500 записей."""
-    raise NotImplementedError(offering_id)
+async def _check_grade_resource(user: User, offering_id: UUID, action: str) -> None:
+    if settings.app_env == "dev" and not settings.access_base_url:
+        return
+    try:
+        async with asyncio.timeout(3):
+            allowed = await AccessClient().has_access(user.id, "offering", str(offering_id), action)
+    except (NotImplementedError, OSError, HTTPError) as exc:
+        raise ApiError(503, "access_unavailable", "Сервис прав недоступен") from exc
+    if allowed is not True:
+        raise ApiError(403, "insufficient_scope", "Нет прав на дисциплину")
 
 
-@router.patch("/grades/{grade_id}", summary="Изменить оценку")
-async def patch_grade(grade_id: str) -> dict[str, object]:
-    """TODO(T8.3): обязательный комментарий через 24 ч и при понижении."""
-    raise NotImplementedError(grade_id)
+@router.get("/offerings/{offering_id}/grades", operation_id="listGrades", summary="Оценки по дисциплине")
+async def list_grades(
+    offering_id: UUID,
+    access: Annotated[User, Depends(require_grade_read_access)],
+    service: JournalServiceDep,
+    student_id: UUID | None = None,
+    lesson_id: UUID | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+) -> list[GradeResponse]:
+    """Получить активные оценки с фильтрами студента, занятия и периода."""
+    if date_from is not None and date_to is not None and date_from > date_to:
+        raise ApiError(400, "invalid_period", "Начало периода позже его окончания")
+    return await service.list_grades(
+        offering_id,
+        user=access,
+        student_id=student_id,
+        lesson_id=lesson_id,
+        date_from=date_from,
+        date_to=date_to,
+    )
 
 
-@router.delete("/grades/{grade_id}", status_code=204, summary="Удалить оценку")
-async def delete_grade(grade_id: str) -> None:
-    """TODO(T8.4): мягкое удаление с причиной."""
-    raise NotImplementedError(grade_id)
+async def require_grade_write_access(offering_id: UUID, user: CurrentUser) -> UUID:
+    if not set(user.roles) & {"teacher", "methodist", "admin"}:
+        raise ApiError(403, "insufficient_scope", "Нет прав на запись оценок")
+    actor_id = grade_actor_id(user)
+    await _check_grade_resource(user, offering_id, "write")
+    return actor_id
+
+
+@router.post(
+    "/offerings/{offering_id}/grades:bulk",
+    operation_id="bulkUpsertGrades",
+    responses=_grade_errors(400, 409, 422),
+    summary="Массовая запись оценок",
+)
+async def bulk_upsert_grades(
+    offering_id: UUID,
+    request: GradeBulkRequest,
+    user: CurrentUser,
+    actor_id: Annotated[UUID, Depends(require_grade_write_access)],
+    service: JournalServiceDep,
+    idempotency_key: Annotated[UUID | None, Header(alias="Idempotency-Key")] = None,
+) -> BulkResult:
+    """Применить допустимые записи и вернуть сохранённый результат запроса."""
+    return await service.bulk_create_grades(
+        offering_id, actor_id, idempotency_key, request, actor_roles=user.roles
+    )
+
+
+async def require_grade_patch_access(grade_id: UUID, user: CurrentUser) -> User:
+    """Проверить роль и наличие достоверного UUID автора правки."""
+    if not set(user.roles) & {"teacher", "methodist", "admin"}:
+        raise ApiError(403, "insufficient_scope", "Нет прав на изменение оценки")
+    grade_actor_id(user)
+    return user
+
+
+@router.patch(
+    "/grades/{grade_id}",
+    operation_id="patchGrade",
+    responses={200: {"headers": _ETAG_HEADERS}, **_grade_errors(403, 412)},
+    summary="Изменить оценку",
+)
+async def patch_grade(
+    grade_id: UUID,
+    request: GradePatchRequest,
+    response: Response,
+    actor: Annotated[User, Depends(require_grade_patch_access)],
+    service: JournalServiceDep,
+    if_match: Annotated[str, Header(alias="If-Match")],
+) -> GradeResponse:
+    """Изменить значение оценки с контролем версии и комментарием."""
+    grade = await service.patch_grade(grade_id, actor, request, if_match)
+    response.headers["ETag"] = grade.etag
+    return grade
+
+
+async def require_grade_delete_access(grade_id: UUID, user: CurrentUser) -> User:
+    """Проверить роль и подтверждённый идентификатор автора удаления."""
+    if not set(user.roles) & {"teacher", "methodist"}:
+        raise ApiError(403, "insufficient_scope", "Нет прав на удаление оценки")
+    grade_actor_id(user)
+    return user
+
+
+@router.delete(
+    "/grades/{grade_id}",
+    operation_id="deleteGrade",
+    responses=_grade_errors(403),
+    status_code=204,
+    summary="Удалить оценку",
+)
+async def delete_grade(
+    grade_id: UUID,
+    actor: Annotated[User, Depends(require_grade_delete_access)],
+    service: JournalServiceDep,
+    reason: Annotated[str, Query(min_length=3, max_length=300, pattern=r"^[^\x00]*$")],
+) -> None:
+    """Мягко удалить оценку и сохранить причину в аудите."""
+    await service.delete_grade(grade_id, actor, reason)
 
 
 @router.post("/offerings/{offering_id}/attendance:bulk", summary="Массовая отметка посещаемости")
