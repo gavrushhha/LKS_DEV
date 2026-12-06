@@ -1,0 +1,113 @@
+"""Схемы API журнала."""
+
+import json
+from datetime import date
+from hashlib import sha256
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, BeforeValidator, Field, StrictBool, computed_field, field_validator
+from pydantic.json_schema import SkipJsonSchema
+
+from app.schemas.common import PageMeta, Ref
+
+
+def _parse_lesson_date(value: object) -> date:
+    if type(value) is date:
+        return value
+    if isinstance(value, str):
+        parsed = date.fromisoformat(value)
+        if parsed.isoformat() == value:
+            return parsed
+    raise ValueError("Ожидается дата в формате ГГГГ-ММ-ДД")
+
+
+LessonDate = Annotated[date, BeforeValidator(_parse_lesson_date)]
+LessonType = Literal["lecture", "practice", "lab", "seminar", "exam", "consultation"]
+
+
+class LessonCreate(BaseModel):
+    schedule_entry_external_id: str | None = None
+    date: LessonDate
+    pair_number: int = Field(ge=1, le=10, strict=True)
+    lesson_type: LessonType
+    topic: Annotated[str, Field(max_length=500)] | SkipJsonSchema[None] = None
+    homework: Annotated[str, Field(max_length=5000)] | SkipJsonSchema[None] = None
+    comment: (
+        Annotated[
+            str,
+            Field(
+                max_length=2000,
+                description="Непустое обоснование обязательно при отсутствии внешнего ID пары",
+            ),
+        ]
+        | SkipJsonSchema[None]
+    ) = None
+    extra: StrictBool = False
+
+    @field_validator("topic", "homework", "comment")
+    @classmethod
+    def validate_text(cls, value: str | None) -> str:
+        if value is None or "\x00" in value:
+            raise ValueError("Ожидается строка без нулевых символов")
+        return value
+
+
+class LessonPatch(BaseModel):
+    topic: Annotated[str, Field(max_length=500)] | SkipJsonSchema[None] = Field(default_factory=lambda: None)
+    lesson_type: LessonType | SkipJsonSchema[None] = Field(default_factory=lambda: None)
+    homework: Annotated[str, Field(max_length=5000)] | SkipJsonSchema[None] = Field(
+        default_factory=lambda: None
+    )
+    comment: Annotated[str, Field(max_length=2000)] | SkipJsonSchema[None] = Field(
+        default_factory=lambda: None
+    )
+
+    @field_validator("topic", "lesson_type", "homework", "comment", mode="before")
+    @classmethod
+    def reject_null_or_nul(cls, value: object) -> object:
+        if value is None or (isinstance(value, str) and "\x00" in value):
+            raise ValueError("Ожидается строка без нулевых символов")
+        return value
+
+
+class OfferingResponse(BaseModel):
+    """Дисциплина преподавателя для группы в учебном периоде."""
+
+    id: UUID
+    discipline: Ref
+    group: Ref
+    teacher: Ref
+    period: Ref
+    grading_scale_id: UUID | SkipJsonSchema[None] = None
+
+
+class OfferingList(BaseModel):
+    """Доступные дисциплины журнала и метаданные списка."""
+
+    items: list[OfferingResponse]
+    meta: PageMeta
+
+
+class LessonFields(BaseModel):
+    id: UUID
+    offering_id: UUID
+    schedule_entry_external_id: str | None
+    date: date
+    pair_number: int
+    lesson_type: LessonType
+    topic: str | None
+    homework: str | None
+    extra: bool
+
+
+class LessonResponse(LessonFields):
+    closed: bool
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def etag(self) -> str:
+        """Сильный ETag текущего представления занятия для If-Match."""
+        fields = self.model_dump(mode="json", exclude={"etag"})
+        payload = json.dumps(fields, sort_keys=True, separators=(",", ":"))
+        return f'"{sha256(payload.encode("utf-8")).hexdigest()}"'

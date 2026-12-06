@@ -458,6 +458,12 @@ paths:
       summary: "Дисциплины, доступные для ведения журнала"
       description: "Для преподавателя — свои дисциплины, для methodist и admin — все, для студента — свои."
       parameters:
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+        - name: cursor
+          in: query
+          schema: {type: string, format: uuid}
         - name: group_id
           in: query
           schema: {type: string, pattern: '^[1-9][0-9]{0,18}$'}
@@ -1243,6 +1249,10 @@ components:
         lesson_type: {type: string, enum: [lecture, practice, lab, seminar, exam, consultation]}
         topic: {type: string, maxLength: 500}
         homework: {type: string, maxLength: 5000}
+        comment:
+          type: string
+          maxLength: 2000
+          description: "Непустое обоснование обязательно при отсутствии внешнего ID пары"
         extra: {type: boolean, default: false}
 
     Grade:

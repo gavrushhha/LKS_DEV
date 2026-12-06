@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from redis.asyncio import Redis
 from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 
@@ -23,6 +23,7 @@ from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.dictionary_cache import RedisDictionaryCache, dictionary_cache_prefix
 from app.core.errors import problem_response, register_exception_handlers
+from app.core.lks_db import create_lks_engine
 from app.core.logging import configure_logging, get_logger
 from app.core.schedule_cache import ScheduleCache
 from app.core.schedule_snapshot_store import RedisScheduleSnapshotStore
@@ -52,7 +53,7 @@ class LKSApp(FastAPI):
         schema = super().openapi()
         # Успешный ответ /ready возвращается как JSONResponse, несмотря на класс ошибки маршрута.
         schema["paths"]["/ready"]["get"]["responses"]["200"]["content"].pop("application/problem+json", None)
-        # Общий обработчик валидации возвращает 400 вместо стандартного 422 FastAPI.
+        # Заменяем только автоматически сгенерированный 422 валидации FastAPI.
         for path_item in schema.get("paths", {}).values():
             if not isinstance(path_item, dict):
                 continue
@@ -61,6 +62,9 @@ class LKSApp(FastAPI):
                     continue
                 responses = operation.get("responses")
                 if not isinstance(responses, dict) or "422" not in responses:
+                    continue
+                validation = responses["422"].get("content", {}).get("application/json", {}).get("schema", {})
+                if validation.get("$ref") != "#/components/schemas/HTTPValidationError":
                     continue
                 responses.pop("422", None)
                 if "400" not in responses:
@@ -79,7 +83,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info("app_started", env=settings.app_env, tandem_mode=settings.tandem_mode)
     app.state.rabbitmq = None
     app.state.rabbitmq_lock = asyncio.Lock()
-    app.state.db = create_async_engine(settings.lks_db_dsn.get_secret_value(), pool_pre_ping=True)
+    app.state.db = create_lks_engine(settings.lks_db_dsn.get_secret_value())
     app.state.db_sessions = async_sessionmaker(app.state.db, expire_on_commit=False)
     # Старые снимки Т2 развёрнуты в public; настройка действует только на чтение расписания.
     app.state.schedule_db_sessions = async_sessionmaker(

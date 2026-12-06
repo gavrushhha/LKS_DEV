@@ -1,14 +1,237 @@
 """Доступ к БД ЛКС (схема education). Реализация — T6–T10."""
 
+from dataclasses import dataclass
+from datetime import date
+from functools import cache
 from typing import Any
+from typing import cast as type_cast
+from uuid import UUID
+
+from sqlalchemy import ColumnElement, MetaData, String, Table, and_, cast, func, or_, select, true
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
+
+from app.core.config import settings
+from app.core.errors import ApiError
+from app.models.base import Base
+from app.models.journal import AuditRecord, Lesson, Offering, Statement
+from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleTeacher
+from app.repositories.dictionary_read import dictionary_ids_by_guid
+from app.schemas.common import Ref
+from app.schemas.journal import OfferingResponse
+
+
+@dataclass(frozen=True)
+class OfferingReadScope:
+    """Учебные группы и преподаватель, по которым разрешено чтение."""
+
+    unrestricted: bool = False
+    teacher_id: UUID | None = None
+    group_ids: frozenset[str] = frozenset()
+
+    def predicate(self) -> ColumnElement[bool]:
+        if self.unrestricted:
+            return true()
+        return or_(Offering.teacher_id == self.teacher_id, Offering.group_id.in_(self.group_ids))
+
+
+@dataclass(frozen=True)
+class OfferingLessons:
+    allowed: bool
+    closed: bool
+    lessons: list[Lesson]
+
+
+@dataclass(frozen=True)
+class LessonForUpdate:
+    lesson: Lesson
+    offering: Offering
+    closed: bool
+
+
+@cache
+def _dictionary_model[Model: Base](model: type[Model], schema: str) -> type[Model]:
+    if schema == "education":
+        return model
+    table = type_cast(Table, model.__table__).to_metadata(MetaData(), schema=schema)
+    return aliased(model, table, adapt_on_names=True)
+
+
+def _ref(record_id: UUID | str, name: str | None) -> Ref:
+    identifier = str(record_id)
+    return Ref(id=identifier, name=(name or "").strip() or identifier)
+
+
+def _offering_closed() -> ColumnElement[bool]:
+    latest_status = (
+        select(Statement.status)
+        .where(Statement.offering_id == Offering.id, Statement.period_id == Offering.period_id)
+        .order_by(Statement.version.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    return func.coalesce(latest_status.in_(("closed", "signed")), False)
 
 
 class JournalRepository:
-    async def list_offerings(self, teacher_id: str) -> list[dict[str, Any]]:
-        raise NotImplementedError("T7.1")
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
 
-    async def list_lessons(self, offering_id: str) -> list[dict[str, Any]]:
-        raise NotImplementedError("T7.2")
+    async def list_offerings(
+        self,
+        scope: OfferingReadScope,
+        *,
+        group_id: str | None = None,
+        teacher_id: UUID | None = None,
+        period_id: UUID | None = None,
+        limit: int,
+        cursor: UUID | None,
+    ) -> tuple[list[OfferingResponse], int]:
+        """Прочитать доступные записи и дополнить их названиями из БД ЛКС."""
+        if not scope.unrestricted and scope.teacher_id is None and not scope.group_ids:
+            return [], 0
+
+        group_model = _dictionary_model(ScheduleGroup, settings.dictionary_db_schema)
+        discipline_model = _dictionary_model(ScheduleDiscipline, settings.dictionary_db_schema)
+        teacher_model = _dictionary_model(ScheduleTeacher, settings.dictionary_db_schema)
+        disciplines = dictionary_ids_by_guid(discipline_model.source_id, discipline_model.source_guid)
+        teachers = dictionary_ids_by_guid(teacher_model.source_id, teacher_model.role_guid)
+        discipline_guid = func.replace(cast(Offering.curriculum_unit_id, String), "-", "")
+        teacher_guid = func.replace(cast(Offering.teacher_id, String), "-", "")
+        statement = (
+            select(Offering, group_model, discipline_model, teacher_model)
+            .outerjoin(group_model, Offering.group_id == group_model.source_id)
+            .outerjoin(disciplines, disciplines.c.guid == discipline_guid)
+            .outerjoin(discipline_model, discipline_model.source_id == disciplines.c.source_id)
+            .outerjoin(teachers, teachers.c.guid == teacher_guid)
+            .outerjoin(teacher_model, teacher_model.source_id == teachers.c.source_id)
+            .order_by(Offering.id)
+        )
+        filters = [scope.predicate()]
+        if group_id is not None:
+            filters.append(Offering.group_id == group_id)
+        if teacher_id is not None:
+            filters.append(Offering.teacher_id == teacher_id)
+        if period_id is not None:
+            filters.append(Offering.period_id == period_id)
+
+        statement = statement.where(*filters)
+        count = select(func.count()).select_from(Offering).where(*filters)
+        total = (await self._session.execute(count)).scalar_one()
+        if cursor is not None:
+            statement = statement.where(Offering.id > cursor)
+        statement = statement.limit(limit + 1)
+        items = []
+        for offering, group, discipline, teacher in await self._session.execute(statement):
+            group_name = ((group.title or "").strip() or group.short_title) if group else None
+            teacher_name = (
+                " ".join(
+                    part.strip()
+                    for part in (teacher.last_name, teacher.first_name, teacher.middle_name)
+                    if part and part.strip()
+                )
+                if teacher
+                else None
+            )
+            item = OfferingResponse(
+                id=offering.id,
+                discipline=_ref(
+                    discipline.source_id if discipline else offering.curriculum_unit_id,
+                    discipline.title if discipline else None,
+                ),
+                group=_ref(offering.group_id, group_name),
+                teacher=_ref(offering.teacher_id, teacher_name),
+                period=_ref(offering.period_id, None),
+            )
+            if offering.grading_scale_id is not None:
+                item.grading_scale_id = offering.grading_scale_id
+            items.append(item)
+        return items, total
+
+    async def list_lessons(
+        self,
+        offering_id: UUID,
+        scope: OfferingReadScope,
+        *,
+        date_from: date | None = None,
+        date_to: date | None = None,
+    ) -> OfferingLessons | None:
+        """Проверить доступ к дисциплине и прочитать её занятия одним запросом."""
+        allowed = scope.predicate()
+        lesson_filters = [Lesson.offering_id == Offering.id, allowed]
+        if date_from is not None:
+            lesson_filters.append(Lesson.date >= date_from)
+        if date_to is not None:
+            lesson_filters.append(Lesson.date <= date_to)
+
+        statement = (
+            select(allowed, _offering_closed(), Lesson)
+            .select_from(Offering)
+            .outerjoin(Lesson, and_(*lesson_filters))
+            .where(Offering.id == offering_id)
+            .order_by(Lesson.date, Lesson.pair_number, Lesson.id)
+        )
+
+        rows = (await self._session.execute(statement)).all()
+        if not rows:
+            return None
+        can_read, is_closed, _ = rows[0]
+        return OfferingLessons(can_read, is_closed, [lesson for _, _, lesson in rows if lesson is not None])
+
+    async def get_offering(self, offering_id: UUID, *, lock: bool) -> Offering | None:
+        return await self._session.get(Offering, offering_id, with_for_update=lock, populate_existing=lock)
+
+    async def get_lesson_for_update(self, lesson_id: UUID) -> LessonForUpdate | None:
+        """Заблокировать занятие и дисциплину до завершения транзакции вызывающего кода."""
+        statement = (
+            select(Lesson, Offering)
+            .join(Offering, Offering.id == Lesson.offering_id)
+            .where(Lesson.id == lesson_id)
+            .with_for_update(of=(Lesson, Offering))
+            .execution_options(populate_existing=True)
+        )
+        row = (await self._session.execute(statement)).one_or_none()
+        if row is None:
+            return None
+        lesson, offering = row
+        # Отдельный запрос видит ведомость, зафиксированную во время ожидания блокировки.
+        return LessonForUpdate(lesson, offering, await self._is_offering_closed(offering.id))
+
+    async def _is_offering_closed(self, offering_id: UUID) -> bool:
+        statement = select(_offering_closed()).select_from(Offering).where(Offering.id == offering_id)
+        return bool(await self._session.scalar(statement))
+
+    async def require_open_offering(self, offering_id: UUID) -> None:
+        if await self._is_offering_closed(offering_id):
+            raise ApiError(409, "statement_closed", "Ведомость закрыта")
+
+    async def create_lesson(self, lesson: Lesson) -> None:
+        """Проверить и добавить занятие в транзакции вызывающего кода."""
+        offering = select(Offering.id).where(Offering.id == lesson.offering_id)
+        # У T6 нет уникального ключа для дублей. Пишущие запросы ждут одну строку дисциплины.
+        if await self._session.scalar(offering.with_for_update()) is None:
+            raise ApiError(404, "not_found", "Дисциплина журнала не найдена")
+        await self.require_open_offering(lesson.offering_id)
+
+        same_lesson = and_(Lesson.date == lesson.date, Lesson.pair_number == lesson.pair_number)
+        if lesson.schedule_entry_external_id is not None:
+            same_lesson = or_(
+                same_lesson, Lesson.schedule_entry_external_id == lesson.schedule_entry_external_id
+            )
+        duplicate = select(Lesson.id).where(Lesson.offering_id == lesson.offering_id, same_lesson).limit(1)
+        if await self._session.scalar(duplicate) is not None:
+            raise ApiError(409, "duplicate_entry", "Занятие уже существует")
+
+        self._session.add(lesson)
+        await self._session.flush()
+
+    def update_lesson(self, lesson: Lesson, changes: dict[str, str]) -> None:
+        """Сохранить правки в транзакции, которая блокирует занятие."""
+        for field, value in changes.items():
+            setattr(lesson, field, value)
+
+    def add_audit(self, audit: AuditRecord) -> None:
+        self._session.add(audit)
 
     async def upsert_grades(self, offering_id: str, items: list[dict[str, Any]]) -> dict[str, Any]:
         raise NotImplementedError("T8.2")

@@ -21,7 +21,7 @@ def _mock_infra(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     db_engine.dispose = AsyncMock()
     redis_client = MagicMock()
     redis_client.aclose = AsyncMock()
-    monkeypatch.setattr("app.main.create_async_engine", lambda *_args, **_kwargs: db_engine)
+    monkeypatch.setattr("app.main.create_lks_engine", lambda *_args, **_kwargs: db_engine)
     monkeypatch.setattr("app.main.Redis.from_url", lambda *_args, **_kwargs: redis_client)
 
     client = MagicMock()
