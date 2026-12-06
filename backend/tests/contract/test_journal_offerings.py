@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session, object_session
 
 from app.core.config import settings
 from app.core.deps import User, get_current_user
-from app.core.lks_db import get_lks_session
+from app.core.lks_db import create_lks_engine, get_lks_session
 from app.main import app
 from app.models.base import Base
 from app.models.grading_scale import GradingScale
@@ -213,3 +213,25 @@ async def test_offerings_connection_refusal_returns_problem(client, monkeypatch)
             assert response.json()["code"] == "schedule_source_unavailable"
         finally:
             await engine.dispose()
+
+
+async def test_offerings_database_dns_failure_returns_problem(client, monkeypatch):
+    host = "journal-db.invalid"
+    resolve = socket.getaddrinfo
+
+    def lookup(name, *args, **kwargs):
+        if name == host:
+            raise socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
+        return resolve(name, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: User("u", "u", ("admin",)))
+    engine = create_lks_engine(f"postgresql+asyncpg://{host}/test")
+    try:
+        monkeypatch.setattr(app.state, "db_sessions", async_sessionmaker(engine), raising=False)
+        response = await client.get(URL)
+        assert response.status_code == 503
+        assert response.headers["content-type"] == "application/problem+json"
+        assert response.json()["code"] == "schedule_source_unavailable"
+    finally:
+        await engine.dispose()
