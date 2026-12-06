@@ -87,8 +87,10 @@ async def test_patch_saves_change_and_audit() -> None:
     assert audit.actor_id == actor
 
 
-async def test_patch_closed_by_default(client: AsyncClient) -> None:
+@pytest.mark.parametrize("environment", ["stage", "prod"])
+async def test_patch_closed_by_default(client: AsyncClient, monkeypatch, environment) -> None:
     """Запретить изменение без интеграции прав."""
+    monkeypatch.setattr("app.core.deps.settings.app_env", environment)
     response = await client.patch(
         f"/api/v1/journal/grades/{uuid4()}",
         json={"value": "5"},

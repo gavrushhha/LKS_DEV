@@ -3,13 +3,13 @@
 import asyncio
 from datetime import date
 from typing import Annotated, Any
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from httpx import HTTPError
 
 from app.core.config import settings
-from app.core.deps import CurrentUser, User
+from app.core.deps import CurrentUser, User, grade_actor_id
 from app.core.errors import PROBLEM_CONTENT_TYPE, ApiError, problem_response
 from app.core.journal_deps import JournalServiceDep
 from app.core.lks_db import LksSessionDep
@@ -43,6 +43,24 @@ _READ_ERRORS: dict[int | str, dict[str, Any]] = {
         (503, "Сервис недоступен"),
     )
 }
+
+
+def _grade_errors(*codes: int) -> dict[int | str, dict[str, Any]]:
+    descriptions = {
+        400: "Некорректный запрос",
+        403: "Недостаточно прав",
+        409: "Конфликт ключа идемпотентности",
+        412: "Устаревший ETag",
+        422: "Нарушено бизнес-правило",
+    }
+    return {
+        code: {
+            "description": descriptions[code],
+            "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
+            **({"headers": _ETAG_HEADERS} if code == 412 else {}),
+        }
+        for code in codes
+    }
 
 
 @router.get(
@@ -184,7 +202,7 @@ async def require_grade_read_access(offering_id: UUID, user: CurrentUser) -> Use
     if not set(user.roles) & {"admin", "methodist", "student", "parent", "curator", "teacher"}:
         raise ApiError(403, "insufficient_scope", "Нет прав на чтение оценок")
     if "teacher" in user.roles:
-        _grade_actor_id(user)
+        grade_actor_id(user)
     await _check_grade_resource(user, offering_id, "read")
     return user
 
@@ -201,18 +219,7 @@ async def _check_grade_resource(user: User, offering_id: UUID, action: str) -> N
         raise ApiError(403, "insufficient_scope", "Нет прав на дисциплину")
 
 
-def _grade_actor_id(user: User) -> UUID:
-    if settings.app_env == "dev" and (user.id, user.login, user.roles) == ("dev", "dev", ("methodist",)):
-        return UUID(int=0)
-    try:
-        return UUID(user.id)
-    except ValueError as exc:
-        raise ApiError(
-            503, "authentication_unavailable", "Идентификатор пользователя не подтверждён"
-        ) from exc
-
-
-@router.get("/offerings/{offering_id}/grades", summary="Оценки по дисциплине")
+@router.get("/offerings/{offering_id}/grades", operation_id="listGrades", summary="Оценки по дисциплине")
 async def list_grades(
     offering_id: UUID,
     access: Annotated[User, Depends(require_grade_read_access)],
@@ -238,12 +245,17 @@ async def list_grades(
 async def require_grade_write_access(offering_id: UUID, user: CurrentUser) -> UUID:
     if not set(user.roles) & {"teacher", "methodist", "admin"}:
         raise ApiError(403, "insufficient_scope", "Нет прав на запись оценок")
-    actor_id = _grade_actor_id(user)
+    actor_id = grade_actor_id(user)
     await _check_grade_resource(user, offering_id, "write")
     return actor_id
 
 
-@router.post("/offerings/{offering_id}/grades:bulk", summary="Массовая запись оценок")
+@router.post(
+    "/offerings/{offering_id}/grades:bulk",
+    operation_id="bulkUpsertGrades",
+    responses=_grade_errors(400, 409, 422),
+    summary="Массовая запись оценок",
+)
 async def bulk_upsert_grades(
     offering_id: UUID,
     request: GradeBulkRequest,
@@ -254,7 +266,7 @@ async def bulk_upsert_grades(
 ) -> BulkResult:
     """Применить допустимые записи и вернуть сохранённый результат запроса."""
     return await service.bulk_create_grades(
-        offering_id, actor_id, idempotency_key or uuid4(), request, actor_roles=user.roles
+        offering_id, actor_id, idempotency_key, request, actor_roles=user.roles
     )
 
 
@@ -262,16 +274,16 @@ async def require_grade_patch_access(grade_id: UUID, user: CurrentUser) -> User:
     """Проверить роль и наличие достоверного UUID автора правки."""
     if not set(user.roles) & {"teacher", "methodist", "admin"}:
         raise ApiError(403, "insufficient_scope", "Нет прав на изменение оценки")
-    try:
-        UUID(user.id)
-    except ValueError as exc:
-        raise ApiError(
-            503, "authentication_unavailable", "Идентификатор пользователя не подтверждён"
-        ) from exc
+    grade_actor_id(user)
     return user
 
 
-@router.patch("/grades/{grade_id}", summary="Изменить оценку")
+@router.patch(
+    "/grades/{grade_id}",
+    operation_id="patchGrade",
+    responses={200: {"headers": _ETAG_HEADERS}, **_grade_errors(403, 412)},
+    summary="Изменить оценку",
+)
 async def patch_grade(
     grade_id: UUID,
     request: GradePatchRequest,
@@ -290,16 +302,17 @@ async def require_grade_delete_access(grade_id: UUID, user: CurrentUser) -> User
     """Проверить роль и подтверждённый идентификатор автора удаления."""
     if not set(user.roles) & {"teacher", "methodist"}:
         raise ApiError(403, "insufficient_scope", "Нет прав на удаление оценки")
-    try:
-        UUID(user.id)
-    except ValueError as exc:
-        raise ApiError(
-            503, "authentication_unavailable", "Идентификатор пользователя не подтверждён"
-        ) from exc
+    grade_actor_id(user)
     return user
 
 
-@router.delete("/grades/{grade_id}", status_code=204, summary="Удалить оценку")
+@router.delete(
+    "/grades/{grade_id}",
+    operation_id="deleteGrade",
+    responses=_grade_errors(403),
+    status_code=204,
+    summary="Удалить оценку",
+)
 async def delete_grade(
     grade_id: UUID,
     actor: Annotated[User, Depends(require_grade_delete_access)],

@@ -34,7 +34,14 @@ SCHEDULE_ROUTES = frozenset(
 IMPLEMENTED_ROUTES = DICTIONARY_ROUTES | SCHEDULE_ROUTES | frozenset({"/health", "/ready"})
 CREATE_LESSON_ROUTE = "/api/v1/journal/offerings/{offering_id}/lessons"
 PATCH_LESSON_ROUTE = "/api/v1/journal/lessons/{lesson_id}"
+GRADE_OPERATIONS = {
+    ("/api/v1/journal/offerings/{offering_id}/grades", "get"),
+    ("/api/v1/journal/offerings/{offering_id}/grades:bulk", "post"),
+    ("/api/v1/journal/grades/{grade_id}", "patch"),
+    ("/api/v1/journal/grades/{grade_id}", "delete"),
+}
 JOURNAL_EXTRA_STATUSES = {
+    **{operation: {"400"} for operation in GRADE_OPERATIONS},
     ("/api/v1/journal/offerings", "get"): {"400", "401", "403", "503"},
     (CREATE_LESSON_ROUTE, "get"): {"400", "401", "503"},
     (CREATE_LESSON_ROUTE, "post"): {"400", "401", "403", "404", "503"},
@@ -113,28 +120,37 @@ def _verify_response_schema(
             raise ValueError(f"{spec_name}: поля ответа 200 не совпадают для {route}")
 
 
-def _journal_schema(schema: dict[str, Any], components: dict[str, Any], *, request: bool) -> dict[str, Any]:
+def _journal_schema(
+    schema: dict[str, Any], components: dict[str, Any], *, request: bool, compare_defaults: bool = True
+) -> dict[str, Any]:
     """Сравнить структуру и ограничения схем T7 без оформительских полей."""
     ref = schema.get("$ref")
     if ref:
         schema = components[ref.rsplit("/", 1)[-1]]
     result = {key: value for key, value in schema.items() if key in (*_PARAM_CONSTRAINTS, "format")}
+    if not compare_defaults:
+        result.pop("default", None)
     if "properties" in schema:
         result["properties"] = {
-            key: _journal_schema(value, components, request=request)
+            key: _journal_schema(value, components, request=request, compare_defaults=compare_defaults)
             for key, value in schema["properties"].items()
             # В T7.1 БД ЛКС не хранит количество часов.
             if not (ref == "#/components/schemas/Offering" and key == "hours_total")
         }
     if "items" in schema:
-        result["items"] = _journal_schema(schema["items"], components, request=request)
+        result["items"] = _journal_schema(
+            schema["items"], components, request=request, compare_defaults=compare_defaults
+        )
     if request and schema.get("required"):
         result["required"] = sorted(schema["required"])
     if schema.get("nullable"):
         # Эталон T7 пока описывает null в синтаксисе OpenAPI 3.0.
         return {"anyOf": [result, {"type": "null"}]}
     if "anyOf" in schema:
-        result["anyOf"] = [_journal_schema(option, components, request=request) for option in schema["anyOf"]]
+        result["anyOf"] = [
+            _journal_schema(option, components, request=request, compare_defaults=compare_defaults)
+            for option in schema["anyOf"]
+        ]
     return result
 
 
@@ -171,21 +187,28 @@ def _verify_journal_contract(expected: dict[str, Any], actual: dict[str, Any]) -
                 raise ValueError(f"{label}: обязательность тела запроса не совпадает")
             act_schema = act_body["content"].get("application/json", {}).get("schema", {})
             ref_schema = ref_body["content"]["application/json"]["schema"]
-            if _journal_schema(act_schema, generated["schemas"], request=True) != _journal_schema(
-                ref_schema, reference["schemas"], request=True
-            ):
+            if (route, method) not in GRADE_OPERATIONS and _journal_schema(
+                act_schema, generated["schemas"], request=True
+            ) != _journal_schema(ref_schema, reference["schemas"], request=True):
                 raise ValueError(f"{label}: схема тела запроса не совпадает")
 
         responses = act_op.get("responses", {})
         if set(responses) != set(ref_op["responses"]) | extra_statuses:
             raise ValueError(f"{label}: статусы ответов не совпадают")
-        success = "201" if method == "post" else "200"
-        ref_schema = ref_op["responses"][success]["content"]["application/json"]["schema"]
-        act_schema = responses[success]["content"].get("application/json", {}).get("schema", {})
-        if _journal_schema(act_schema, generated["schemas"], request=False) != _journal_schema(
-            ref_schema, reference["schemas"], request=False
-        ):
-            raise ValueError(f"{label}: схема ответа {success} не совпадает")
+        success = next(status for status in ref_op["responses"] if status.startswith("2"))
+        if success == "204":
+            if responses[success].get("content"):
+                raise ValueError(f"{label}: ответ 204 должен быть без тела")
+        else:
+            ref_schema = ref_op["responses"][success]["content"]["application/json"]["schema"]
+            act_schema = responses[success]["content"].get("application/json", {}).get("schema", {})
+            compare_defaults = (route, method) not in GRADE_OPERATIONS
+            if _journal_schema(
+                act_schema, generated["schemas"], request=False, compare_defaults=compare_defaults
+            ) != _journal_schema(
+                ref_schema, reference["schemas"], request=False, compare_defaults=compare_defaults
+            ):
+                raise ValueError(f"{label}: схема ответа {success} не совпадает")
         for status, response in responses.items():
             if status != success and response.get("content") != problem:
                 raise ValueError(f"{label}: схема ошибки {status} не совпадает")

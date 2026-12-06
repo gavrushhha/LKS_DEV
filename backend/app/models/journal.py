@@ -189,4 +189,4 @@ class BulkRequestRecord(Base):
     result: Mapped[dict[str, object] | None] = mapped_column(
         JSONB(none_as_null=True).with_variant(JSON(none_as_null=True), "sqlite")
     )
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)

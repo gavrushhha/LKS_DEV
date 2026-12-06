@@ -3,6 +3,7 @@
 import asyncio
 import math
 import os
+from datetime import UTC, datetime, timedelta
 from time import perf_counter
 from uuid import UUID, uuid4
 
@@ -13,7 +14,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.deps import User, get_current_user
-from app.main import app
+from app.main import app, purge_expired_bulk_results
 from app.models.grading_scale import GradingScale
 from app.models.journal import AuditRecord, BulkRequestRecord, Grade, JournalStudent, Offering
 from app.models.schedule_dictionary import ScheduleGroup
@@ -61,7 +62,10 @@ async def journal_http(monkeypatch):
     finally:
         async with sessions.begin() as session:
             for model, predicate in [
-                (AuditRecord, AuditRecord.actor_id == actor),
+                (
+                    AuditRecord,
+                    AuditRecord.entity_id.in_(select(Grade.id).where(Grade.offering_id.in_(offerings))),
+                ),
                 (BulkRequestRecord, BulkRequestRecord.offering_id.in_(offerings)),
                 (Grade, Grade.offering_id.in_(offerings)),
                 (Offering, Offering.id.in_(offerings)),
@@ -170,3 +174,67 @@ async def test_bulk_500_p95(journal_http):
     p95 = measured[math.ceil(0.95 * len(measured)) - 1]
     print(f"Bulk HTTP/ASGI + PostgreSQL, 500 inserts/request, warmup=1, n={len(measured)}, p95={p95:.3f}s")
     assert p95 <= 1.5
+
+
+async def test_dev_grade_lifecycle(journal_http, monkeypatch):
+    client, sessions, _, _, offerings, students = journal_http
+    monkeypatch.delitem(app.dependency_overrides, get_current_user)
+    client.headers["Authorization"] = "Bearer dev"
+    route = f"/api/v1/journal/offerings/{offerings[0]}/grades"
+    created = await client.post(route + ":bulk", json={"items": [item(students[0])]})
+    assert created.status_code == 200 and created.json()["created"] == 1
+    (grade,) = (await client.get(route)).json()
+    path = f"/api/v1/journal/grades/{grade['id']}"
+    patched = await client.patch(path, headers={"If-Match": grade["etag"]}, json={"value": "5"})
+    assert patched.status_code == 200 and patched.headers["etag"] != grade["etag"]
+    deleted = await client.delete(path, params={"reason": "Ошибка при вводе"})
+    assert deleted.status_code == 204 and not deleted.content
+    assert (await client.get(route)).json() == []
+    async with sessions() as session:
+        rows = await session.execute(
+            select(AuditRecord.action, AuditRecord.actor_id).where(AuditRecord.entity_id == UUID(grade["id"]))
+        )
+        assert sorted(rows.all()) == [(action, UUID(int=0)) for action in ("created", "deleted", "updated")]
+
+
+async def test_bulk_result_retention(journal_http):
+    client, sessions, _, actor, offerings, students = journal_http
+    route = f"/api/v1/journal/offerings/{offerings[0]}/grades:bulk"
+    key = uuid4()
+    headers = {"Idempotency-Key": str(key)}
+    payload = {"items": [item(students[0])]}
+    first = await client.post(route, json=payload, headers=headers)
+    assert first.status_code == 200 and first.json()["created"] == 1
+    for student in students[1:4]:
+        response = await client.post(route, json={"items": [item(student)]})
+        assert response.status_code == 200 and response.json()["created"] == 1
+    async with sessions.begin() as session:
+        assert list(
+            await session.scalars(
+                select(BulkRequestRecord.key).where(BulkRequestRecord.offering_id == offerings[0])
+            )
+        ) == [key]
+        session.add_all(
+            BulkRequestRecord(
+                key=uuid4(),
+                actor_id=actor,
+                offering_id=oid,
+                request_hash="expired",
+                result={},
+                expires_at=datetime.now(UTC) - timedelta(days=1),
+            )
+            for oid in offerings[:2]
+        )
+    _, replay1, replay2 = await asyncio.gather(
+        purge_expired_bulk_results(sessions),
+        client.post(route, json=payload, headers=headers),
+        client.post(route, json=payload, headers=headers),
+    )
+    assert replay1.status_code == replay2.status_code == 200
+    assert replay1.json() == replay2.json() == first.json()
+    async with sessions() as session:
+        assert list(
+            await session.scalars(
+                select(BulkRequestRecord.key).where(BulkRequestRecord.offering_id.in_(offerings))
+            )
+        ) == [key]

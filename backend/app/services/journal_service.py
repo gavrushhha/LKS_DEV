@@ -9,7 +9,7 @@ from uuid import UUID
 from pydantic import ValidationError
 
 from app.core.config import settings
-from app.core.deps import User
+from app.core.deps import User, grade_actor_id
 from app.core.errors import ApiError
 from app.domain.rules import grade_etag, within_edit_window
 from app.models.journal import AuditRecord, Grade, Lesson
@@ -293,7 +293,7 @@ class JournalService:
         async with self._repository.transaction():
             grade = await self._repository.patch_grade(
                 grade_id,
-                UUID(actor.id),
+                grade_actor_id(actor),
                 request.value,
                 request.comment,
                 if_match,
@@ -309,13 +309,13 @@ class JournalService:
         if len(reason) < 3 or len(reason) > 300 or "\x00" in reason:
             raise ApiError(422, "business_rule_violation", "Причина должна содержать от 3 до 300 символов")
         async with self._repository.transaction():
-            await self._repository.delete_grade(grade_id, UUID(actor.id), actor.roles, reason)
+            await self._repository.delete_grade(grade_id, grade_actor_id(actor), actor.roles, reason)
 
     async def bulk_create_grades(
         self,
         offering_id: UUID,
         actor_id: UUID,
-        key: UUID,
+        key: UUID | None,
         request: GradeBulkRequest,
         *,
         actor_roles: tuple[str, ...] = (),

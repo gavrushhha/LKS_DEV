@@ -473,7 +473,7 @@ class JournalRepository:
         self,
         offering_id: UUID,
         actor_id: UUID,
-        key: UUID,
+        key: UUID | None,
         request_hash: str,
         items: list[tuple[int, GradeBulkItem]],
         errors: list[BulkError],
@@ -481,7 +481,6 @@ class JournalRepository:
         actor_roles: tuple[str, ...] = (),
     ) -> BulkResult:
         """Сохранить результат и допустимые оценки в одной транзакции."""
-        now = datetime.now(UTC)
         async with self._session.begin():
             offering = await self._session.scalar(
                 select(Offering).where(Offering.id == offering_id).with_for_update()
@@ -493,48 +492,53 @@ class JournalRepository:
                 or ("teacher" in actor_roles and actor_id == offering.teacher_id)
             ):
                 raise ApiError(403, "insufficient_scope", "Нет прав на дисциплину")
-            record_key = (
-                BulkRequestRecord.key == key,
-                BulkRequestRecord.actor_id == actor_id,
-                BulkRequestRecord.offering_id == offering_id,
-            )
-            reservation = (
-                insert(BulkRequestRecord)
-                .values(
-                    key=key,
-                    actor_id=actor_id,
-                    offering_id=offering_id,
-                    request_hash=request_hash,
-                    expires_at=now + timedelta(hours=24),
-                    result=None,
+            now = datetime.now(UTC)
+            record = None
+            if key is not None:
+                record_key = (
+                    BulkRequestRecord.key == key,
+                    BulkRequestRecord.actor_id == actor_id,
+                    BulkRequestRecord.offering_id == offering_id,
                 )
-                .on_conflict_do_update(
-                    index_elements=[
-                        BulkRequestRecord.key,
-                        BulkRequestRecord.actor_id,
-                        BulkRequestRecord.offering_id,
-                    ],
-                    set_={
-                        "request_hash": request_hash,
-                        "expires_at": now + timedelta(hours=24),
-                        "result": None,
-                    },
-                    where=BulkRequestRecord.expires_at <= now,
+                reservation = (
+                    insert(BulkRequestRecord)
+                    .values(
+                        key=key,
+                        actor_id=actor_id,
+                        offering_id=offering_id,
+                        request_hash=request_hash,
+                        expires_at=now + timedelta(hours=24),
+                        result=None,
+                    )
+                    .on_conflict_do_update(
+                        index_elements=[
+                            BulkRequestRecord.key,
+                            BulkRequestRecord.actor_id,
+                            BulkRequestRecord.offering_id,
+                        ],
+                        set_={
+                            "request_hash": request_hash,
+                            "expires_at": now + timedelta(hours=24),
+                            "result": None,
+                        },
+                        where=BulkRequestRecord.expires_at <= now,
+                    )
+                    .returning(BulkRequestRecord.key)
                 )
-                .returning(BulkRequestRecord.key)
-            )
-            reserved = await self._session.scalar(reservation)
-            record = await self._session.scalar(
-                select(BulkRequestRecord).where(*record_key).with_for_update()
-            )
-            if record is None:
-                raise ApiError(503, "idempotency_unavailable", "Результат запроса недоступен")
-            if reserved is None:
-                if record.request_hash != request_hash:
-                    raise ApiError(409, "idempotency_conflict", "Ключ уже использован для другого запроса")
-                if record.result is None:
+                reserved = await self._session.scalar(reservation)
+                record = await self._session.scalar(
+                    select(BulkRequestRecord).where(*record_key).with_for_update()
+                )
+                if record is None:
                     raise ApiError(503, "idempotency_unavailable", "Результат запроса недоступен")
-                return BulkResult.model_validate(record.result)
+                if reserved is None:
+                    if record.request_hash != request_hash:
+                        raise ApiError(
+                            409, "idempotency_conflict", "Ключ уже использован для другого запроса"
+                        )
+                    if record.result is None:
+                        raise ApiError(503, "idempotency_unavailable", "Результат запроса недоступен")
+                    return BulkResult.model_validate(record.result)
             latest_status = await self._session.scalar(
                 select(Statement.status)
                 .where(Statement.offering_id == offering_id, Statement.period_id == offering.period_id)
@@ -721,6 +725,7 @@ class JournalRepository:
                 result.applied += 1
                 result.created += 1
             result.errors.sort(key=lambda error: error.index)
-            record.result = result.model_dump(mode="json")
+            if record is not None:
+                record.result = result.model_dump(mode="json")
             await self._session.flush()
             return result

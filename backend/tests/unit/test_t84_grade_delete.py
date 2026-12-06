@@ -132,7 +132,7 @@ async def test_delete_forbidden_for_student_and_fake_identity() -> None:
         await require_grade_delete_access(uuid4(), User(id=str(uuid4()), login="test", roles=("student",)))
     assert student.value.status_code == 403
     with pytest.raises(ApiError) as fake:
-        await require_grade_delete_access(uuid4(), User(id="dev", login="dev", roles=("methodist",)))
+        await require_grade_delete_access(uuid4(), User(id="dev", login="external", roles=("methodist",)))
     assert fake.value.status_code == 503
 
 
@@ -229,3 +229,13 @@ def test_delete_openapi_matches_reason_contract() -> None:
     assert reason["in"] == "query" and reason["required"] is True
     assert reason["schema"]["minLength"] == 3 and reason["schema"]["maxLength"] == 300
     assert "204" in operation["responses"]
+
+
+@pytest.mark.parametrize("environment", ["stage", "prod"])
+async def test_external_identity_requires_uuid(environment, monkeypatch):
+    monkeypatch.setattr("app.core.deps.settings.app_env", environment)
+    with pytest.raises(ApiError) as error:
+        await require_grade_delete_access(uuid4(), User("dev", "dev", ("methodist",)))
+    assert error.value.code == "authentication_unavailable"
+    actor = User(str(uuid4()), "external", ("teacher",))
+    assert await require_grade_delete_access(uuid4(), actor) == actor
