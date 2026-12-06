@@ -289,3 +289,44 @@ async def test_old_attendance_has_no_unrequested_grade_edit_window(stand):
         row = await s.get(Lesson, lesson)
         row.date = date.today() - timedelta(days=31)
     assert (await apply([{"student_id": str(student), "status": "excused"}])).updated == 1
+
+
+async def test_api_retains_valid_row_with_invalid_unicode(stand):
+    """Повреждённая строка не должна отменять успешно валидированную отметку."""
+    import json
+
+    sessions, offering, lesson, user, _, _ = stand
+    previous_sessions = getattr(app.state, "db_sessions", None)
+    app.state.db_sessions = sessions
+    app.dependency_overrides[get_current_user] = lambda: user
+    try:
+        student = uuid4()
+        data = {"lesson_id": str(lesson), "items": [{"student_id": "\ud800"}, {"student_id": str(student)}]}
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                f"/api/v1/journal/offerings/{offering}/attendance:bulk",
+                content=json.dumps(data),
+                headers={"Idempotency-Key": str(uuid4()), "Content-Type": "application/json"},
+            )
+        assert response.status_code == 200, response.text
+        assert response.json()["created"] == 1
+        assert [error["index"] for error in response.json()["errors"]] == [0]
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+        app.state.db_sessions = previous_sessions
+
+
+async def test_replay_still_returns_applied_result_after_statement_closes(stand):
+    """Закрытие запрещает новые записи, но не чтение результата прежнего запроса."""
+    sessions, offering, _, _, period, apply = stand
+    key = uuid4()
+    items = [{"student_id": str(uuid4()), "status": "present"}]
+    applied = await apply(items, key)
+    async with sessions.begin() as session:
+        session.add(
+            Statement(id=uuid4(), offering_id=offering, period_id=period, version=1, status="closed", rows=[])
+        )
+    assert await apply(items, key) == applied
+    with pytest.raises(ApiError) as error:
+        await apply(items)
+    assert error.value.code == "statement_closed"

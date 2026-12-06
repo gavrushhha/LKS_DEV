@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     BeforeValidator,
     Field,
@@ -114,6 +115,13 @@ class LessonResponse(LessonFields):
         return f'"{sha256(payload.encode("utf-8")).hexdigest()}"'
 
 
+def _validate_database_text(value: str) -> str:
+    if "\x00" in value or any("\ud800" <= char <= "\udfff" for char in value):
+        raise ValueError("Ожидается корректный текст без нулевых символов")
+    return value
+
+
+GradeText = Annotated[str, AfterValidator(_validate_database_text)]
 GradeType = Literal["current", "control", "credit", "exam", "coursework"]
 
 
@@ -138,10 +146,10 @@ class GradeBulkItem(BaseModel):
 
     student_id: UUID
     lesson_id: UUID | None = None
-    value: str = Field(max_length=10)
+    value: GradeText = Field(max_length=10)
     grade_type: GradeType
     weight: Decimal = Decimal("1.0")
-    comment: str | None = Field(default=None, max_length=500)
+    comment: GradeText | None = Field(default=None, max_length=500)
 
 
 class GradeBulkRequest(BaseModel):
@@ -153,8 +161,8 @@ class GradeBulkRequest(BaseModel):
 class GradePatchRequest(BaseModel):
     """Новые значение и комментарий к оценке."""
 
-    value: str = Field(max_length=10)
-    comment: str | None = Field(default=None, max_length=500)
+    value: GradeText = Field(max_length=10)
+    comment: GradeText | None = Field(default=None, max_length=500)
 
 
 class BulkError(BaseModel):

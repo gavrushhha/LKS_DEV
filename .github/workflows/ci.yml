@@ -82,6 +82,11 @@ jobs:
       LKS_T61_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_t61_test
       LKS_T62_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_t62_test
       LKS_T63_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_t63_test
+      LKS_T81_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_journal_test
+      LKS_T82_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_journal_test
+      LKS_T83_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_journal_test
+      LKS_T84_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_journal_test
+      LKS_T91_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_journal_test
     defaults:
       run:
         working-directory: backend
@@ -108,11 +113,14 @@ jobs:
                   await connection.execute("CREATE DATABASE lks_t61_test")
                   await connection.execute("CREATE DATABASE lks_t62_test")
                   await connection.execute("CREATE DATABASE lks_t63_test")
+                  await connection.execute("CREATE DATABASE lks_journal_test")
               finally:
                   await connection.close()
 
           asyncio.run(prepare())
           PY
+      - name: Migrate dedicated journal test database
+        run: LKS_DB_DSN="$LKS_T91_TEST_DSN" python -m alembic upgrade head
       - name: Integration tests
         run: pytest -q -m integration
       - name: Seed T5.2 search p95 data

@@ -126,7 +126,11 @@ def _journal_schema(schema: dict[str, Any], components: dict[str, Any], *, reque
     ref = schema.get("$ref")
     if ref:
         schema = components[ref.rsplit("/", 1)[-1]]
-    result = {key: value for key, value in schema.items() if key in (*_PARAM_CONSTRAINTS, "format")}
+    result = {
+        key: value
+        for key, value in schema.items()
+        if key in (*_PARAM_CONSTRAINTS, "format", "maxItems", "minItems")
+    }
     if "properties" in schema:
         result["properties"] = {
             key: _journal_schema(value, components, request=request)

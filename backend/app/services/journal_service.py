@@ -265,8 +265,12 @@ class JournalService:
     async def delete_grade(self, grade_id: UUID, actor: User, reason: str) -> None:
         """Удалить оценку и записать аудит в единой транзакции."""
         reason = reason.strip()
-        if len(reason) < 3 or len(reason) > 300:
-            raise ApiError(422, "business_rule_violation", "Причина должна содержать от 3 до 300 символов")
+        if not 3 <= len(reason) <= 300 or "\x00" in reason:
+            raise ApiError(
+                422,
+                "business_rule_violation",
+                "Причина должна содержать от 3 до 300 символов и не включать нулевые символы",
+            )
         async with self._repository.transaction():
             await self._repository.delete_grade(grade_id, UUID(actor.id), actor.roles, reason)
 
@@ -287,7 +291,7 @@ class JournalService:
             separators=(",", ":"),
             allow_nan=True,
         )
-        fingerprint = sha256(payload.encode("utf-8")).hexdigest()
+        fingerprint = sha256(payload.encode("utf-8", errors="backslashreplace")).hexdigest()
         items: list[tuple[int, GradeBulkItem]] = []
         errors: list[BulkError] = []
         for index, raw in enumerate(request.items):

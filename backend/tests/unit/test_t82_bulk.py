@@ -349,3 +349,17 @@ async def test_bulk_old_grade_methodist_exception(roles, comment, allowed, error
     else:
         assert result.errors[0].code == error_code
         session.add.assert_not_called()
+
+
+async def test_bulk_rejects_only_rows_with_unstorable_text():
+    """Ошибки Unicode и PostgreSQL TEXT относятся к отдельной строке."""
+    repository = MagicMock()
+    repository.bulk_create_grades = AsyncMock(return_value=BulkResult())
+    valid = {"student_id": str(uuid4()), "value": "5", "grade_type": "current"}
+    request = GradeBulkRequest(
+        items=[valid | {"comment": "bad\x00text"}, valid | {"comment": "\ud800"}, valid]
+    )
+    await JournalService(repository).bulk_create_grades(uuid4(), uuid4(), uuid4(), request)
+    args = repository.bulk_create_grades.await_args.args
+    assert [index for index, _ in args[4]] == [2]
+    assert [error.index for error in args[5]] == [0, 1]
