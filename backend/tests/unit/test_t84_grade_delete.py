@@ -116,12 +116,13 @@ async def test_old_lesson_requires_methodist_comment(roles, reason, allowed) -> 
         session.add.assert_not_called()
 
 
-async def test_delete_service_rejects_blank_reason() -> None:
-    """Не открывать транзакцию для пустой причины."""
+@pytest.mark.parametrize("reason", ["   ", "Некорректная\x00причина"])
+async def test_delete_service_rejects_invalid_reason(reason: str) -> None:
+    """Не открывать транзакцию для недопустимой причины."""
     repo = MagicMock()
     actor = User(id=str(uuid4()), login="test", roles=("teacher",))
     with pytest.raises(ApiError) as error:
-        await JournalService(repo).delete_grade(uuid4(), actor, "   ")
+        await JournalService(repo).delete_grade(uuid4(), actor, reason)
     assert error.value.status_code == 422
     repo.transaction.assert_not_called()
 

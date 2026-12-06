@@ -31,8 +31,18 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
+def include_name(name, type_, parent_names):  # type: ignore[no-untyped-def]
+    """Сравнивать только схему, которой управляют миграции ЛКС."""
+    return type_ != "schema" or name == Base.metadata.schema
+
+
 def do_run_migrations(connection) -> None:  # type: ignore[no-untyped-def]
-    context.configure(connection=connection, target_metadata=target_metadata)
+    context.configure(
+        connection=connection,
+        target_metadata=target_metadata,
+        include_schemas=True,
+        include_name=include_name,
+    )
     with context.begin_transaction():
         context.run_migrations()
 

@@ -498,3 +498,37 @@ async def test_offering_names_follow_dictionary_schema(client, journal_postgres,
             (item,) = page.json()["items"]
             assert item["id"] == str(offering.id)
             assert [item[key]["name"] for key in ("discipline", "group", "teacher")] == [schema] * 3
+
+
+async def test_lesson_patch_locks_offering_before_lesson(journal_postgres):
+    """Запрос Т7 не блокирует занятие, пока Т9 удерживает дисциплину."""
+    sessions, offering = journal_postgres
+    lesson = make_lesson(offering)
+    async with sessions.begin() as session:
+        await JournalRepository(session).create_lesson(lesson)
+
+    async def take_patch_locks():
+        async with sessions.begin() as session:
+            return await JournalRepository(session).get_lesson_for_update(lesson.id)
+
+    async with asyncio.TaskGroup() as tasks:
+        async with sessions.begin() as attendance_tx:
+            await attendance_tx.scalar(
+                select(Offering.id).where(Offering.id == offering.id).with_for_update()
+            )
+            patch = tasks.create_task(take_patch_locks())
+            async with asyncio.timeout(5):
+                while not await attendance_tx.scalar(  # noqa: ASYNC110
+                    text(
+                        "SELECT EXISTS (SELECT 1 FROM pg_locks AS waiting JOIN pg_locks AS held "
+                        "USING (transactionid) WHERE NOT waiting.granted AND held.granted "
+                        "AND held.pid = pg_backend_pid())"
+                    )
+                ):
+                    await asyncio.sleep(0.01)
+            await attendance_tx.execute(text("SET LOCAL lock_timeout = '1s'"))
+            assert (
+                await attendance_tx.scalar(select(Lesson.id).where(Lesson.id == lesson.id).with_for_update())
+                == lesson.id
+            )
+    assert patch.result() is not None

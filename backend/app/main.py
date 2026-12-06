@@ -30,7 +30,8 @@ from app.core.logging import configure_logging, get_logger
 from app.core.schedule_cache import ScheduleCache
 from app.core.schedule_snapshot_store import RedisScheduleSnapshotStore
 from app.core.schedule_source_status_store import RedisScheduleSourceStatusStore
-from app.models.journal import BulkRequestRecord
+from app.integrations.access import AccessClient
+from app.models.journal import AttendanceBulkRequestRecord, BulkRequestRecord
 from app.repositories.dictionary_repository import DictionaryRepository
 from app.repositories.lks_dictionaries import LksDictionarySource
 from app.repositories.schedule_repository import ScheduleRepository
@@ -82,7 +83,8 @@ class LKSApp(FastAPI):
 
 async def purge_expired_bulk_results(sessions: async_sessionmaker[AsyncSession]) -> None:
     async with sessions.begin() as session:
-        await session.execute(delete(BulkRequestRecord).where(BulkRequestRecord.expires_at <= func.now()))
+        for model in (BulkRequestRecord, AttendanceBulkRequestRecord):
+            await session.execute(delete(model).where(model.expires_at <= func.now()))
 
 
 async def _maintain_bulk_results(sessions: async_sessionmaker[AsyncSession]) -> None:
@@ -98,6 +100,7 @@ async def _maintain_bulk_results(sessions: async_sessionmaker[AsyncSession]) -> 
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Открыть общие ресурсы приложения и освободить их при остановке."""
     logger.info("app_started", env=settings.app_env, tandem_mode=settings.tandem_mode)
+    app.state.access_client = AccessClient()
     app.state.rabbitmq = None
     app.state.rabbitmq_lock = asyncio.Lock()
     app.state.db = create_lks_engine(settings.lks_db_dsn.get_secret_value())
