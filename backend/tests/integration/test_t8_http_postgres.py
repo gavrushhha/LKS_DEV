@@ -181,12 +181,20 @@ async def test_dev_grade_lifecycle(journal_http, monkeypatch):
     monkeypatch.delitem(app.dependency_overrides, get_current_user)
     client.headers["Authorization"] = "Bearer dev"
     route = f"/api/v1/journal/offerings/{offerings[0]}/grades"
-    created = await client.post(route + ":bulk", json={"items": [item(students[0])]})
+    created = await client.post(
+        route + ":bulk", json={"items": [item(students[0], comment="Первоначальный комментарий")]}
+    )
     assert created.status_code == 200 and created.json()["created"] == 1
     (grade,) = (await client.get(route)).json()
     path = f"/api/v1/journal/grades/{grade['id']}"
     patched = await client.patch(path, headers={"If-Match": grade["etag"]}, json={"value": "5"})
     assert patched.status_code == 200 and patched.headers["etag"] != grade["etag"]
+    assert patched.json()["comment"] == "Первоначальный комментарий"
+    rejected = await client.patch(
+        path, headers={"If-Match": patched.headers["etag"]}, json={"value": "4", "comment": None}
+    )
+    assert rejected.status_code == 400 and rejected.json()["code"] == "validation_error"
+    assert (await client.get(route)).json() == [patched.json()]
     deleted = await client.delete(path, params={"reason": "Ошибка при вводе"})
     assert deleted.status_code == 204 and not deleted.content
     assert (await client.get(route)).json() == []
@@ -238,3 +246,27 @@ async def test_bulk_result_retention(journal_http):
                 select(BulkRequestRecord.key).where(BulkRequestRecord.offering_id.in_(offerings))
             )
         ) == [key]
+
+
+@pytest.mark.parametrize(
+    ("bad", "valid_weight", "expected_weight"),
+    [
+        ({"weight": "1.00"}, {}, 1.0),
+        ({"comment": None}, {"weight": 1.25}, 1.25),
+        ({"weight": True}, {"weight": 2}, 2),
+    ],
+)
+async def test_bulk_input_types_are_checked_per_item(journal_http, bad, valid_weight, expected_weight):
+    client, _, _, _, offerings, students = journal_http
+    route = f"/api/v1/journal/offerings/{offerings[0]}/grades"
+    response = await client.post(
+        route + ":bulk", json={"items": [item(students[0], **valid_weight), item(students[1], **bad)]}
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert result["applied"] == result["created"] == 1
+    assert [(error["index"], error["code"]) for error in result["errors"]] == [(1, "invalid_grade")]
+    grades = await client.get(route)
+    assert grades.status_code == 200
+    (grade,) = grades.json()
+    assert grade["student"]["id"] == str(students[0]) and grade["weight"] == expected_weight

@@ -16,7 +16,7 @@ from pydantic import (
     computed_field,
     field_validator,
 )
-from pydantic.json_schema import SkipJsonSchema
+from pydantic.json_schema import SkipJsonSchema, WithJsonSchema
 
 from app.schemas.common import PageMeta, Ref
 
@@ -141,15 +141,36 @@ class GradeResponse(BaseModel):
     etag: str
 
 
-class GradeBulkItem(BaseModel):
+class GradeWriteFields(BaseModel):
+    value: str = Field(max_length=10)
+    comment: Annotated[str, Field(max_length=500)] | SkipJsonSchema[None] = Field(
+        default_factory=lambda: None
+    )
+
+    @field_validator("value", "comment")
+    @classmethod
+    def validate_text(cls, value: str | None) -> str:
+        if value is None or "\x00" in value:
+            raise ValueError("Ожидается строка без нулевых символов")
+        return value
+
+
+class GradeBulkItem(GradeWriteFields):
     """Одна запись массового запроса оценок."""
 
     student_id: UUID
-    lesson_id: UUID | None = None
-    value: str = Field(max_length=10, pattern=r"^[^\x00]*$")
+    lesson_id: UUID | None = Field(default_factory=lambda: None)
     grade_type: GradeType
-    weight: Decimal = Decimal("1.0")
-    comment: str | None = Field(default=None, max_length=500, pattern=r"^[^\x00]*$")
+    weight: Annotated[Decimal, WithJsonSchema({"type": "number"}, mode="validation")] = Field(
+        default=Decimal("1.0"), json_schema_extra={"default": 1.0}
+    )
+
+    @field_validator("weight", mode="before")
+    @classmethod
+    def require_numeric_weight(cls, value: object) -> object:
+        if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+            raise ValueError("Вес должен быть числом")
+        return value
 
 
 class GradeBulkRequest(BaseModel):
@@ -158,11 +179,8 @@ class GradeBulkRequest(BaseModel):
     items: list[SkipValidation[GradeBulkItem]] = Field(max_length=500)
 
 
-class GradePatchRequest(BaseModel):
+class GradePatchRequest(GradeWriteFields):
     """Новые значение и комментарий к оценке."""
-
-    value: str = Field(max_length=10, pattern=r"^[^\x00]*$")
-    comment: str | None = Field(default=None, max_length=500, pattern=r"^[^\x00]*$")
 
 
 class BulkError(BaseModel):

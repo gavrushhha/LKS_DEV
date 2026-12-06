@@ -30,9 +30,9 @@ async def test_bulk_validation_is_partial_and_hash_is_stable() -> None:
     offering, actor, key = uuid4(), uuid4(), uuid4()
     request = GradeBulkRequest(
         items=[
-            {"student_id": str(student), "value": "5", "grade_type": "current", "weight": "1.25"},
+            {"student_id": str(student), "value": "5", "grade_type": "current", "weight": 1.25},
             {"student_id": "invalid", "value": "4", "grade_type": "current"},
-            {"student_id": str(student), "value": "5", "grade_type": "current", "weight": "2.345"},
+            {"student_id": str(student), "value": "5", "grade_type": "current", "weight": 2.345},
         ]
     )
     await service.bulk_create_grades(offering, actor, key, request)
@@ -233,7 +233,11 @@ async def test_bulk_update_requires_comment_when_needed(hours, value, comment, u
     session.flush = AsyncMock()
     session.scalars = AsyncMock(side_effect=[[student], [grade]])
     item = GradeBulkItem(
-        student_id=student, value=value, grade_type="current", comment=comment, weight=Decimal("2")
+        student_id=student,
+        value=value,
+        grade_type="current",
+        weight=Decimal("2"),
+        **({"comment": comment} if comment is not None else {}),
     )
     result = await JournalRepository(session).bulk_create_grades(
         offering, actor, key, "hash", [(0, item)], [], actor_roles=("teacher",)
@@ -302,8 +306,8 @@ async def test_bulk_weight_boundaries_preserve_partial_success() -> None:
             "items": [
                 base | {"weight": 99.99},
                 base | {"weight": 100.0},
-                base | {"weight": "1.234"},
-                base | {"weight": "-0.01"},
+                base | {"weight": 1.234},
+                base | {"weight": -0.01},
             ]
         }
     )

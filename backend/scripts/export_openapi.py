@@ -127,9 +127,16 @@ def _journal_schema(
     ref = schema.get("$ref")
     if ref:
         schema = components[ref.rsplit("/", 1)[-1]]
-    result = {key: value for key, value in schema.items() if key in (*_PARAM_CONSTRAINTS, "format")}
+    result = {
+        key: value
+        for key, value in schema.items()
+        if key in (*_PARAM_CONSTRAINTS, "format", "maxItems", "minItems")
+    }
     if not compare_defaults:
         result.pop("default", None)
+    elif isinstance(result.get("default"), bool):
+        # В Python True == 1, но в JSON boolean и number — разные типы.
+        result["default"] = ("boolean", result["default"])
     if "properties" in schema:
         result["properties"] = {
             key: _journal_schema(value, components, request=request, compare_defaults=compare_defaults)
@@ -187,9 +194,9 @@ def _verify_journal_contract(expected: dict[str, Any], actual: dict[str, Any]) -
                 raise ValueError(f"{label}: обязательность тела запроса не совпадает")
             act_schema = act_body["content"].get("application/json", {}).get("schema", {})
             ref_schema = ref_body["content"]["application/json"]["schema"]
-            if (route, method) not in GRADE_OPERATIONS and _journal_schema(
-                act_schema, generated["schemas"], request=True
-            ) != _journal_schema(ref_schema, reference["schemas"], request=True):
+            if _journal_schema(act_schema, generated["schemas"], request=True) != _journal_schema(
+                ref_schema, reference["schemas"], request=True
+            ):
                 raise ValueError(f"{label}: схема тела запроса не совпадает")
 
         responses = act_op.get("responses", {})
