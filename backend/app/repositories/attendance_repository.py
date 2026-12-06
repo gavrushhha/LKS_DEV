@@ -34,7 +34,7 @@ class AttendanceRepository:
         """Применить допустимые отметки и аудит атомарно вместе с результатом запроса."""
         now = datetime.now(UTC)
         async with self._session.begin():
-            # Порядок блокировок соответствует Т7: дисциплина, затем занятие.
+            # Общий порядок блокировок журнала: дисциплина, затем занятие.
             offering = await self._session.scalar(
                 select(Offering).where(Offering.id == offering_id).with_for_update()
             )

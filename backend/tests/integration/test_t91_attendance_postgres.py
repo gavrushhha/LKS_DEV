@@ -3,6 +3,7 @@
 import asyncio
 import os
 from datetime import UTC, date, datetime, timedelta
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
@@ -13,6 +14,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.deps import User, get_current_user
 from app.core.errors import ApiError
+from app.integrations.access import AccessClient
 from app.main import app
 from app.models.journal import (
     Attendance,
@@ -32,7 +34,7 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-async def stand():
+async def stand(monkeypatch):
     """Подготовить только собственные синтетические записи и удалить их после проверки."""
     dsn = os.environ.get("LKS_T91_TEST_DSN", "")
     if not dsn:
@@ -40,6 +42,9 @@ async def stand():
     url = make_url(dsn)
     if url.drivername != "postgresql+asyncpg" or not (url.database or "").endswith("_test"):
         pytest.fail("Разрешена только PostgreSQL БД с именем *_test")
+    access = AsyncMock(spec=AccessClient)
+    access.has_access.return_value = True
+    monkeypatch.setattr(app.state, "access_client", access, raising=False)
     engine = create_async_engine(dsn)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     offering, lesson, teacher, period = uuid4(), uuid4(), uuid4(), uuid4()
@@ -67,7 +72,7 @@ async def stand():
 
     async def apply(items, key=None, actor=user, lesson_id=lesson):
         async with sessions() as s:
-            return await AttendanceService(AttendanceRepository(s)).bulk_upsert(
+            return await AttendanceService(AttendanceRepository(s), access).bulk_upsert(
                 offering, actor, key or uuid4(), AttendanceBulkRequest(lesson_id=lesson_id, items=items)
             )
 
@@ -233,7 +238,7 @@ async def test_failure_rolls_back_marks_audit_and_reservation(stand, monkeypatch
 
         monkeypatch.setattr(session, "flush", fail)
         with pytest.raises(RuntimeError, match="synthetic"):
-            await AttendanceService(AttendanceRepository(session)).bulk_upsert(
+            await AttendanceService(AttendanceRepository(session), app.state.access_client).bulk_upsert(
                 offering,
                 stand[3],
                 uuid4(),

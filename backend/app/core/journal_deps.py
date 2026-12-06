@@ -4,6 +4,7 @@ from typing import Annotated
 
 from fastapi import Depends
 
+from app.core.access_deps import AccessClientDep
 from app.core.lks_db import LksSessionDep
 from app.repositories.attendance_repository import AttendanceRepository
 from app.repositories.journal_repository import JournalRepository
@@ -19,9 +20,9 @@ async def get_journal_service(session: LksSessionDep) -> JournalService:
 JournalServiceDep = Annotated[JournalService, Depends(get_journal_service)]
 
 
-async def get_attendance_service(session: LksSessionDep) -> AttendanceService:
+async def get_attendance_service(session: LksSessionDep, access: AccessClientDep) -> AttendanceService:
     """Создать сервис посещаемости с сессией общего пула ЛКС."""
-    return AttendanceService(AttendanceRepository(session))
+    return AttendanceService(AttendanceRepository(session), access)
 
 
 AttendanceServiceDep = Annotated[AttendanceService, Depends(get_attendance_service)]
