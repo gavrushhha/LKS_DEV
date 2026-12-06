@@ -51,6 +51,11 @@ class AttendanceRepository:
             )
             if lesson is None:
                 raise ApiError(404, "lesson_not_found", "Занятие дисциплины не найдено")
+            record, reserved = await reserve_bulk_request(
+                self._session, key, actor_id, offering_id, "attendance:bulk", fingerprint, now
+            )
+            if not reserved:
+                return BulkResult.model_validate(record.result)
             status = await self._session.scalar(
                 select(Statement.status)
                 .where(Statement.offering_id == offering_id, Statement.period_id == offering.period_id)
@@ -59,11 +64,6 @@ class AttendanceRepository:
             )
             if status in {"closed", "signed"}:
                 raise ApiError(403, "statement_closed", "Ведомость закрыта")
-            record, reserved = await reserve_bulk_request(
-                self._session, key, actor_id, offering_id, "attendance:bulk", fingerprint, now
-            )
-            if not reserved:
-                return BulkResult.model_validate(record.result)
             result = BulkResult(errors=errors.copy())
             existing = {
                 a.student_id: a

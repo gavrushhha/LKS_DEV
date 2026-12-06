@@ -199,17 +199,24 @@ class JournalRepository:
 
     async def get_lesson_for_update(self, lesson_id: UUID) -> LessonForUpdate | None:
         """Заблокировать занятие и дисциплину до завершения транзакции вызывающего кода."""
-        statement = (
-            select(Lesson, Offering)
-            .join(Offering, Offering.id == Lesson.offering_id)
-            .where(Lesson.id == lesson_id)
-            .with_for_update(of=(Lesson, Offering))
+        # Совпадает с порядком блокировок записи посещаемости: дисциплина, затем занятие.
+        offering_id = select(Lesson.offering_id).where(Lesson.id == lesson_id).scalar_subquery()
+        offering = await self._session.scalar(
+            select(Offering)
+            .where(Offering.id == offering_id)
+            .with_for_update()
             .execution_options(populate_existing=True)
         )
-        row = (await self._session.execute(statement)).one_or_none()
-        if row is None:
+        if offering is None:
             return None
-        lesson, offering = row
+        lesson = await self._session.scalar(
+            select(Lesson)
+            .where(Lesson.id == lesson_id, Lesson.offering_id == offering.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if lesson is None:
+            return None
         # Отдельный запрос видит ведомость, зафиксированную во время ожидания блокировки.
         return LessonForUpdate(lesson, offering, await self._is_offering_closed(offering.id))
 

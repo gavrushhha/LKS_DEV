@@ -42,7 +42,7 @@ class AttendanceService:
             ensure_ascii=False,
             separators=(",", ":"),
         )
-        fingerprint = sha256(payload.encode("utf-8")).hexdigest()
+        fingerprint = sha256(payload.encode("utf-8", errors="backslashreplace")).hexdigest()
         items: list[tuple[int, AttendanceBulkItem]] = []
         errors: list[BulkError] = []
         for index, raw in enumerate(request.items):

@@ -2,8 +2,15 @@
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from starlette.datastructures import State
 
 from app.main import app
+
+
+@pytest.fixture(autouse=True)
+def isolate_app_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Не переносить пулы, привязанные к циклу событий, между тестами."""
+    monkeypatch.setattr(app, "state", State())
 
 
 @pytest.fixture
