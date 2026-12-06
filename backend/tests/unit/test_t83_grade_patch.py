@@ -98,17 +98,14 @@ async def test_patch_closed_by_default(client: AsyncClient) -> None:
     assert response.json()["code"] == "authentication_unavailable"
 
 
-async def test_name_lookup_failure_aborts_transaction(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_name_lookup_failure_aborts_transaction() -> None:
     """Передать ошибку справочника в транзакцию для её отката."""
     repo = MagicMock()
     transaction = repo.transaction.return_value
     transaction.__aenter__ = AsyncMock()
     transaction.__aexit__ = AsyncMock(return_value=False)
     repo.patch_grade = AsyncMock(return_value=MagicMock(student_id=uuid4()))
-    monkeypatch.setattr(
-        "app.services.journal_service.resolve_student_names",
-        AsyncMock(side_effect=ApiError(503, "student_directory_unavailable", "Недоступен")),
-    )
+    repo.student_names = AsyncMock(side_effect=ApiError(503, "student_directory_unavailable", "Недоступен"))
     with pytest.raises(ApiError):
         await JournalService(repo).patch_grade(
             uuid4(),
@@ -363,7 +360,7 @@ async def test_patch_route_runs_service_and_repository(client: AsyncClient, monk
         yield session
 
     monkeypatch.setattr(
-        "app.services.journal_service.resolve_student_names",
+        "app.repositories.journal_repository.JournalRepository.student_names",
         AsyncMock(return_value={grade.student_id: "Тестовый студент"}),
     )
     app.dependency_overrides[get_current_user] = current_user

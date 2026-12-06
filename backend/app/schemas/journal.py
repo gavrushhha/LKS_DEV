@@ -146,10 +146,10 @@ class GradeBulkItem(BaseModel):
 
     student_id: UUID
     lesson_id: UUID | None = None
-    value: str = Field(max_length=10)
+    value: str = Field(max_length=10, pattern=r"^[^\x00]*$")
     grade_type: GradeType
     weight: Decimal = Decimal("1.0")
-    comment: str | None = Field(default=None, max_length=500)
+    comment: str | None = Field(default=None, max_length=500, pattern=r"^[^\x00]*$")
 
 
 class GradeBulkRequest(BaseModel):
@@ -161,8 +161,8 @@ class GradeBulkRequest(BaseModel):
 class GradePatchRequest(BaseModel):
     """Новые значение и комментарий к оценке."""
 
-    value: str = Field(max_length=10)
-    comment: str | None = Field(default=None, max_length=500)
+    value: str = Field(max_length=10, pattern=r"^[^\x00]*$")
+    comment: str | None = Field(default=None, max_length=500, pattern=r"^[^\x00]*$")
 
 
 class BulkError(BaseModel):

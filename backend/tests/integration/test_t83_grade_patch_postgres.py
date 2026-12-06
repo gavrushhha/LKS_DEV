@@ -3,7 +3,6 @@
 import os
 from datetime import UTC, datetime
 from decimal import Decimal
-from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -15,7 +14,7 @@ from app.core.deps import User
 from app.core.errors import ApiError
 from app.domain.rules import grade_etag
 from app.models.grading_scale import GradingScale
-from app.models.journal import AuditRecord, Grade, Offering
+from app.models.journal import AuditRecord, Grade, JournalStudent, Offering
 from app.models.schedule_dictionary import ScheduleGroup
 from app.repositories.journal_repository import JournalRepository
 from app.schemas.journal import GradePatchRequest
@@ -24,7 +23,7 @@ from app.services.journal_service import JournalService
 pytestmark = pytest.mark.integration
 
 
-async def test_patch_audit_and_rollback_on_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_patch_audit_and_rollback_on_postgres() -> None:
     """Проверить изменение, устаревший ETag и откат при отказе справочника."""
     dsn = os.environ.get("LKS_T83_TEST_DSN", "")
     if not dsn:
@@ -76,12 +75,9 @@ async def test_patch_audit_and_rollback_on_postgres(monkeypatch: pytest.MonkeyPa
                             updated_at=now,
                         )
                     )
+                    session.add(JournalStudent(id=student, name="Тестовый студент", group_id=group))
                     await session.commit()
                 actor_user = User(id=str(actor), login="test", roles=("teacher",))
-                monkeypatch.setattr(
-                    "app.services.journal_service.resolve_student_names",
-                    AsyncMock(return_value={student: "Тестовый студент"}),
-                )
                 async with AsyncSession(
                     bind=connection, expire_on_commit=False, join_transaction_mode="create_savepoint"
                 ) as session:
@@ -101,9 +97,8 @@ async def test_patch_audit_and_rollback_on_postgres(monkeypatch: pytest.MonkeyPa
                             grade_id, actor_user, GradePatchRequest(value="5"), grade_etag(grade_id, now)
                         )
                     assert error.value.status_code == 412
-                monkeypatch.setattr(
-                    "app.services.journal_service.resolve_student_names",
-                    AsyncMock(side_effect=ApiError(503, "directory_unavailable", "Недоступен")),
+                await connection.execute(
+                    JournalStudent.__table__.delete().where(JournalStudent.id == student)
                 )
                 async with AsyncSession(
                     bind=connection, expire_on_commit=False, join_transaction_mode="create_savepoint"

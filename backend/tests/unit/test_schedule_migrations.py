@@ -61,12 +61,14 @@ def test_migrations_create_expected_columns_and_are_reversible():
     config = Config(str(BACKEND / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND / "migrations"))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["20261203_01"]
+    assert scripts.get_heads() == ["20261206_01"]
 
     first = load_revision("20261127_01_schedule_snapshot.py")
     second = load_revision("7b44e6b809df_add_grading_scales.py")
     third = load_revision("20261130_01_journal.py")
     fourth = load_revision("20261203_01_bulk_idempotency.py")
+    fifth = load_revision("20261206_01_journal_students.py")
+    assert fifth.down_revision == fourth.revision
     assert fourth.down_revision == "20261130_01"
     assert first.down_revision is None
     assert second.down_revision == "20261127_01"
@@ -150,6 +152,10 @@ def test_migrations_create_expected_columns_and_are_reversible():
             fourth.upgrade()
         assert "bulk_request" in inspect(connection).get_table_names()
         with Operations.context(context):
+            fifth.upgrade()
+        assert "journal_student" in inspect(connection).get_table_names()
+        with Operations.context(context):
+            fifth.downgrade()
             fourth.downgrade()
         assert "bulk_request" not in inspect(connection).get_table_names()
         with Operations.context(context):

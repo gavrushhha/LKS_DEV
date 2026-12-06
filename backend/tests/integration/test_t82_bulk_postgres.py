@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.core.errors import ApiError
 from app.models.grading_scale import GradingScale
-from app.models.journal import AuditRecord, Grade, Offering
+from app.models.journal import AuditRecord, Grade, JournalStudent, Offering
 from app.models.schedule_dictionary import ScheduleGroup
 from app.repositories.journal_repository import JournalRepository
 from app.schemas.journal import GradeBulkRequest
@@ -53,6 +53,7 @@ async def test_bulk_replay_and_partial_failure() -> None:
                         )
                     )
                     await session.flush()
+                    session.add(JournalStudent(id=student, name="Студент", group_id=group))
                     await session.commit()
                 request = GradeBulkRequest(
                     items=[
@@ -75,7 +76,7 @@ async def test_bulk_replay_and_partial_failure() -> None:
                     bind=connection, expire_on_commit=False, join_transaction_mode="create_savepoint"
                 ) as session:
                     result = await JournalService(JournalRepository(session)).bulk_create_grades(
-                        offering, actor, key, request
+                        offering, actor, key, request, actor_roles=("teacher",)
                     )
                     assert result.created == 1
                     assert [error.index for error in result.errors] == [1, 2]
@@ -83,7 +84,7 @@ async def test_bulk_replay_and_partial_failure() -> None:
                     bind=connection, expire_on_commit=False, join_transaction_mode="create_savepoint"
                 ) as session:
                     replay = await JournalService(JournalRepository(session)).bulk_create_grades(
-                        offering, actor, key, request
+                        offering, actor, key, request, actor_roles=("teacher",)
                     )
                     assert replay == result
                 async with AsyncSession(
@@ -91,7 +92,7 @@ async def test_bulk_replay_and_partial_failure() -> None:
                 ) as session:
                     with pytest.raises(ApiError) as error:
                         await JournalService(JournalRepository(session)).bulk_create_grades(
-                            offering, actor, key, GradeBulkRequest(items=[])
+                            offering, actor, key, GradeBulkRequest(items=[]), actor_roles=("teacher",)
                         )
                     assert error.value.status_code == 409
                 assert await connection.scalar(

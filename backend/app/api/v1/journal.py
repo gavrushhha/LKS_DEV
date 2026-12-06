@@ -1,16 +1,20 @@
 """Журнал успеваемости (ТЗ, раздел 6)."""
 
+import asyncio
 from datetime import date
 from typing import Annotated, Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from httpx import HTTPError
 
+from app.core.config import settings
 from app.core.deps import CurrentUser, User
 from app.core.errors import PROBLEM_CONTENT_TYPE, ApiError, problem_response
 from app.core.journal_deps import JournalServiceDep
 from app.core.lks_db import LksSessionDep
 from app.core.schedule_deps import get_schedule_service
+from app.integrations.access import AccessClient
 from app.repositories.journal_repository import JournalRepository
 from app.schemas.journal import (
     BulkResult,
@@ -176,16 +180,42 @@ async def patch_lesson(
     return updated
 
 
-async def require_grade_read_access(offering_id: UUID, user: CurrentUser) -> None:
-    """Запретить чтение до реализации проверки области доступа в T10.1."""
-    # Проверка только роли не подтверждает доступ к конкретным студентам и группе.
-    raise ApiError(503, "access_unavailable", "Проверка прав на оценки ещё не настроена")
+async def require_grade_read_access(offering_id: UUID, user: CurrentUser) -> User:
+    if not set(user.roles) & {"admin", "methodist", "student", "parent", "curator", "teacher"}:
+        raise ApiError(403, "insufficient_scope", "Нет прав на чтение оценок")
+    if "teacher" in user.roles:
+        _grade_actor_id(user)
+    await _check_grade_resource(user, offering_id, "read")
+    return user
+
+
+async def _check_grade_resource(user: User, offering_id: UUID, action: str) -> None:
+    if settings.app_env == "dev" and not settings.access_base_url:
+        return
+    try:
+        async with asyncio.timeout(3):
+            allowed = await AccessClient().has_access(user.id, "offering", str(offering_id), action)
+    except (NotImplementedError, OSError, HTTPError) as exc:
+        raise ApiError(503, "access_unavailable", "Сервис прав недоступен") from exc
+    if allowed is not True:
+        raise ApiError(403, "insufficient_scope", "Нет прав на дисциплину")
+
+
+def _grade_actor_id(user: User) -> UUID:
+    if settings.app_env == "dev" and (user.id, user.login, user.roles) == ("dev", "dev", ("methodist",)):
+        return UUID(int=0)
+    try:
+        return UUID(user.id)
+    except ValueError as exc:
+        raise ApiError(
+            503, "authentication_unavailable", "Идентификатор пользователя не подтверждён"
+        ) from exc
 
 
 @router.get("/offerings/{offering_id}/grades", summary="Оценки по дисциплине")
 async def list_grades(
     offering_id: UUID,
-    access: Annotated[None, Depends(require_grade_read_access)],
+    access: Annotated[User, Depends(require_grade_read_access)],
     service: JournalServiceDep,
     student_id: UUID | None = None,
     lesson_id: UUID | None = None,
@@ -196,13 +226,21 @@ async def list_grades(
     if date_from is not None and date_to is not None and date_from > date_to:
         raise ApiError(400, "invalid_period", "Начало периода позже его окончания")
     return await service.list_grades(
-        offering_id, student_id=student_id, lesson_id=lesson_id, date_from=date_from, date_to=date_to
+        offering_id,
+        user=access,
+        student_id=student_id,
+        lesson_id=lesson_id,
+        date_from=date_from,
+        date_to=date_to,
     )
 
 
 async def require_grade_write_access(offering_id: UUID, user: CurrentUser) -> UUID:
-    """Запретить запись до проверки прав и принадлежности студентов к группе."""
-    raise ApiError(503, "access_unavailable", "Проверка прав и состава группы ещё не настроена")
+    if not set(user.roles) & {"teacher", "methodist", "admin"}:
+        raise ApiError(403, "insufficient_scope", "Нет прав на запись оценок")
+    actor_id = _grade_actor_id(user)
+    await _check_grade_resource(user, offering_id, "write")
+    return actor_id
 
 
 @router.post("/offerings/{offering_id}/grades:bulk", summary="Массовая запись оценок")
@@ -212,11 +250,11 @@ async def bulk_upsert_grades(
     user: CurrentUser,
     actor_id: Annotated[UUID, Depends(require_grade_write_access)],
     service: JournalServiceDep,
-    idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
+    idempotency_key: Annotated[UUID | None, Header(alias="Idempotency-Key")] = None,
 ) -> BulkResult:
     """Применить допустимые записи и вернуть сохранённый результат запроса."""
     return await service.bulk_create_grades(
-        offering_id, actor_id, idempotency_key, request, actor_roles=user.roles
+        offering_id, actor_id, idempotency_key or uuid4(), request, actor_roles=user.roles
     )
 
 
@@ -266,7 +304,7 @@ async def delete_grade(
     grade_id: UUID,
     actor: Annotated[User, Depends(require_grade_delete_access)],
     service: JournalServiceDep,
-    reason: Annotated[str, Query(min_length=3, max_length=300)],
+    reason: Annotated[str, Query(min_length=3, max_length=300, pattern=r"^[^\x00]*$")],
 ) -> None:
     """Мягко удалить оценку и сохранить причину в аудите."""
     await service.delete_grade(grade_id, actor, reason)

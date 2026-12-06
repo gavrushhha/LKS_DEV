@@ -6,18 +6,16 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
-import pytest
 from httpx import AsyncClient
 
 from app.api.v1.journal import require_grade_read_access
+from app.core.deps import User
 from app.core.journal_deps import get_journal_service
 from app.main import app
 from app.services.journal_service import JournalService
 
 
-async def test_grades_response_with_test_dependencies(
-    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_grades_response_with_test_dependencies(client: AsyncClient) -> None:
     """Проверить поля ответа и передачу фильтра студента в репозиторий."""
     offering, student, grade_id = uuid4(), uuid4(), uuid4()
     now = datetime.now(UTC)
@@ -35,13 +33,10 @@ async def test_grades_response_with_test_dependencies(
     )
     repository = MagicMock()
     repository.list_grades = AsyncMock(return_value=[grade])
-    monkeypatch.setattr(
-        "app.services.journal_service.resolve_student_names",
-        AsyncMock(return_value={student: "Тестовый студент"}),
-    )
+    repository.student_names = AsyncMock(return_value={student: "Тестовый студент"})
 
-    async def allow() -> None:
-        pass
+    async def allow():
+        return User(str(student), "test", ("student",))
 
     app.dependency_overrides[require_grade_read_access] = allow
     app.dependency_overrides[get_journal_service] = lambda: JournalService(repository)

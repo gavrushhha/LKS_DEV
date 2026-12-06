@@ -9,6 +9,7 @@ import pytest
 from httpx import AsyncClient
 
 from app.api.v1.journal import require_grade_write_access
+from app.core.deps import User, get_current_user
 from app.core.errors import ApiError
 from app.core.journal_deps import get_journal_service
 from app.domain.rules import is_grade_lower
@@ -46,13 +47,17 @@ async def test_bulk_validation_is_partial_and_hash_is_stable() -> None:
 
 async def test_bulk_denied_without_rights(client: AsyncClient) -> None:
     """Без проверки прав и состава группы не выполнять запись."""
-    response = await client.post(
-        f"/api/v1/journal/offerings/{uuid4()}/grades:bulk",
-        json={"items": []},
-        headers={"Authorization": "Bearer test", "Idempotency-Key": str(uuid4())},
-    )
-    assert response.status_code == 503
-    assert response.json()["code"] == "access_unavailable"
+    app.dependency_overrides[get_current_user] = lambda: User(str(uuid4()), "test", ("student",))
+    try:
+        response = await client.post(
+            f"/api/v1/journal/offerings/{uuid4()}/grades:bulk",
+            json={"items": []},
+            headers={"Authorization": "Bearer test", "Idempotency-Key": str(uuid4())},
+        )
+        assert response.status_code == 403
+        assert response.json()["code"] == "insufficient_scope"
+    finally:
+        app.dependency_overrides.pop(get_current_user)
 
 
 async def test_bulk_forwards_key_and_response(client: AsyncClient) -> None:
@@ -84,6 +89,9 @@ async def test_bulk_forwards_key_and_response(client: AsyncClient) -> None:
 def test_bulk_openapi_describes_item_fields() -> None:
     """Публиковать поля строки, сохраняя частичную валидацию при выполнении."""
     schema = app.openapi()
+    path = "/api/v1/journal/offerings/{offering_id}/grades:bulk"
+    header = next(p for p in schema["paths"][path]["post"]["parameters"] if p["name"] == "Idempotency-Key")
+    assert header["required"] is False
     bulk = schema["components"]["schemas"]["GradeBulkRequest"]
     item = bulk["properties"]["items"]["items"]
     if "$ref" in item:
@@ -98,16 +106,18 @@ async def test_bulk_rejects_closed_statement() -> None:
     session = MagicMock()
     session.scalar = AsyncMock(
         side_effect=[
-            key,
-            BulkRequestRecord(key=key, actor_id=actor, offering_id=offering_id, request_hash="hash"),
             Offering(
                 id=offering_id, period_id=uuid4(), teacher_id=actor, curriculum_unit_id=uuid4(), group_id="1"
             ),
+            key,
+            BulkRequestRecord(key=key, actor_id=actor, offering_id=offering_id, request_hash="hash"),
             "closed",
         ]
     )
     with pytest.raises(ApiError) as error:
-        await JournalRepository(session).bulk_create_grades(offering_id, actor, key, "hash", [], [])
+        await JournalRepository(session).bulk_create_grades(
+            offering_id, actor, key, "hash", [], [], actor_roles=("teacher",)
+        )
     assert error.value.code == "statement_closed"
     assert error.value.status_code == 403
     session.add_all.assert_not_called()
@@ -116,12 +126,10 @@ async def test_bulk_rejects_closed_statement() -> None:
 async def test_bulk_validates_scale_and_skips_identical_grade() -> None:
     """Отклонить значение вне шкалы и пропустить уже сохранённое без изменений."""
     offering_id, actor, key, scale_id, student = (uuid4() for _ in range(5))
-    existing = Grade(value="5", weight=Decimal("1.0"), comment=None)
+    existing = Grade(student_id=student, grade_type="current", value="5", weight=Decimal("1.0"), comment=None)
     session = MagicMock()
     session.scalar = AsyncMock(
         side_effect=[
-            key,
-            BulkRequestRecord(key=key, actor_id=actor, offering_id=offering_id, request_hash="hash"),
             Offering(
                 id=offering_id,
                 period_id=uuid4(),
@@ -130,16 +138,18 @@ async def test_bulk_validates_scale_and_skips_identical_grade() -> None:
                 group_id="1",
                 grading_scale_id=scale_id,
             ),
+            key,
+            BulkRequestRecord(key=key, actor_id=actor, offering_id=offering_id, request_hash="hash"),
             None,
-            existing,
         ]
     )
     session.get = AsyncMock(return_value=GradingScale(id=scale_id, name="Тест", values=["2", "3", "4", "5"]))
     session.flush = AsyncMock()
+    session.scalars = AsyncMock(side_effect=[[student], [existing]])
     valid = GradeBulkItem(student_id=student, value="5", grade_type="current")
     invalid = GradeBulkItem(student_id=student, value="9", grade_type="exam")
     result = await JournalRepository(session).bulk_create_grades(
-        offering_id, actor, key, "hash", [(0, valid), (1, invalid)], []
+        offering_id, actor, key, "hash", [(0, valid), (1, invalid)], [], actor_roles=("teacher",)
     )
     assert result.skipped == 1
     assert [(error.index, error.code) for error in result.errors] == [(1, "invalid_grade_value")]
@@ -194,6 +204,8 @@ async def test_bulk_update_requires_comment_when_needed(hours, value, comment, u
     """Проверить изменение, комментарий и запись аудита для каждой оценки."""
     offering, actor, key, scale_id, student = (uuid4() for _ in range(5))
     grade = Grade(
+        student_id=student,
+        grade_type="current",
         id=uuid4(),
         value="5",
         weight=Decimal("1.0"),
@@ -204,8 +216,6 @@ async def test_bulk_update_requires_comment_when_needed(hours, value, comment, u
     session = MagicMock()
     session.scalar = AsyncMock(
         side_effect=[
-            key,
-            BulkRequestRecord(key=key, actor_id=actor, offering_id=offering, request_hash="hash"),
             Offering(
                 id=offering,
                 period_id=uuid4(),
@@ -214,17 +224,19 @@ async def test_bulk_update_requires_comment_when_needed(hours, value, comment, u
                 group_id="1",
                 grading_scale_id=scale_id,
             ),
+            key,
+            BulkRequestRecord(key=key, actor_id=actor, offering_id=offering, request_hash="hash"),
             None,
-            grade,
         ]
     )
     session.get = AsyncMock(return_value=GradingScale(id=scale_id, name="Тест", values=["4", "5"]))
     session.flush = AsyncMock()
+    session.scalars = AsyncMock(side_effect=[[student], [grade]])
     item = GradeBulkItem(
         student_id=student, value=value, grade_type="current", comment=comment, weight=Decimal("2")
     )
     result = await JournalRepository(session).bulk_create_grades(
-        offering, actor, key, "hash", [(0, item)], []
+        offering, actor, key, "hash", [(0, item)], [], actor_roles=("teacher",)
     )
     if updated:
         assert result.updated == 1 and result.applied == 1
@@ -240,6 +252,8 @@ async def test_bulk_update_old_lesson_fails_closed() -> None:
     """Не разрешать старую правку до подключения проверки роли методиста."""
     offering, actor, key, scale_id, student, lesson_id = (uuid4() for _ in range(6))
     grade = Grade(
+        student_id=student,
+        grade_type="current",
         id=uuid4(),
         value="5",
         weight=Decimal("1"),
@@ -250,8 +264,6 @@ async def test_bulk_update_old_lesson_fails_closed() -> None:
     session = MagicMock()
     session.scalar = AsyncMock(
         side_effect=[
-            key,
-            BulkRequestRecord(key=key, actor_id=actor, offering_id=offering, request_hash="hash"),
             Offering(
                 id=offering,
                 period_id=uuid4(),
@@ -260,17 +272,20 @@ async def test_bulk_update_old_lesson_fails_closed() -> None:
                 group_id="1",
                 grading_scale_id=scale_id,
             ),
+            key,
+            BulkRequestRecord(key=key, actor_id=actor, offering_id=offering, request_hash="hash"),
             None,
-            grade,
         ]
     )
     session.get = AsyncMock(side_effect=[GradingScale(id=scale_id, name="Тест", values=["4", "5"]), lesson])
     session.flush = AsyncMock()
+    grade.lesson_id = lesson_id
+    session.scalars = AsyncMock(side_effect=[[student], [lesson], [grade]])
     item = GradeBulkItem(
         student_id=student, lesson_id=lesson_id, value="4", grade_type="current", comment="Причина изменения"
     )
     result = await JournalRepository(session).bulk_create_grades(
-        offering, actor, key, "hash", [(0, item)], []
+        offering, actor, key, "hash", [(0, item)], [], actor_roles=("teacher",)
     )
     assert result.errors[0].code == "edit_window_expired"
     session.add.assert_not_called()
@@ -310,6 +325,8 @@ async def test_bulk_old_grade_methodist_exception(roles, comment, allowed, error
     """Применить исключение методиста при правке старого занятия."""
     offering, actor, key, scale_id, student, lesson_id = (uuid4() for _ in range(6))
     grade = Grade(
+        student_id=student,
+        grade_type="current",
         id=uuid4(),
         value="5",
         weight=Decimal("1"),
@@ -321,8 +338,6 @@ async def test_bulk_old_grade_methodist_exception(roles, comment, allowed, error
     session = MagicMock()
     session.scalar = AsyncMock(
         side_effect=[
-            key,
-            BulkRequestRecord(key=key, actor_id=actor, offering_id=offering, request_hash="hash"),
             Offering(
                 id=offering,
                 period_id=uuid4(),
@@ -331,12 +346,15 @@ async def test_bulk_old_grade_methodist_exception(roles, comment, allowed, error
                 group_id="1",
                 grading_scale_id=scale_id,
             ),
+            key,
+            BulkRequestRecord(key=key, actor_id=actor, offering_id=offering, request_hash="hash"),
             None,
-            grade,
         ]
     )
     session.get = AsyncMock(side_effect=[GradingScale(id=scale_id, name="Тест", values=["4", "5"]), lesson])
     session.flush = AsyncMock()
+    grade.lesson_id = lesson_id
+    session.scalars = AsyncMock(side_effect=[[student], [lesson], [grade]])
     item = GradeBulkItem(
         student_id=student, lesson_id=lesson_id, value="4", grade_type="current", comment=comment
     )

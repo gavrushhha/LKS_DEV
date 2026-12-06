@@ -105,13 +105,6 @@ def offering_read_scope(user: User) -> OfferingReadScope:
     return OfferingReadScope(teacher_id=teacher_id, group_ids=frozenset(groups))
 
 
-async def resolve_student_names(student_ids: set[UUID]) -> dict[UUID, str]:
-    """Ожидать интеграцию справочника студентов для отображения имён."""
-    if student_ids:
-        raise ApiError(503, "student_directory_unavailable", "Справочник студентов ещё не подключён")
-    return {}
-
-
 def _grade_response(grade: Grade, name: str) -> GradeResponse:
     """Преобразовать оценку и имя студента в ответ API."""
     return GradeResponse(
@@ -275,6 +268,7 @@ class JournalService:
         self,
         offering_id: UUID,
         *,
+        user: User,
         student_id: UUID | None = None,
         lesson_id: UUID | None = None,
         date_from: date | None = None,
@@ -282,9 +276,14 @@ class JournalService:
     ) -> list[GradeResponse]:
         """Прочитать оценки и добавить данные студентов."""
         grades = await self._repository.list_grades(
-            offering_id, student_id=student_id, lesson_id=lesson_id, date_from=date_from, date_to=date_to
+            offering_id,
+            user=user,
+            student_id=student_id,
+            lesson_id=lesson_id,
+            date_from=date_from,
+            date_to=date_to,
         )
-        names = await resolve_student_names({grade.student_id for grade in grades})
+        names = await self._repository.student_names({grade.student_id for grade in grades})
         return [_grade_response(grade, names[grade.student_id]) for grade in grades]
 
     async def patch_grade(
@@ -301,13 +300,13 @@ class JournalService:
                 actor.roles,
                 comment_provided="comment" in request.model_fields_set,
             )
-            names = await resolve_student_names({grade.student_id})
+            names = await self._repository.student_names({grade.student_id})
             return _grade_response(grade, names[grade.student_id])
 
     async def delete_grade(self, grade_id: UUID, actor: User, reason: str) -> None:
         """Удалить оценку и записать аудит в единой транзакции."""
         reason = reason.strip()
-        if len(reason) < 3 or len(reason) > 300:
+        if len(reason) < 3 or len(reason) > 300 or "\x00" in reason:
             raise ApiError(422, "business_rule_violation", "Причина должна содержать от 3 до 300 символов")
         async with self._repository.transaction():
             await self._repository.delete_grade(grade_id, UUID(actor.id), actor.roles, reason)
@@ -329,7 +328,7 @@ class JournalService:
             separators=(",", ":"),
             allow_nan=True,
         )
-        fingerprint = sha256(payload.encode("utf-8")).hexdigest()
+        fingerprint = sha256(payload.encode("utf-8", errors="backslashreplace")).hexdigest()
         items: list[tuple[int, GradeBulkItem]] = []
         errors: list[BulkError] = []
         for index, raw in enumerate(request.items):

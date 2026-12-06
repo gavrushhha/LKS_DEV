@@ -8,11 +8,11 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import ColumnElement, MetaData, String, Table, and_, cast, func, or_, select, true
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, AsyncSessionTransaction
 from sqlalchemy.orm import aliased
 
 from app.core.config import settings
+from app.core.deps import User
 from app.core.errors import ApiError
 from app.domain.rules import (
     COMMENT_REQUIRED_AFTER_HOURS,
@@ -23,7 +23,15 @@ from app.domain.rules import (
 )
 from app.models.base import Base
 from app.models.grading_scale import GradingScale
-from app.models.journal import AuditRecord, BulkRequestRecord, Grade, Lesson, Offering, Statement
+from app.models.journal import (
+    AuditRecord,
+    BulkRequestRecord,
+    Grade,
+    JournalStudent,
+    Lesson,
+    Offering,
+    Statement,
+)
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleTeacher
 from app.repositories.dictionary_read import dictionary_ids_by_guid
 from app.schemas.common import Ref
@@ -242,10 +250,22 @@ class JournalRepository:
     def add_audit(self, audit: AuditRecord) -> None:
         self._session.add(audit)
 
+    async def student_names(self, ids: set[UUID]) -> dict[UUID, str]:
+        if not ids:
+            return {}
+        rows = await self._session.execute(
+            select(JournalStudent.id, JournalStudent.name).where(JournalStudent.id.in_(ids))
+        )
+        names = {sid: name for sid, name in rows if name.strip()}
+        if names.keys() != ids:
+            raise ApiError(503, "student_directory_unavailable", "В справочнике отсутствуют имена студентов")
+        return names
+
     async def list_grades(
         self,
         offering_id: UUID,
         *,
+        user: User,
         student_id: UUID | None = None,
         lesson_id: UUID | None = None,
         date_from: date | None = None,
@@ -253,6 +273,31 @@ class JournalRepository:
     ) -> list[Grade]:
         """Получить активные оценки с фильтрами по занятию и его дате."""
         query = select(Grade).where(Grade.offering_id == offering_id, Grade.deleted_at.is_(None))
+        roles = set(user.roles)
+        if not roles & {"methodist", "admin"}:
+            own = {user.id} if "student" in roles else set()
+            if "parent" in roles:
+                own.update(user.schedule_child_ids)
+            visible = []
+            for identifier in own:
+                try:
+                    visible.append(UUID(identifier))
+                except ValueError:
+                    continue
+            group_scope = OfferingReadScope(
+                teacher_id=UUID(user.id) if "teacher" in roles else None,
+                group_ids=frozenset(user.schedule_group_ids) if "curator" in roles else frozenset(),
+            )
+            roster = (
+                select(JournalStudent.id)
+                .where(JournalStudent.group_id == Offering.group_id)
+                .correlate(Offering)
+            )
+            query = query.join(Offering, Offering.id == Grade.offering_id).where(
+                or_(
+                    Grade.student_id.in_(visible), and_(group_scope.predicate(), Grade.student_id.in_(roster))
+                )
+            )
         if student_id is not None:
             query = query.where(Grade.student_id == student_id)
         if lesson_id is not None:
@@ -438,6 +483,16 @@ class JournalRepository:
         """Сохранить результат и допустимые оценки в одной транзакции."""
         now = datetime.now(UTC)
         async with self._session.begin():
+            offering = await self._session.scalar(
+                select(Offering).where(Offering.id == offering_id).with_for_update()
+            )
+            if offering is None:
+                raise ApiError(404, "offering_not_found", "Дисциплина не найдена")
+            if not (
+                set(actor_roles) & {"methodist", "admin"}
+                or ("teacher" in actor_roles and actor_id == offering.teacher_id)
+            ):
+                raise ApiError(403, "insufficient_scope", "Нет прав на дисциплину")
             record_key = (
                 BulkRequestRecord.key == key,
                 BulkRequestRecord.actor_id == actor_id,
@@ -480,11 +535,6 @@ class JournalRepository:
                 if record.result is None:
                     raise ApiError(503, "idempotency_unavailable", "Результат запроса недоступен")
                 return BulkResult.model_validate(record.result)
-            offering = await self._session.scalar(
-                select(Offering).where(Offering.id == offering_id).with_for_update()
-            )
-            if offering is None:
-                raise ApiError(404, "offering_not_found", "Дисциплина не найдена")
             latest_status = await self._session.scalar(
                 select(Statement.status)
                 .where(Statement.offering_id == offering_id, Statement.period_id == offering.period_id)
@@ -500,8 +550,46 @@ class JournalRepository:
             )
             if scale is None:
                 raise ApiError(503, "grading_scale_unavailable", "Шкала оценивания не настроена")
+            students = {item.student_id for _, item in items}
+            # Все писатели оценок блокируют offering до чтения и изменения строк.
+            enrolled = set(
+                await self._session.scalars(
+                    select(JournalStudent.id)
+                    .where(JournalStudent.id.in_(students), JournalStudent.group_id == offering.group_id)
+                    .with_for_update(read=True)
+                )
+            )
+            lesson_ids = {item.lesson_id for _, item in items if item.lesson_id is not None}
+            lessons = (
+                {
+                    lesson.id: lesson
+                    for lesson in await self._session.scalars(
+                        select(Lesson).where(Lesson.offering_id == offering_id, Lesson.id.in_(lesson_ids))
+                    )
+                }
+                if lesson_ids
+                else {}
+            )
+            existing_rows = await self._session.scalars(
+                select(Grade)
+                .where(
+                    Grade.offering_id == offering_id,
+                    Grade.student_id.in_(students),
+                    or_(Grade.lesson_id.in_(lesson_ids), Grade.lesson_id.is_(None)),
+                    Grade.deleted_at.is_(None),
+                )
+                .with_for_update()
+            )
+            grades = {(g.student_id, g.lesson_id, g.grade_type): g for g in existing_rows}
             result = BulkResult(errors=errors)
             for index, item in items:
+                if item.student_id not in enrolled:
+                    result.errors.append(
+                        BulkError(
+                            index=index, code="student_not_enrolled", message="Студент не зачислен в группу"
+                        )
+                    )
+                    continue
                 if item.value not in scale.values:
                     result.errors.append(
                         BulkError(index=index, code="invalid_grade_value", message="Оценка не входит в шкалу")
@@ -509,7 +597,7 @@ class JournalRepository:
                     continue
                 lesson = None
                 if item.lesson_id is not None:
-                    lesson = await self._session.get(Lesson, item.lesson_id)
+                    lesson = lessons.get(item.lesson_id)
                     if lesson is None or lesson.offering_id != offering_id:
                         result.errors.append(
                             BulkError(
@@ -519,17 +607,8 @@ class JournalRepository:
                             )
                         )
                         continue
-                existing = await self._session.scalar(
-                    select(Grade)
-                    .where(
-                        Grade.offering_id == offering_id,
-                        Grade.student_id == item.student_id,
-                        Grade.lesson_id == item.lesson_id,
-                        Grade.grade_type == item.grade_type,
-                        Grade.deleted_at.is_(None),
-                    )
-                    .with_for_update()
-                )
+                grade_key = (item.student_id, item.lesson_id, item.grade_type)
+                existing = grades.get(grade_key)
                 if existing is not None:
                     if (existing.value, existing.weight, existing.comment) == (
                         item.value,
@@ -602,7 +681,6 @@ class JournalRepository:
                             created_at=now,
                         )
                     )
-                    await self._session.flush()
                     result.applied += 1
                     result.updated += 1
                     continue
@@ -638,28 +716,8 @@ class JournalRepository:
                     },
                     created_at=now,
                 )
-                try:
-                    async with self._session.begin_nested():
-                        self._session.add_all([grade, audit])
-                        await self._session.flush()
-                except IntegrityError as exc:
-                    original = exc.orig
-                    constraint = getattr(original, "constraint_name", None) or getattr(
-                        getattr(original, "__cause__", None), "constraint_name", None
-                    )
-                    if getattr(original, "sqlstate", None) != "23505" or constraint not in {
-                        "uq_grade_with_lesson",
-                        "uq_grade_without_lesson",
-                    }:
-                        raise
-                    result.errors.append(
-                        BulkError(
-                            index=index,
-                            code="duplicate_entry",
-                            message="Оценка уже существует или данные нарушают ограничения",
-                        )
-                    )
-                    continue
+                self._session.add_all([grade, audit])
+                grades[grade_key] = grade
                 result.applied += 1
                 result.created += 1
             result.errors.sort(key=lambda error: error.index)

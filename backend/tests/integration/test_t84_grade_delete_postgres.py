@@ -76,7 +76,7 @@ async def test_delete_is_soft_and_audited() -> None:
                 async with AsyncSession(
                     bind=connection, expire_on_commit=False, join_transaction_mode="create_savepoint"
                 ) as session:
-                    assert await JournalRepository(session).list_grades(offering) == []
+                    assert await JournalRepository(session).list_grades(offering, user=user) == []
                     record = await session.get(Grade, grade_id)
                     assert record is not None and record.deleted_at is not None
                     audit = await session.scalar(select(AuditRecord).where(AuditRecord.entity_id == grade_id))

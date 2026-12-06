@@ -12,7 +12,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.models.grading_scale import GradingScale
-from app.models.journal import Attendance, Grade, Lesson, Offering
+from app.models.journal import Attendance, Grade, JournalStudent, Lesson, Offering
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup
 from scripts.seed_t63_journal import (
     DISCIPLINE_ID,
@@ -20,6 +20,7 @@ from scripts.seed_t63_journal import (
     LESSON_IDS,
     OFFERING_ID,
     STUDENT_IDS,
+    STUDENT_NAMES,
     seed_journal,
 )
 
@@ -48,6 +49,15 @@ async def test_journal_seed_can_be_repeated():
         async with sessions.begin() as session:
             await seed_journal(session)
         async with engine.connect() as connection:
+            assert dict(
+                (
+                    await connection.execute(
+                        select(JournalStudent.id, JournalStudent.name).where(
+                            JournalStudent.group_id == GROUP_ID
+                        )
+                    )
+                ).all()
+            ) == dict(zip(STUDENT_IDS, STUDENT_NAMES, strict=True))
             assert (
                 await connection.scalar(
                     select(func.count()).select_from(ScheduleGroup).where(ScheduleGroup.source_id == GROUP_ID)

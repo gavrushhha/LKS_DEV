@@ -4,7 +4,6 @@ import os
 from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -12,16 +11,16 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from app.api.v1.journal import require_grade_read_access
+from app.core.deps import User, get_current_user
 from app.core.lks_db import get_lks_session
 from app.main import app
-from app.models.journal import Grade, Lesson, Offering
+from app.models.journal import Grade, JournalStudent, Lesson, Offering
 from app.models.schedule_dictionary import ScheduleGroup
 
 pytestmark = pytest.mark.integration
 
 
-async def test_grades_filtering_on_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_grades_filtering_on_postgres() -> None:
     """Проверить фильтры, удаление и ответ API на изолированных данных."""
     dsn = os.environ.get("LKS_T81_TEST_DSN", "")
     if not dsn:
@@ -90,20 +89,24 @@ async def test_grades_filtering_on_postgres(monkeypatch: pytest.MonkeyPatch) -> 
                     b = grade(student_b, lesson_b, "4")
                     removed = grade(student_b, lesson_a, "3", deleted=True)
                     no_lesson = grade(student_a, None, "4")
-                    session.add_all([a, b, removed, no_lesson])
+                    session.add_all(
+                        [
+                            a,
+                            b,
+                            removed,
+                            no_lesson,
+                            JournalStudent(id=student_a, name="Студент А", group_id=group_id),
+                            JournalStudent(id=student_b, name="Студент Б", group_id=group_id),
+                        ]
+                    )
                     await session.flush()
 
                     async def session_override() -> AsyncIterator[AsyncSession]:
                         yield session
 
-                    async def access_override() -> None:
-                        pass
-
                     app.dependency_overrides[get_lks_session] = session_override
-                    app.dependency_overrides[require_grade_read_access] = access_override
-                    monkeypatch.setattr(
-                        "app.services.journal_service.resolve_student_names",
-                        AsyncMock(return_value={student_a: "Студент А", student_b: "Студент Б"}),
+                    app.dependency_overrides[get_current_user] = lambda: User(
+                        str(actor), "test", ("teacher",)
                     )
                     try:
                         async with AsyncClient(
@@ -127,7 +130,7 @@ async def test_grades_filtering_on_postgres(monkeypatch: pytest.MonkeyPatch) -> 
                             assert response.json()[0]["weight"] == 1.0
                     finally:
                         app.dependency_overrides.pop(get_lks_session, None)
-                        app.dependency_overrides.pop(require_grade_read_access, None)
+                        app.dependency_overrides.pop(get_current_user, None)
             finally:
                 await transaction.rollback()
     finally:
