@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -335,3 +335,208 @@ async def test_replay_still_returns_applied_result_after_statement_closes(stand)
     with pytest.raises(ApiError) as error:
         await apply(items)
     assert error.value.code == "statement_closed"
+
+
+async def test_cached_teacher_cannot_write_after_offering_changes_owner(stand):
+    """Проверить текущего владельца даже при наличии старой ORM-копии."""
+    sessions, offering, lesson, user, _, _ = stand
+    async with sessions() as session:
+        cached = await session.get(Offering, offering)
+        assert cached.teacher_id == UUID(user.id)
+        await session.commit()
+        async with sessions.begin() as editor:
+            changed = await editor.get(Offering, offering)
+            changed.teacher_id = uuid4()
+        with pytest.raises(ApiError) as error:
+            await AttendanceService(AttendanceRepository(session), app.state.access_client).bulk_upsert(
+                offering,
+                user,
+                uuid4(),
+                AttendanceBulkRequest(
+                    lesson_id=lesson,
+                    items=[{"student_id": str(uuid4())}],
+                ),
+            )
+        assert (error.value.status_code, error.value.code) == (403, "insufficient_scope")
+
+
+@pytest.mark.parametrize(
+    "mode,status,code",
+    [
+        ("foreign_teacher", 403, "insufficient_scope"),
+        ("access_denied", 403, "insufficient_scope"),
+        ("access_unavailable", 503, "access_unavailable"),
+        ("foreign_lesson", 404, "lesson_not_found"),
+        ("missing_offering", 404, "offering_not_found"),
+        ("student_role", 403, "insufficient_scope"),
+    ],
+)
+@pytest.mark.parametrize("items_kind", ["valid", "empty", "invalid"])
+async def test_api_access_failures_do_not_write_marks_audit_or_keys(
+    stand, monkeypatch, mode, status, code, items_kind
+):
+    """Проверить запреты через HTTP и отсутствие побочных записей в PostgreSQL."""
+    sessions, offering, lesson, user, period, _ = stand
+    submitted_items = {
+        "valid": [{"student_id": str(uuid4())}],
+        "empty": [],
+        "invalid": [{"student_id": "invalid"}],
+    }[items_kind]
+    target_offering, target_lesson, actor = offering, lesson, user
+    other_offering = None
+    if mode == "foreign_teacher":
+        actor = User(str(uuid4()), "foreign", ("teacher",))
+    elif mode == "student_role":
+        actor = User(user.id, "student", ("student",))
+    elif mode == "access_denied":
+        app.state.access_client.has_access.return_value = False
+    elif mode == "access_unavailable":
+        app.state.access_client.has_access.side_effect = TimeoutError()
+    elif mode == "missing_offering":
+        target_offering = uuid4()
+    elif mode == "foreign_lesson":
+        other_offering, target_lesson = uuid4(), uuid4()
+        async with sessions.begin() as session:
+            original = await session.get(Offering, offering)
+            session.add(
+                Offering(
+                    id=other_offering,
+                    teacher_id=UUID(user.id),
+                    group_id=original.group_id,
+                    curriculum_unit_id=uuid4(),
+                    period_id=period,
+                )
+            )
+            await session.flush()
+            session.add(
+                Lesson(
+                    id=target_lesson,
+                    offering_id=other_offering,
+                    date=date.today(),
+                    pair_number=1,
+                    lesson_type="practice",
+                    extra=True,
+                )
+            )
+    monkeypatch.setattr(app.state, "db_sessions", sessions, raising=False)
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: actor)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                f"/api/v1/journal/offerings/{target_offering}/attendance:bulk",
+                json={
+                    "lesson_id": str(target_lesson),
+                    "items": submitted_items,
+                    "teacher_id": user.id,
+                    "roles": ["admin"],
+                },
+                headers={"Idempotency-Key": str(uuid4()), "X-Request-ID": "attendance-access-test"},
+            )
+        assert response.status_code == status, response.text
+        assert response.json()["code"] == code
+        assert response.headers["content-type"] == "application/problem+json"
+        assert response.json()["trace_id"] == response.headers["X-Request-ID"] == "attendance-access-test"
+        async with sessions() as session:
+            assert (
+                await session.scalar(
+                    select(func.count())
+                    .select_from(Attendance)
+                    .where(Attendance.lesson_id.in_([lesson, target_lesson]))
+                )
+                == 0
+            )
+            assert (
+                await session.scalar(
+                    select(func.count())
+                    .select_from(AttendanceBulkRequestRecord)
+                    .where(AttendanceBulkRequestRecord.offering_id.in_([offering, target_offering]))
+                )
+                == 0
+            )
+            assert (
+                await session.scalar(
+                    select(func.count())
+                    .select_from(AuditRecord)
+                    .where(AuditRecord.actor_id == UUID(actor.id))
+                )
+                == 0
+            )
+    finally:
+        if other_offering:
+            async with sessions.begin() as session:
+                await session.execute(delete(Lesson).where(Lesson.id == target_lesson))
+                await session.execute(delete(Offering).where(Offering.id == other_offering))
+
+
+@pytest.mark.parametrize("roles", [("methodist",), ("admin",)])
+async def test_api_privileged_roles_still_require_external_resource_access(stand, monkeypatch, roles):
+    """Разрешить уполномоченную правку методиста и администратора через обычный маршрут."""
+    sessions, offering, lesson, _, _, _ = stand
+    actor = User(str(uuid4()), "privileged", roles)
+    monkeypatch.setattr(app.state, "db_sessions", sessions, raising=False)
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: actor)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            f"/api/v1/journal/offerings/{offering}/attendance:bulk",
+            json={"lesson_id": str(lesson), "items": [{"student_id": str(uuid4())}]},
+            headers={"Idempotency-Key": str(uuid4())},
+        )
+    assert response.status_code == 200, response.text
+    assert response.json()["created"] == 1
+    app.state.access_client.has_access.assert_awaited_once_with(actor.id, "offering", str(offering), "write")
+
+
+@pytest.mark.parametrize("revoke", ["resource", "owner"])
+async def test_successful_key_does_not_bypass_revoked_access(stand, revoke):
+    """Повтор не возвращает данные после отзыва ресурсных прав или смены владельца."""
+    sessions, offering, lesson, user, _, apply = stand
+    key = uuid4()
+    body = [{"student_id": str(uuid4())}]
+    assert (await apply(body, key)).created == 1
+    if revoke == "resource":
+        app.state.access_client.has_access.return_value = False
+    else:
+        async with sessions.begin() as session:
+            row = await session.get(Offering, offering)
+            row.teacher_id = uuid4()
+    with pytest.raises(ApiError) as error:
+        await apply(body, key)
+    assert (error.value.status_code, error.value.code) == (403, "insufficient_scope")
+    async with sessions() as session:
+        mark = await session.scalar(select(Attendance.id).where(Attendance.lesson_id == lesson))
+        assert (
+            await session.scalar(
+                select(func.count()).select_from(AuditRecord).where(AuditRecord.entity_id == mark)
+            )
+            == 1
+        )
+
+
+async def test_waiting_request_observes_new_teacher_after_lock_release(stand):
+    """Отклонить старого преподавателя после изменения владельца ожидаемой строки."""
+    sessions, offering, _, _, _, apply = stand
+
+    async def attempt():
+        try:
+            return await apply([{"student_id": str(uuid4())}])
+        except ApiError as error:
+            return error
+
+    async with asyncio.TaskGroup() as tasks:
+        async with sessions.begin() as editor:
+            row = await editor.scalar(select(Offering).where(Offering.id == offering).with_for_update())
+            row.teacher_id = uuid4()
+            await editor.flush()
+            pending = tasks.create_task(attempt())
+            async with asyncio.timeout(5):
+                while not await editor.scalar(  # noqa: ASYNC110
+                    text(
+                        "SELECT EXISTS (SELECT 1 FROM pg_locks AS waiting JOIN pg_locks AS held "
+                        "USING (transactionid) WHERE NOT waiting.granted AND held.granted "
+                        "AND held.pid = pg_backend_pid())"
+                    )
+                ):
+                    await asyncio.sleep(0.01)
+    error = pending.result()
+    assert isinstance(error, ApiError)
+    assert (error.status_code, error.code) == (403, "insufficient_scope")
