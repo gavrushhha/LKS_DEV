@@ -11,10 +11,9 @@ fail() {
 usage() {
     cat <<'HELP'
 Использование:
-  bash infra/deploy.sh --project ИМЯ --compose-file ФАЙЛ [--compose-file ФАЙЛ ...] [--commit SHA] [--sudo] [--restart СЕРВИС ...]
+  bash infra/deploy.sh --project ИМЯ [--compose-file docker-compose.yml] [--commit SHA] [--sudo] [--restart СЕРВИС ...]
 
-Первый Compose-файл должен находиться в Git-копии проекта. Дополнительные
-файлы могут находиться вне неё. Относительные пути задаются от корня копии.
+Используется только docker-compose.yml из корня выбранного коммита.
 Скрипт собирает api из выбранного коммита main (по умолчанию из вершины),
 пересоздаёт сервисы из --restart, запускает зависимости, применяет миграции
 и пересоздаёт api. Тома не удаляются.
@@ -39,7 +38,8 @@ shift 2
 project=""
 selected_sha=""
 use_sudo=0
-declare -a compose_files=() restart_services=()
+compose_file_arg=""
+declare -a restart_services=()
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -47,7 +47,9 @@ while [[ $# -gt 0 ]]; do
             [[ $# -ge 2 && -n $2 && $2 != --* ]] || fail "Для $1 требуется значение"
             case "$1" in
                 --project) [[ -z $project ]] || fail "Проект указан несколько раз"; project=$2 ;;
-                --compose-file) compose_files+=("$2") ;;
+                --compose-file)
+                    [[ -z $compose_file_arg ]] || fail "Дополнительные Compose-файлы не поддерживаются"
+                    compose_file_arg=$2 ;;
                 --commit)
                     [[ -z $selected_sha ]] || fail "Коммит указан несколько раз"
                     [[ $2 =~ ^[[:xdigit:]]{40}([[:xdigit:]]{24})?$ ]] || fail "Укажите полный SHA коммита"
@@ -61,7 +63,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-[[ -n $project && ${#compose_files[@]} -gt 0 ]] || fail "Укажите --project и хотя бы один --compose-file"
+[[ -n $project ]] || fail "Укажите --project"
 [[ $project =~ ^[a-z0-9][a-z0-9_-]*$ ]] || fail "Некорректное имя Compose-проекта"
 for service in "${restart_services[@]}"; do
     [[ $service =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ && $service != api ]] || fail "Некорректное имя дополнительного сервиса"
@@ -104,19 +106,14 @@ branch=$(git -C "$root" rev-parse --abbrev-ref HEAD) || fail "Не удалос�
 worktree_status=$(git -C "$root" status --porcelain --untracked-files=normal 2>/dev/null) || fail "Не удалось проверить состояние Git-копии"
 [[ -z $worktree_status ]] || fail "В Git-копии есть незакоммиченные или неотслеживаемые изменения"
 
-resolved_files=()
-for file in "${compose_files[@]}"; do
-    [[ $file == /* ]] || file="$root/$file"
-    file=$(realpath -e -- "$file") || fail "Compose-файл не найден"
-    [[ -f $file ]] || fail "Compose-файл не является обычным файлом"
-    resolved_files+=("$file")
-done
-[[ ${resolved_files[0]} == "$root/"* ]] || fail "Первый Compose-файл должен находиться в Git-копии"
+compose_file="$root/docker-compose.yml"
+if [[ -n $compose_file_arg ]]; then
+    [[ $compose_file_arg == /* ]] || compose_file_arg="$root/$compose_file_arg"
+    [[ $(realpath -ms -- "$compose_file_arg") == "$compose_file" ]] || fail "Поддерживается только docker-compose.yml из корня выбранного коммита"
+fi
 
 "${docker_command[@]}" compose version >/dev/null 2>&1 || fail "Требуется плагин Docker Compose V2"
-compose=("${docker_command[@]}" compose)
-compose+=(-p "$project")
-for file in "${resolved_files[@]}"; do compose+=(-f "$file"); done
+compose=("${docker_command[@]}" compose -p "$project" -f "$compose_file")
 
 printf 'Обновление main...\n'
 ref_suffix=${BASH_SOURCE[0]##*.}
@@ -142,10 +139,11 @@ else
     git -C "$root" checkout --quiet --detach --no-overwrite-ignore "$target_sha" || fail "Невозможно безопасно выбрать коммит"
 fi
 
+[[ -f $compose_file && ! -L $compose_file ]] && git -C "$root" ls-files --error-unmatch -- docker-compose.yml >/dev/null 2>&1 || fail "В выбранном коммите требуется штатный файл docker-compose.yml"
+
 # Не выводим полную конфигурацию: она может содержать значения окружения.
 "${compose[@]}" config -q >/dev/null 2>&1 || fail "Compose-конфигурация недоступна или несовместима с установленной версией"
 # Проверяем итоговый build.context, не выводя конфигурацию с окружением в логи.
-# Оверрайд может изменить context, даже если первый файл лежит в этой копии.
 if ! "${compose[@]}" config --format json 2>/dev/null | python3 -c '
 import json, os, posixpath, shlex, sys
 

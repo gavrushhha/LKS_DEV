@@ -21,7 +21,7 @@ cleanup_test() {
 trap cleanup_test EXIT
 mkdir -p "$test_dir/bin" "$test_dir/checkout/infra" "$test_dir/checkout/backend" "$test_dir/checkout/.git" "$test_dir/outside"
 cp -- "$source_dir/infra/deploy.sh" "$test_dir/checkout/infra/deploy.sh"
-touch "$test_dir/checkout/docker-compose.yml" "$test_dir/outside/override.yml"
+cp -- "$source_dir/docker-compose.yml" "$test_dir/checkout/docker-compose.yml"
 export TEST_STATE="$test_dir/services"
 mkdir "$TEST_STATE"
 export TEST_ROOT="$test_dir/checkout" TRACE="$test_dir/trace"
@@ -49,6 +49,7 @@ case "$1" in
         if [[ ${TEST_FETCH_HEAD_RACE:-0} == 1 ]]; then
             printf '%040d\n' 2 > "$TEST_ROOT/.git/FETCH_HEAD"
         fi ;;
+    ls-files) [[ ${TEST_UNTRACKED_COMPOSE:-0} == 0 ]] ;;
     show-ref) exit 1 ;;
     update-ref) exit 0 ;;
     merge)
@@ -78,6 +79,7 @@ if [[ ${1:-} == inspect ]]; then
 fi
 [[ ${1:-} == compose ]] || exit 2
 if [[ ${2:-} == version ]]; then exit 0; fi
+[[ ${2:-} == -p && ${4:-} == -f && ${5:-} -ef "$TEST_ROOT/docker-compose.yml" && ${6:-} != -f ]] || exit 2
 case " $* " in
     *' config -q '*) [[ ${TEST_CONFIG_FAIL:-0} != 1 ]] ;;
     *' config --format json '*)
@@ -142,7 +144,7 @@ reset_test() {
 }
 
 run_deploy() {
-    bash "$TEST_ROOT/infra/deploy.sh" --project lkscheck --compose-file docker-compose.yml "$@" >"$test_dir/output" 2>&1
+    bash "$TEST_ROOT/infra/deploy.sh" --project lkscheck "$@" >"$test_dir/output" 2>&1
 }
 
 assert_failed() {
@@ -165,7 +167,7 @@ assert_trace_absent forbidden
 if (TRACE="$test_dir/missing"; assert_trace_absent forbidden) 2>/dev/null; then exit 1; fi
 
 reset_test
-run_deploy --compose-file "$test_dir/outside/override.yml" --restart redis || {
+run_deploy --compose-file docker-compose.yml --restart redis || {
     cat "$test_dir/output" >&2
     exit 1
 }
@@ -286,12 +288,23 @@ reset_test
 assert_failed --restart unknown
 assert_trace_absent 'build api|up -d'
 
+# Серверные переопределения запрещены как отдельным файлом, так и вторым -f.
+override="$test_dir/outside/override.yml"
+for setting in 'image: registry.example/api:old, pull_policy: always' 'working_dir: /previous' \
+               'command: uvicorn app.main:app --app-dir /previous'; do
+    printf 'services:\n  api: {%s}\n' "$setting" > "$override"
+    reset_test
+    assert_failed --compose-file docker-compose.yml --compose-file "$override"
+    assert_trace_absent 'fetch|docker '
+    assert_failed --compose-file "$override"
+    assert_trace_absent 'fetch|docker '
+done
 reset_test
-if bash "$TEST_ROOT/infra/deploy.sh" --project lkscheck --compose-file "$test_dir/outside/override.yml" >"$test_dir/output" 2>&1; then
-    printf 'Внешний первый Compose-файл должен отклоняться.\n' >&2
-    exit 1
-fi
-assert_trace_absent 'fetch|docker '
+COMPOSE_FILE="$override" run_deploy
+grep -q 'build api' "$TRACE"
+reset_test
+TEST_UNTRACKED_COMPOSE=1 assert_failed
+assert_trace_absent 'build api|alembic upgrade|up -d'
 
 reset_test
 TEST_CHANGE_SCRIPT=1 run_deploy
