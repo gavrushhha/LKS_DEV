@@ -4,6 +4,8 @@ from collections.abc import AsyncIterator
 from typing import Annotated, cast
 
 from fastapi import Depends, Request
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.errors import ApiError
@@ -15,8 +17,20 @@ async def get_lks_session(request: Request) -> AsyncIterator[AsyncSession]:
     if factory is None:
         raise ApiError(503, "schedule_source_unavailable", "База данных ЛКС не подключена")
     sessions = cast(async_sessionmaker[AsyncSession], factory)
-    async with sessions() as session:
-        yield session
+    try:
+        async with sessions() as session:
+            yield session
+    except (ConnectionError, TimeoutError, PoolTimeout) as exc:
+        raise ApiError(503, "schedule_source_unavailable", "База данных ЛКС недоступна") from exc
+    except DBAPIError as exc:
+        state = getattr(exc.orig, "sqlstate", "") or ""
+        if (
+            exc.connection_invalidated
+            or state.startswith("08")
+            or state in {"53300", "57P01", "57P02", "57P03"}
+        ):
+            raise ApiError(503, "schedule_source_unavailable", "База данных ЛКС недоступна") from exc
+        raise
 
 
 LksSessionDep = Annotated[AsyncSession, Depends(get_lks_session)]

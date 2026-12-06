@@ -5,6 +5,7 @@ from typing import Literal, cast
 from sqlalchemy import BigInteger, func, or_, select
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 from sqlalchemy.sql.selectable import Subquery
 
 from app.models.schedule_dictionary import (
@@ -19,14 +20,10 @@ DictionaryKind = Literal["group", "room", "teacher", "discipline"]
 DictionaryRecord = ScheduleGroup | ScheduleRoom | ScheduleTeacher | ScheduleDiscipline
 
 
-def dictionary_ids_by_guid(kind: Literal["teacher", "discipline"]) -> Subquery:
+def dictionary_ids_by_guid(
+    source_id: InstrumentedAttribute[str], guid: InstrumentedAttribute[str | None]
+) -> Subquery:
     """Вернуть по одному локальному ID на GUID для соединения со справочником."""
-    if kind == "teacher":
-        source_id = ScheduleTeacher.source_id
-        guid = ScheduleTeacher.role_guid
-    else:
-        source_id = ScheduleDiscipline.source_id
-        guid = ScheduleDiscipline.source_guid
     guid_key = func.replace(func.lower(guid), "-", "")
     return (
         select(guid_key.label("guid"), func.min(source_id).label("source_id"))

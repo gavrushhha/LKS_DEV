@@ -11,7 +11,7 @@ from app.core.lks_db import LksSessionDep
 from app.core.schedule_deps import get_schedule_service
 from app.repositories.journal_repository import JournalRepository
 from app.schemas.journal import LessonCreate, LessonDate, LessonPatch, LessonResponse, OfferingList
-from app.services.journal_service import JournalService, LessonPreconditionFailed
+from app.services.journal_service import JournalService, LessonPreconditionFailed, check_scheduled_lesson
 from app.services.schedule_service import ScheduleService
 
 router = APIRouter(prefix="/journal", tags=["Journal"])
@@ -43,9 +43,11 @@ async def list_offerings(
     group_id: Annotated[str | None, Query(pattern=r"^[1-9][0-9]{0,18}$")] = None,
     teacher_id: UUID | None = None,
     period_id: UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    cursor: UUID | None = None,
 ) -> OfferingList:
     return await JournalService(JournalRepository(session)).list_offerings(
-        user, group_id=group_id, teacher_id=teacher_id, period_id=period_id
+        user, group_id=group_id, teacher_id=teacher_id, period_id=period_id, limit=limit, cursor=cursor
     )
 
 
@@ -103,10 +105,14 @@ async def create_lesson(
     session: LksSessionDep,
     schedule: Annotated[ScheduleService | None, Depends(get_schedule_service)],
 ) -> LessonResponse:
+    service = JournalService(JournalRepository(session))
+    checked_group = None
+    if data.schedule_entry_external_id is not None:
+        async with session.begin():
+            checked_group = await service.require_writable_group(user, offering_id, lock=False)
+        await check_scheduled_lesson(schedule, data.schedule_entry_external_id, checked_group, data)
     async with session.begin():
-        return await JournalService(JournalRepository(session)).create_lesson(
-            user, offering_id, data, schedule
-        )
+        return await service.create_lesson(user, offering_id, data, checked_group)
 
 
 @router.patch(

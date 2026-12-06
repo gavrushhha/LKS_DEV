@@ -11,23 +11,32 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, func, insert, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.config import settings
 from app.core.deps import User, get_current_user
 from app.core.errors import ApiError
+from app.core.lks_db import get_lks_session
 from app.core.schedule_cache import ScheduleCache
 from app.main import app
 from app.models.journal import AuditRecord, Lesson, Offering, Statement
-from app.models.schedule_dictionary import ScheduleGroup
+from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleTeacher
+from app.models.schedule_snapshot import (
+    ActiveScheduleSnapshot,
+    ScheduleSnapshot,
+    SnapshotEntryAcademicGroup,
+    SnapshotScheduleEntry,
+)
 from app.repositories.journal_repository import JournalRepository
+from app.repositories.schedule_repository import ScheduleRepository
 from app.schemas.common import PageMeta, Ref
 from app.schemas.journal import LessonPatch
 from app.schemas.schedule import ScheduleEntry, ScheduleList, SourceInfo
 from app.services import journal_service
 from app.services.journal_service import JournalService
+from app.services.lks_schedule_source import LksScheduleSource
 from app.services.schedule_service import ScheduleService, ScheduleSource
 
 pytestmark = pytest.mark.integration
@@ -228,6 +237,7 @@ async def test_lesson_mutations_roll_back_if_audit_insert_fails(client, journal_
 
     monkeypatch.setattr(JournalRepository, "add_audit", reject_audit)
     body = {"date": lesson.date.isoformat(), "pair_number": 2, "lesson_type": "lab", "extra": True}
+    body["comment"] = "Дополнительная консультация"
     assert_problem(await client.post(url, json=body), 500, "internal_error")
     edited = await client.patch(
         f"/api/v1/journal/lessons/{lesson.id}", json={"topic": "Тема"}, headers={"If-Match": original["etag"]}
@@ -358,3 +368,133 @@ async def test_patch_lesson_api_and_concurrent_etags(client, journal_postgres, m
         )
     user = User(id=str(uuid4()), login="methodist", roles=("methodist",))
     assert_problem(await client.patch(patch_url, json=change, headers=headers), 403, "statement_closed")
+
+
+async def test_extra_requires_audited_reason(client, journal_postgres, monkeypatch):
+    sessions, offering = journal_postgres
+    user = User(str(offering.teacher_id), "owner", ("teacher",))
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: user)
+    monkeypatch.setattr(app.state, "db_sessions", sessions, raising=False)
+    url = f"/api/v1/journal/offerings/{offering.id}/lessons"
+    body = {"date": "2026-09-01", "pair_number": 1, "lesson_type": "lab"}
+    async with sessions() as session:
+        audits = (
+            select(func.count()).select_from(AuditRecord).where(AuditRecord.actor_id == offering.teacher_id)
+        )
+        for values in ({}, {"comment": ""}, {"comment": "  ", "extra": False}, {"extra": True}):
+            assert_problem(await client.post(url, json=body | values), 422, "business_rule_violation")
+        assert await session.scalar(audits) == 0
+        assert not await session.scalar(select(Lesson.id).where(Lesson.offering_id == offering.id))
+        response = await client.post(url, json=body | {"extra": False, "comment": "  Причина  "})
+        assert response.status_code == 201 and response.json()["extra"]
+        assert await session.scalar(
+            select(AuditRecord.after).where(AuditRecord.actor_id == offering.teacher_id)
+        ) == {
+            **{key: value for key, value in response.json().items() if key not in {"closed", "etag"}},
+            "comment": "Причина",
+        }
+
+
+async def test_scheduled_post_with_single_connection(client, journal_postgres, monkeypatch):
+    sessions, offering = journal_postgres
+    engine = create_async_engine(
+        os.environ["LKS_T61_TEST_DSN"], pool_size=1, max_overflow=0, pool_timeout=0.2
+    )
+    single = async_sessionmaker(engine, expire_on_commit=False)
+    user = User(str(offering.teacher_id), "owner", ("teacher",))
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: user)
+    monkeypatch.setattr(app.state, "db_sessions", single, raising=False)
+    now = datetime.now(UTC)
+    day = now.date()
+    snapshot = ScheduleSnapshot(
+        id=uuid4(),
+        scope=f"group:{offering.group_id}:{day}:{day}",
+        status="ready",
+        started_at=now,
+        completed_at=now,
+    )
+    entry_id = offering.group_id
+    async with sessions.begin() as db:
+        db.add(snapshot)
+        await db.flush()
+        db.add(
+            SnapshotScheduleEntry(
+                snapshot_id=snapshot.id,
+                source_id=entry_id,
+                lesson_date=day,
+                pair_number=1,
+                week_parity="every",
+                lesson_type="lab",
+            )
+        )
+        await db.flush()
+        db.add(
+            SnapshotEntryAcademicGroup(snapshot_id=snapshot.id, entry_id=entry_id, group_id=offering.group_id)
+        )
+        db.add(ActiveScheduleSnapshot(scope=snapshot.scope, snapshot_id=snapshot.id))
+    try:
+        cache = AsyncMock(spec=ScheduleCache)
+        cache.get_revision.return_value = None
+        schedule = ScheduleService(LksScheduleSource(ScheduleRepository(single)), cache)
+        monkeypatch.setattr(app.state, "schedule_service", schedule, raising=False)
+        url = f"/api/v1/journal/offerings/{offering.id}/lessons"
+        body = {
+            "date": day.isoformat(),
+            "pair_number": 1,
+            "lesson_type": "lab",
+            "schedule_entry_external_id": entry_id,
+        }
+        response = await client.post(url, json=body)
+        assert response.status_code == 201, response.text
+        assert response.json()["extra"] is False
+        async with engine.connect():
+            assert_problem(await client.get("/api/v1/journal/offerings"), 503, "schedule_source_unavailable")
+    finally:
+        await engine.dispose()
+        async with sessions.begin() as db:
+            await db.execute(
+                delete(ActiveScheduleSnapshot).where(ActiveScheduleSnapshot.snapshot_id == snapshot.id)
+            )
+            await db.delete(snapshot)
+
+
+async def test_offering_names_follow_dictionary_schema(client, journal_postgres, monkeypatch):
+    sessions, offering = journal_postgres
+    user = User(str(offering.teacher_id), "owner", ("teacher",))
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: user)
+    async with sessions() as db:
+        monkeypatch.setitem(app.dependency_overrides, get_lks_session, lambda: db)
+        for table in ("schedule_group", "schedule_teacher", "schedule_discipline"):
+            await db.execute(text(f"CREATE TABLE IF NOT EXISTS public.{table} (LIKE education.{table})"))
+        for schema in ("public", "education"):
+            group_id = offering.group_id
+            if schema == "public":
+                await db.execute(
+                    text("INSERT INTO public.schedule_group (source_id, title) VALUES (:id, 'public')"),
+                    {"id": group_id},
+                )
+            else:
+                await db.execute(
+                    text("UPDATE education.schedule_group SET title='education' WHERE source_id=:id"),
+                    {"id": group_id},
+                )
+            options = {"schema_translate_map": {"education": schema}}
+            await db.execute(
+                insert(ScheduleTeacher).values(
+                    source_id=group_id, role_guid=str(offering.teacher_id), last_name=schema
+                ),
+                execution_options=options,
+            )
+            await db.execute(
+                insert(ScheduleDiscipline).values(
+                    source_id=group_id, source_guid=str(offering.curriculum_unit_id), title=schema
+                ),
+                execution_options=options,
+            )
+        for schema in ("public", "education"):
+            monkeypatch.setattr(settings, "dictionary_db_schema", schema)
+            page = await client.get("/api/v1/journal/offerings")
+            assert page.status_code == 200, page.text
+            (item,) = page.json()["items"]
+            assert item["id"] == str(offering.id)
+            assert [item[key]["name"] for key in ("discipline", "group", "teacher")] == [schema] * 3

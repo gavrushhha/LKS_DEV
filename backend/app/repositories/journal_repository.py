@@ -2,13 +2,18 @@
 
 from dataclasses import dataclass
 from datetime import date
+from functools import cache
 from typing import Any
+from typing import cast as type_cast
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, String, and_, cast, func, or_, select, true
+from sqlalchemy import ColumnElement, MetaData, String, Table, and_, cast, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
+from app.core.config import settings
 from app.core.errors import ApiError
+from app.models.base import Base
 from app.models.journal import AuditRecord, Lesson, Offering, Statement
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleTeacher
 from app.repositories.dictionary_read import dictionary_ids_by_guid
@@ -44,6 +49,14 @@ class LessonForUpdate:
     closed: bool
 
 
+@cache
+def _dictionary_model[Model: Base](model: type[Model], schema: str) -> type[Model]:
+    if schema == "education":
+        return model
+    table = type_cast(Table, model.__table__).to_metadata(MetaData(), schema=schema)
+    return aliased(model, table, adapt_on_names=True)
+
+
 def _ref(record_id: UUID | str, name: str | None) -> Ref:
     identifier = str(record_id)
     return Ref(id=identifier, name=(name or "").strip() or identifier)
@@ -71,32 +84,43 @@ class JournalRepository:
         group_id: str | None = None,
         teacher_id: UUID | None = None,
         period_id: UUID | None = None,
-    ) -> list[OfferingResponse]:
+        limit: int,
+        cursor: UUID | None,
+    ) -> tuple[list[OfferingResponse], int]:
         """Прочитать доступные записи и дополнить их названиями из БД ЛКС."""
         if not scope.unrestricted and scope.teacher_id is None and not scope.group_ids:
-            return []
+            return [], 0
 
-        disciplines = dictionary_ids_by_guid("discipline")
-        teachers = dictionary_ids_by_guid("teacher")
+        group_model = _dictionary_model(ScheduleGroup, settings.dictionary_db_schema)
+        discipline_model = _dictionary_model(ScheduleDiscipline, settings.dictionary_db_schema)
+        teacher_model = _dictionary_model(ScheduleTeacher, settings.dictionary_db_schema)
+        disciplines = dictionary_ids_by_guid(discipline_model.source_id, discipline_model.source_guid)
+        teachers = dictionary_ids_by_guid(teacher_model.source_id, teacher_model.role_guid)
         discipline_guid = func.replace(cast(Offering.curriculum_unit_id, String), "-", "")
         teacher_guid = func.replace(cast(Offering.teacher_id, String), "-", "")
         statement = (
-            select(Offering, ScheduleGroup, ScheduleDiscipline, ScheduleTeacher)
-            .outerjoin(ScheduleGroup, Offering.group_id == ScheduleGroup.source_id)
+            select(Offering, group_model, discipline_model, teacher_model)
+            .outerjoin(group_model, Offering.group_id == group_model.source_id)
             .outerjoin(disciplines, disciplines.c.guid == discipline_guid)
-            .outerjoin(ScheduleDiscipline, ScheduleDiscipline.source_id == disciplines.c.source_id)
+            .outerjoin(discipline_model, discipline_model.source_id == disciplines.c.source_id)
             .outerjoin(teachers, teachers.c.guid == teacher_guid)
-            .outerjoin(ScheduleTeacher, ScheduleTeacher.source_id == teachers.c.source_id)
-            .where(scope.predicate())
+            .outerjoin(teacher_model, teacher_model.source_id == teachers.c.source_id)
             .order_by(Offering.id)
         )
+        filters = [scope.predicate()]
         if group_id is not None:
-            statement = statement.where(Offering.group_id == group_id)
+            filters.append(Offering.group_id == group_id)
         if teacher_id is not None:
-            statement = statement.where(Offering.teacher_id == teacher_id)
+            filters.append(Offering.teacher_id == teacher_id)
         if period_id is not None:
-            statement = statement.where(Offering.period_id == period_id)
+            filters.append(Offering.period_id == period_id)
 
+        statement = statement.where(*filters)
+        count = select(func.count()).select_from(Offering).where(*filters)
+        total = (await self._session.execute(count)).scalar_one()
+        if cursor is not None:
+            statement = statement.where(Offering.id > cursor)
+        statement = statement.limit(limit + 1)
         items = []
         for offering, group, discipline, teacher in await self._session.execute(statement):
             group_name = ((group.title or "").strip() or group.short_title) if group else None
@@ -122,7 +146,7 @@ class JournalRepository:
             if offering.grading_scale_id is not None:
                 item.grading_scale_id = offering.grading_scale_id
             items.append(item)
-        return items
+        return items, total
 
     async def list_lessons(
         self,
@@ -154,8 +178,8 @@ class JournalRepository:
         can_read, is_closed, _ = rows[0]
         return OfferingLessons(can_read, is_closed, [lesson for _, _, lesson in rows if lesson is not None])
 
-    async def get_offering(self, offering_id: UUID) -> Offering | None:
-        return await self._session.get(Offering, offering_id)
+    async def get_offering(self, offering_id: UUID, *, lock: bool) -> Offering | None:
+        return await self._session.get(Offering, offering_id, with_for_update=lock, populate_existing=lock)
 
     async def get_lesson_for_update(self, lesson_id: UUID) -> LessonForUpdate | None:
         """Заблокировать занятие и дисциплину до завершения транзакции вызывающего кода."""

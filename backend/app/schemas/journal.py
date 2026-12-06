@@ -33,9 +33,19 @@ class LessonCreate(BaseModel):
     lesson_type: LessonType
     topic: Annotated[str, Field(max_length=500)] | SkipJsonSchema[None] = None
     homework: Annotated[str, Field(max_length=5000)] | SkipJsonSchema[None] = None
+    comment: (
+        Annotated[
+            str,
+            Field(
+                max_length=2000,
+                description="Непустое обоснование обязательно при отсутствии внешнего ID пары",
+            ),
+        ]
+        | SkipJsonSchema[None]
+    ) = None
     extra: StrictBool = False
 
-    @field_validator("topic", "homework")
+    @field_validator("topic", "homework", "comment")
     @classmethod
     def validate_text(cls, value: str | None) -> str:
         if value is None or "\x00" in value:

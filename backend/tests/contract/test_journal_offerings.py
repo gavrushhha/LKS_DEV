@@ -1,5 +1,6 @@
 """Контракт и права чтения дисциплин журнала T7.1."""
 
+import socket
 from pathlib import Path
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -8,8 +9,8 @@ import pytest
 import yaml
 from jsonschema import Draft202012Validator, FormatChecker
 from sqlalchemy import create_engine
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import Session, object_session
 
 from app.core.config import settings
 from app.core.deps import User, get_current_user
@@ -144,7 +145,14 @@ async def test_filters_and_response_contract(client, journal, monkeypatch):
         assert empty.status_code == 200
         assert empty.json()["items"] == []
 
-    for params in ({"group_id": "0"}, {"teacher_id": "bad"}, {"period_id": "bad"}):
+    for params in (
+        {"group_id": "0"},
+        {"teacher_id": "bad"},
+        {"period_id": "bad"},
+        {"limit": 201},
+        {"limit": 0},
+        {"cursor": "bad"},
+    ):
         invalid = await client.get(URL, params=params)
         assert invalid.status_code == 400
         assert invalid.headers["content-type"] == "application/problem+json"
@@ -155,3 +163,53 @@ async def test_filters_and_response_contract(client, journal, monkeypatch):
     assert fallback["discipline"]["name"] == str(third.curriculum_unit_id)
     assert fallback["teacher"]["name"] == str(third.teacher_id)
     assert fallback["grading_scale_id"] == str(third.grading_scale_id)
+
+
+@pytest.mark.parametrize(("count", "limit"), [(50, 50), (51, 50), (201, 200)])
+async def test_offerings_pages_cover_filtered_scope(client, journal, monkeypatch, count, limit):
+    first = journal[0]
+    session = object_session(first)
+    page_members = [first]
+    for _ in range(count - 1):
+        page_members.append(
+            Offering(
+                curriculum_unit_id=uuid4(),
+                teacher_id=first.teacher_id,
+                period_id=first.period_id,
+                group_id=first.group_id,
+            )
+        )
+    session.add_all(page_members)
+    session.commit()
+    user = User(str(first.teacher_id), "owner", ("teacher",))
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: user)
+    params = {"period_id": str(first.period_id)}
+    if limit != 50:
+        params["limit"] = limit
+    found = []
+    for start in range(0, count, limit):
+        page = (await client.get(URL, params=params)).json()
+        ids = [item["id"] for item in page["items"]]
+        assert len(ids) == min(limit, count - start)
+        cursor = ids[-1] if start + limit < count else None
+        assert page["meta"] == {"total": count, "limit": limit, "next_cursor": cursor}
+        found.extend(ids)
+        params["cursor"] = cursor
+    assert found == sorted(str(item.id) for item in page_members)
+
+
+@pytest.mark.integration
+async def test_offerings_connection_refusal_returns_problem(client, monkeypatch):
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: User("u", "u", ("admin",)))
+    with socket.socket() as reserved:
+        reserved.bind(("127.0.0.1", 0))
+        port = reserved.getsockname()[1]
+        engine = create_async_engine(f"postgresql+asyncpg://127.0.0.1:{port}/test")
+        try:
+            monkeypatch.setattr(app.state, "db_sessions", async_sessionmaker(engine), raising=False)
+            response = await client.get(URL)
+            assert response.status_code == 503
+            assert response.headers["content-type"] == "application/problem+json"
+            assert response.json()["code"] == "schedule_source_unavailable"
+        finally:
+            await engine.dispose()

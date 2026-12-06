@@ -41,7 +41,7 @@ def _lesson_response(lesson: Lesson, *, closed: bool) -> LessonResponse:
     return LessonResponse(**fields.model_dump(), closed=closed)
 
 
-async def _check_scheduled_lesson(
+async def check_scheduled_lesson(
     schedule: ScheduleService | None, entry_id: str, group_id: str, data: LessonCreate
 ) -> None:
     if data.extra or not 1 <= len(entry_id) <= 64 or "\x00" in entry_id:
@@ -99,11 +99,21 @@ class JournalService:
         group_id: str | None,
         teacher_id: UUID | None,
         period_id: UUID | None,
+        limit: int,
+        cursor: UUID | None,
     ) -> OfferingList:
-        items = await self._repository.list_offerings(
-            offering_read_scope(user), group_id=group_id, teacher_id=teacher_id, period_id=period_id
+        items, total = await self._repository.list_offerings(
+            offering_read_scope(user),
+            group_id=group_id,
+            teacher_id=teacher_id,
+            period_id=period_id,
+            limit=limit,
+            cursor=cursor,
         )
-        return OfferingList(items=items, meta=PageMeta(next_cursor=None, total=len(items), limit=50))
+        next_cursor = str(items[limit - 1].id) if len(items) > limit else None
+        return OfferingList(
+            items=items[:limit], meta=PageMeta(next_cursor=next_cursor, total=total, limit=limit)
+        )
 
     async def list_lessons(
         self, user: User, offering_id: UUID, *, date_from: date | None, date_to: date | None
@@ -120,28 +130,39 @@ class JournalService:
 
         return [_lesson_response(lesson, closed=result.closed) for lesson in result.lessons]
 
-    async def create_lesson(
-        self, user: User, offering_id: UUID, data: LessonCreate, schedule: ScheduleService | None
-    ) -> LessonResponse:
+    async def require_writable_group(self, user: User, offering_id: UUID, *, lock: bool) -> str:
         is_methodist = "methodist" in user.roles
         if not is_methodist and "teacher" not in user.roles:
             raise ApiError(403, "insufficient_scope", "Нет прав на создание занятия")
-        offering = await self._repository.get_offering(offering_id)
+        offering = await self._repository.get_offering(offering_id, lock=lock)
         if offering is None:
             raise ApiError(404, "not_found", "Дисциплина журнала не найдена")
         if not is_methodist and _user_id(user) != offering.teacher_id:
             raise ApiError(403, "insufficient_scope", "Нет доступа к дисциплине журнала")
 
+        await self._repository.require_open_offering(offering_id)
+        return offering.group_id
+
+    async def create_lesson(
+        self, user: User, offering_id: UUID, data: LessonCreate, checked_group: str | None
+    ) -> LessonResponse:
+        group_id = await self.require_writable_group(user, offering_id, lock=True)
         entry_id = data.schedule_entry_external_id
-        if entry_id is not None:
-            # Закрытая ведомость запрещает запись независимо от состояния расписания.
-            await self._repository.require_open_offering(offering_id)
-            await _check_scheduled_lesson(schedule, entry_id, offering.group_id, data)
+        if entry_id is not None and group_id != checked_group:
+            raise ApiError(422, "business_rule_violation", "Группа дисциплины изменилась")
+        comment = (data.comment or "").strip()
+        if entry_id is None and not comment:
+            raise ApiError(422, "business_rule_violation", "Для занятия вне расписания требуется обоснование")
 
         actor_id = _audit_actor_id(user)
-        lesson = Lesson(offering_id=offering_id, extra=entry_id is None, **data.model_dump(exclude={"extra"}))
+        lesson = Lesson(
+            offering_id=offering_id, extra=entry_id is None, **data.model_dump(exclude={"extra", "comment"})
+        )
         await self._repository.create_lesson(lesson)
         created = _lesson_response(lesson, closed=False)
+        after = created.model_dump(mode="json", exclude={"closed", "etag"})
+        if comment:
+            after["comment"] = comment
         self._repository.add_audit(
             AuditRecord(
                 entity="lesson",
@@ -149,7 +170,7 @@ class JournalService:
                 action="create",
                 actor_id=actor_id,
                 before=None,
-                after=created.model_dump(mode="json", exclude={"closed", "etag"}),
+                after=after,
                 created_at=datetime.now(UTC),
             )
         )
