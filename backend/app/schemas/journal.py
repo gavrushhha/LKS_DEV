@@ -1,12 +1,21 @@
-"""Схемы API журнала."""
+"""Схемы и операции журнала Т7 и Т8."""
 
 import json
-from datetime import date
+from datetime import date, datetime
+from decimal import Decimal
 from hashlib import sha256
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, BeforeValidator, Field, StrictBool, computed_field, field_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    Field,
+    SkipValidation,
+    StrictBool,
+    computed_field,
+    field_validator,
+)
 from pydantic.json_schema import SkipJsonSchema
 
 from app.schemas.common import PageMeta, Ref
@@ -23,6 +32,8 @@ def _parse_lesson_date(value: object) -> date:
 
 
 LessonDate = Annotated[date, BeforeValidator(_parse_lesson_date)]
+
+
 LessonType = Literal["lecture", "practice", "lab", "seminar", "exam", "consultation"]
 
 
@@ -101,3 +112,64 @@ class LessonResponse(LessonFields):
         fields = self.model_dump(mode="json", exclude={"etag"})
         payload = json.dumps(fields, sort_keys=True, separators=(",", ":"))
         return f'"{sha256(payload.encode("utf-8")).hexdigest()}"'
+
+
+GradeType = Literal["current", "control", "credit", "exam", "coursework"]
+
+
+class GradeResponse(BaseModel):
+    """Оценка в формате контракта журнала."""
+
+    id: UUID
+    offering_id: UUID
+    lesson_id: UUID | None
+    student: Ref
+    value: str
+    grade_type: GradeType
+    weight: float
+    comment: str | None
+    created_at: datetime
+    updated_at: datetime
+    etag: str
+
+
+class GradeBulkItem(BaseModel):
+    """Одна запись массового запроса оценок."""
+
+    student_id: UUID
+    lesson_id: UUID | None = None
+    value: str = Field(max_length=10)
+    grade_type: GradeType
+    weight: Decimal = Decimal("1.0")
+    comment: str | None = Field(default=None, max_length=500)
+
+
+class GradeBulkRequest(BaseModel):
+    """Массовый запрос с ограничением количества записей."""
+
+    items: list[SkipValidation[GradeBulkItem]] = Field(max_length=500)
+
+
+class GradePatchRequest(BaseModel):
+    """Новые значение и комментарий к оценке."""
+
+    value: str = Field(max_length=10)
+    comment: str | None = Field(default=None, max_length=500)
+
+
+class BulkError(BaseModel):
+    """Ошибка отдельной записи массового запроса."""
+
+    index: int
+    code: str
+    message: str
+
+
+class BulkResult(BaseModel):
+    """Результат массовой записи оценок."""
+
+    applied: int = 0
+    created: int = 0
+    updated: int = 0
+    skipped: int = 0
+    errors: list[BulkError] = Field(default_factory=list)

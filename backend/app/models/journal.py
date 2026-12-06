@@ -165,3 +165,18 @@ class AuditRecord(Base):
         JSONB(none_as_null=True).with_variant(JSON(none_as_null=True), "sqlite")
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class BulkRequestRecord(Base):
+    """Сохранённый результат идемпотентного массового запроса."""
+
+    __tablename__ = "bulk_request"
+
+    key: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    actor_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    offering_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    request_hash: Mapped[str] = mapped_column(String(64))
+    result: Mapped[dict[str, object] | None] = mapped_column(
+        JSONB(none_as_null=True).with_variant(JSON(none_as_null=True), "sqlite")
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

@@ -39,12 +39,14 @@ class ApiError(Exception):
         title: str,
         detail: str | None = None,
         errors: list[dict[str, Any]] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         self.status_code = status_code
         self.code = code
         self.title = title
         self.detail = detail
         self.errors = errors or []
+        self.headers = headers or {}
 
 
 def problem_response(
@@ -76,7 +78,7 @@ def problem_response(
 def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(ApiError)
     async def _api_error(request: Request, exc: ApiError) -> JSONResponse:
-        return problem_response(
+        response = problem_response(
             exc.status_code,
             exc.code,
             exc.title,
@@ -84,6 +86,8 @@ def register_exception_handlers(app: FastAPI) -> None:
             exc.errors,
             trace_id=getattr(request.state, "trace_id", None),
         )
+        response.headers.update(exc.headers)
+        return response
 
     @app.exception_handler(StarletteHTTPException)
     async def _http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
