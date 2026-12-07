@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from app.core.errors import ApiError
 from app.models.grading_scale import GradingScale
 from app.models.journal import AuditRecord, Grade, JournalStudent, Offering
+from app.models.outbox import OutboxEvent
 from app.models.schedule_dictionary import ScheduleGroup
 from app.repositories.journal_repository import JournalRepository
 from app.schemas.journal import GradeBulkRequest
@@ -95,6 +96,11 @@ async def test_bulk_replay_and_partial_failure() -> None:
                             offering, actor, key, GradeBulkRequest(items=[]), actor_roles=("teacher",)
                         )
                     assert error.value.status_code == 409
+                events = (await connection.execute(
+                    select(OutboxEvent).where(OutboxEvent.data["student_id"].as_string() == str(student))
+                )).all()
+                assert len(events) == 1
+                assert events[0].event_type == "grade.created"
                 assert await connection.scalar(
                     select(Grade.weight).where(Grade.offering_id == offering)
                 ) == Decimal("99.99")

@@ -1,0 +1,79 @@
+"""Проверки формата событий и подтверждений отправки."""
+
+import json
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
+
+import pytest
+from pamqp.commands import Basic
+from sqlalchemy.dialects import postgresql
+
+from app.events.relay import cloud_event, relay_one
+from app.models.outbox import OutboxEvent
+from scripts.relay_outbox_kafka import send_to_kafka
+from scripts.relay_outbox_rabbitmq import send_to_rabbit
+
+
+def sample_event() -> OutboxEvent:
+    return OutboxEvent(
+        id=uuid4(), event_type="grade.created", subject="grade", data={"value": "5"},
+        occurred_at=datetime(2026, 12, 7, tzinfo=UTC),
+    )
+
+
+async def test_cloud_event_and_broker_confirmation() -> None:
+    event = sample_event()
+    envelope = json.loads(cloud_event(event))
+    assert envelope == {
+        "specversion": "1.0", "id": str(event.id), "source": "/lks/education",
+        "type": "grade.created", "time": "2026-12-07T00:00:00Z", "subject": "grade",
+        "datacontenttype": "application/json", "data": {"value": "5"},
+    }
+    exchange = MagicMock()
+    exchange.publish = AsyncMock(return_value=Basic.Ack())
+    await send_to_rabbit(exchange, event)
+    message = exchange.publish.call_args.args[0]
+    assert message.message_id == str(event.id)
+    assert exchange.publish.call_args.kwargs["mandatory"] is True
+    exchange.publish.return_value = Basic.Nack()
+    with pytest.raises(RuntimeError):
+        await send_to_rabbit(exchange, event)
+    assert message.body == cloud_event(event)
+
+
+async def test_relay_marks_only_after_success_and_uses_skip_locked() -> None:
+    event = sample_event()
+    session = MagicMock()
+    session.scalar = AsyncMock(return_value=event)
+    sessions = MagicMock()
+    sessions.return_value.__aenter__ = AsyncMock(return_value=session)
+    sessions.return_value.__aexit__ = AsyncMock(return_value=False)
+    session.begin.return_value.__aenter__ = AsyncMock()
+    session.begin.return_value.__aexit__ = AsyncMock(return_value=False)
+    send = AsyncMock(side_effect=RuntimeError("failure"))
+    with pytest.raises(RuntimeError):
+        await relay_one(sessions, send)
+    assert event.published_at is None
+    statement = session.scalar.call_args.args[0]
+    assert "FOR UPDATE SKIP LOCKED" in str(statement.compile(dialect=postgresql.dialect()))
+    send.side_effect = None
+    assert await relay_one(sessions, send) is True
+    assert event.published_at is not None
+    assert send.call_args.args[0].id == event.id
+    session.scalar.return_value = None
+    assert await relay_one(sessions, send) is False
+
+
+async def test_kafka_send_waits_for_confirmation_and_preserves_id() -> None:
+    event = sample_event()
+    producer = MagicMock()
+    producer.send_and_wait = AsyncMock()
+    await send_to_kafka(producer, "education", event)
+    args = producer.send_and_wait.await_args
+    assert args.args == ("education", cloud_event(event))
+    assert args.kwargs["key"] == str(event.id).encode()
+    assert args.kwargs["headers"] == [("content-type", b"application/cloudevents+json")]
+    producer.send_and_wait.side_effect = TimeoutError
+    with pytest.raises(TimeoutError):
+        await send_to_kafka(producer, "education", event)

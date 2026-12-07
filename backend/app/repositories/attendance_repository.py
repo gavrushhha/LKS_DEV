@@ -7,6 +7,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ApiError
+from app.events.outbox import publish
+from app.events.types import ATTENDANCE_MARKED
 from app.models.journal import Attendance, AuditRecord, Lesson, Offering, Statement
 from app.repositories.bulk_idempotency import reserve_bulk_request
 from app.schemas.attendance import AttendanceBulkItem
@@ -112,6 +114,9 @@ class AttendanceRepository:
                         created_at=now,
                     )
                 )
+                await publish(self._session, ATTENDANCE_MARKED, str(mark.id), {
+                    "lesson_id": str(lesson_id), "student_id": str(item.student_id), "status": item.status,
+                })
                 result.applied += 1
                 result.created += int(created)
                 result.updated += int(not created)

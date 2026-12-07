@@ -61,7 +61,9 @@ def test_migrations_create_expected_columns_and_are_reversible():
     config = Config(str(BACKEND / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND / "migrations"))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["20261206_03"]
+    assert scripts.get_heads() == ["20261207_01"]
+    eighth = load_revision("20261207_01_outbox.py")
+    assert eighth.down_revision == "20261206_03"
 
     first = load_revision("20261127_01_schedule_snapshot.py")
     second = load_revision("7b44e6b809df_add_grading_scales.py")
