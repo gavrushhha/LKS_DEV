@@ -22,6 +22,8 @@ from app.domain.rules import (
     statement_is_locked,
     within_grade_edit_window,
 )
+from app.events.outbox import publish
+from app.events.types import GRADE_CREATED, GRADE_UPDATED, LESSON_CREATED
 from app.integrations.access import AccessClient
 from app.models.base import Base
 from app.models.grading_scale import GradingScale
@@ -268,6 +270,10 @@ class JournalRepository:
 
         self._session.add(lesson)
         await self._session.flush()
+        await publish(self._session, LESSON_CREATED, str(lesson.id), {
+            "lesson_id": str(lesson.id), "offering_id": str(lesson.offering_id),
+            "date": lesson.date.isoformat(),
+        })
 
     def update_lesson(self, lesson: Lesson, changes: dict[str, str]) -> None:
         """Сохранить правки в транзакции, которая блокирует занятие."""
@@ -427,6 +433,10 @@ class JournalRepository:
                 created_at=next_version_time,
             )
         )
+        await publish(self._session, GRADE_UPDATED, str(grade.id), {
+            "grade_id": str(grade.id), "before": before,
+            "after": {"value": value, "comment": new_comment}, "actor_id": str(actor_id),
+        })
         await self._session.flush()
         return grade
 
@@ -484,7 +494,10 @@ class JournalRepository:
                 created_at=grade.updated_at,
             )
         )
-        # TODO(T13.1): добавить grade.updated в transactional outbox той же транзакции.
+        await publish(self._session, GRADE_UPDATED, str(grade.id), {
+            "grade_id": str(grade.id), "before": before,
+            "after": {"deleted_at": now.isoformat(), "reason": reason}, "actor_id": str(actor_id),
+        })
         await self._session.flush()
 
     async def bulk_create_grades(
@@ -663,6 +676,11 @@ class JournalRepository:
                             created_at=existing.updated_at,
                         )
                     )
+                    await publish(self._session, GRADE_UPDATED, str(existing.id), {
+                        "grade_id": str(existing.id), "before": before,
+                        "after": {"value": item.value, "weight": str(item.weight), "comment": item.comment},
+                        "actor_id": str(actor_id),
+                    })
                     result.applied += 1
                     result.updated += 1
                     continue
@@ -691,6 +709,9 @@ class JournalRepository:
                     created_at=now,
                 )
                 self._session.add_all([grade, audit])
+                await publish(self._session, GRADE_CREATED, str(grade_id), {
+                    "grade_id": str(grade_id), "student_id": str(item.student_id), "value": item.value,
+                })
                 grades[grade_key] = grade
                 result.applied += 1
                 result.created += 1

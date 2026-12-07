@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.schedule_cache import ScheduleCache
+from app.models.outbox import OutboxEvent
 from app.models.schedule_snapshot import (
     ActiveScheduleSnapshot,
     ScheduleSnapshot,
@@ -48,6 +49,9 @@ class _CacheSyncSession:
 
     def add(self, value):
         self.db.add(value)
+
+    def add_all(self, values):
+        self.db.add_all(values)
 
     async def run_sync(self, function, *args):
         return function(self.db, *args)
@@ -90,6 +94,7 @@ def db():
         SnapshotEntryDiscipline.__table__,
         SnapshotEntryAcademicGroup.__table__,
         ActiveScheduleSnapshot.__table__,
+        OutboxEvent.__table__,
     ):
         table.create(engine)
     with Session(engine) as session:
@@ -190,12 +195,21 @@ async def test_sync_reads_source_and_publishes_in_one_transaction(db):
         async def run_sync(self, function, *args):
             return function(db, *args)
 
+        async def scalar(self, statement):
+            return db.scalar(statement)
+
+        def add_all(self, values):
+            db.add_all(values)
+
     reader = AsyncMock(spec=TandemScheduleReader)
     reader.fetch.return_value = [row()]
     result = await sync_schedule_snapshot(
         reader, AsyncSessionAdapter(), "group", 1, date(2026, 12, 7), date(2026, 12, 7)
     )
     assert str(db.get(ActiveScheduleSnapshot, "group:1:2026-12-07:2026-12-07").snapshot_id) == result
+    event = db.query(OutboxEvent).one()
+    assert event.subject == result and event.event_type == "schedule.sync.completed"
+    assert event.data == {"mode": "snapshot", "rows": 1, "lag_seconds": None}
     assert db.query(SnapshotEntryTeacher).one().teacher_id == "501"
     assert {room.room_id for room in db.query(SnapshotEntryRoom).all()} == {"601", "602"}
     assert db.query(SnapshotEntryStudyGroup).one().study_group_id == "701"
@@ -225,6 +239,9 @@ async def test_all_schedule_pages_publish_only_after_last_page(db, monkeypatch):
         def add(self, value):
             db.add(value)
 
+        def add_all(self, values):
+            db.add_all(values)
+
         @asynccontextmanager
         async def begin(self):
             with db.begin():
@@ -239,6 +256,9 @@ async def test_all_schedule_pages_publish_only_after_last_page(db, monkeypatch):
         async def scalar(self, statement):
             return db.scalar(statement)
 
+        async def flush(self):
+            db.flush()
+
     monkeypatch.setattr("app.services.snapshot_sync._LIMIT", 2)
     reader = AsyncMock(spec=TandemScheduleReader)
     reader.fetch_all_consistent_page.side_effect = [
@@ -250,6 +270,9 @@ async def test_all_schedule_pages_publish_only_after_last_page(db, monkeypatch):
     )
     active = db.get(ActiveScheduleSnapshot, "all:2026-12-07:2026-12-07")
     assert str(active.snapshot_id) == result
+    event = db.query(OutboxEvent).one()
+    assert event.event_type == "schedule.sync.completed"
+    assert event.data == {"mode": "snapshot", "rows": 3, "lag_seconds": None}
     assert db.query(SnapshotScheduleEntry).count() == 3
     assert db.query(SnapshotEntryAcademicGroup).count() == 3
     assert reader.fetch_all_consistent_page.await_args_list[1].kwargs["after_id"] == 124
@@ -261,6 +284,9 @@ async def test_all_schedule_failure_keeps_previous_snapshot(db, monkeypatch):
     class AsyncSessionAdapter:
         def add(self, value):
             db.add(value)
+
+        def add_all(self, values):
+            db.add_all(values)
 
         @asynccontextmanager
         async def begin(self):
@@ -308,6 +334,9 @@ async def test_cancelled_all_schedule_sync_marks_snapshot_failed_and_reraises(db
 
         def add(self, value):
             db.add(value)
+
+        def add_all(self, values):
+            db.add_all(values)
 
         @asynccontextmanager
         async def begin(self):
@@ -474,6 +503,9 @@ async def test_older_all_schedule_sync_does_not_overwrite_newer_active_snapshot(
         def add(self, value):
             db.add(value)
 
+        def add_all(self, values):
+            db.add_all(values)
+
         @asynccontextmanager
         async def begin(self):
             with db.begin():
@@ -484,6 +516,12 @@ async def test_older_all_schedule_sync_does_not_overwrite_newer_active_snapshot(
 
         async def get(self, model, key):
             return db.get(model, key)
+
+        async def flush(self):
+            db.flush()
+
+        async def scalar(self, statement):
+            return db.scalar(statement)
 
     day = date(2026, 12, 7)
     scope = f"all:{day.isoformat()}:{day.isoformat()}"
@@ -513,6 +551,9 @@ async def test_older_all_schedule_sync_does_not_overwrite_newer_active_snapshot(
 
     assert older_id != newer_id
     assert str(db.get(ActiveScheduleSnapshot, scope).snapshot_id) == newer_id
+    events = db.query(OutboxEvent).all()
+    assert len(events) == 1
+    assert events[0].subject == newer_id
 
 
 @pytest.mark.parametrize("fails", [False, True])
