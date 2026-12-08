@@ -31,6 +31,7 @@ from app.core.schedule_cache import ScheduleCache
 from app.core.schedule_snapshot_store import RedisScheduleSnapshotStore
 from app.core.schedule_source_status_store import RedisScheduleSourceStatusStore
 from app.integrations.access import AccessClient
+from app.integrations.access_stub import StubAccessProvider
 from app.models.journal import AttendanceBulkRequestRecord, BulkRequestRecord
 from app.repositories.dictionary_repository import DictionaryRepository
 from app.repositories.lks_dictionaries import LksDictionarySource
@@ -100,7 +101,12 @@ async def _maintain_bulk_results(sessions: async_sessionmaker[AsyncSession]) -> 
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Открыть общие ресурсы приложения и освободить их при остановке."""
     logger.info("app_started", env=settings.app_env, tandem_mode=settings.tandem_mode)
-    app.state.access_client = AccessClient()
+    stub = (
+        StubAccessProvider.from_file(settings.access_stub_policy_file, environment=settings.app_env)
+        if settings.access_stub_policy_file
+        else None
+    )
+    app.state.access_stub = stub
     app.state.rabbitmq = None
     app.state.rabbitmq_lock = asyncio.Lock()
     app.state.db = create_lks_engine(settings.lks_db_dsn.get_secret_value())
@@ -125,6 +131,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         socket_connect_timeout=0.5,
         socket_timeout=0.5,
         retry=Retry(NoBackoff(), 0),
+    )
+    app.state.access_client = AccessClient(
+        stub,
+        app.state.redis,
+        namespace=f"{settings.app_env}:stub:{stub.namespace}" if stub else "unconfigured",
     )
     app.state.dictionary_service = DictionaryService(
         DictionaryRepository(

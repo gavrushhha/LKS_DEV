@@ -55,12 +55,15 @@ class Settings(BaseSettings):
 
     identity_jwks_url: str = ""
     access_base_url: str = ""
+    access_stub_policy_file: str = ""
     files_base_url: str = ""
 
     allowed_period_days: int = Field(default=92, description="Максимальный период выборки расписания")
 
     @model_validator(mode="after")
     def validate_environment(self) -> "Settings":
+        if self.access_stub_policy_file and self.app_env != "dev":
+            raise ValueError("ACCESS_STUB_POLICY_FILE разрешён только для dev")
         if self.app_env in {"stage", "prod"}:
             dsn = self.lks_db_dsn.get_secret_value()
             if not dsn or "localhost" in dsn or ":lks@" in dsn:

@@ -1,0 +1,96 @@
+"""Явно включаемые серверные пользователи и права для разработки."""
+
+from hashlib import sha256
+from pathlib import Path
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.core.deps import User
+from app.core.errors import ApiError
+
+
+class StubPrincipal(BaseModel):
+    """Доверенный тестовый пользователь из серверного файла."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    id: UUID
+    login: str
+    roles: tuple[Literal["student", "teacher", "parent", "curator", "methodist", "admin"], ...]
+    group_ids: tuple[str, ...] = ()
+    child_ids: tuple[UUID, ...] = ()
+    child_group_ids: tuple[str, ...] = ()
+
+
+class StubGrant(BaseModel):
+    """Разрешение конкретному пользователю на ресурс и действия."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    user_id: UUID
+    resource: Literal["offering", "group"]
+    resource_id: str
+    actions: tuple[Literal["read", "write"], ...]
+
+
+class StubPolicy(BaseModel):
+    """Политика разработки с хэшами токенов и составом учебных групп."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    principals: tuple[StubPrincipal, ...]
+    token_hashes: dict[str, UUID]
+    grants: tuple[StubGrant, ...] = ()
+    memberships: dict[str, tuple[UUID, ...]] = Field(default_factory=dict)
+
+
+class StubAccessProvider:
+    """Локальный заменяемый источник решений без неявных разрешений."""
+
+    def __init__(self, policy: StubPolicy) -> None:
+        """Принять проверенную серверную политику."""
+        self.policy = policy
+        identities = [principal.id for principal in policy.principals]
+        if len(set(identities)) != len(identities) or not set(policy.token_hashes.values()) <= set(
+            identities
+        ):
+            raise ValueError("Неоднозначные или неизвестные пользователи политики")
+        if any(
+            len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest)
+            for digest in policy.token_hashes
+        ):
+            raise ValueError("Ожидается SHA-256 токена в нижнем регистре")
+        self.namespace = sha256(policy.model_dump_json().encode()).hexdigest()
+
+    @classmethod
+    def from_file(cls, path: str, *, environment: str) -> "StubAccessProvider":
+        """Загрузить политику только в среде разработки."""
+        if environment != "dev":
+            raise ValueError("Заглушка прав разрешена только в dev")
+        return cls(StubPolicy.model_validate_json(Path(path).read_text(encoding="utf-8")))
+
+    def authenticate(self, token: str) -> User:
+        """Подтвердить тестовый токен по серверному SHA-256 без разбора клиентских ролей."""
+        user_id = self.policy.token_hashes.get(sha256(token.encode()).hexdigest())
+        principal = next((p for p in self.policy.principals if p.id == user_id), None)
+        if principal is None:
+            raise ApiError(401, "unauthorized", "Недействительный токен")
+        return User(
+            id=str(principal.id),
+            login=principal.login,
+            roles=principal.roles,
+            schedule_group_ids=principal.group_ids,
+            schedule_child_ids=tuple(map(str, principal.child_ids)),
+            journal_child_group_ids=principal.child_group_ids,
+        )
+
+    async def has_access(self, user_id: str, resource: str, resource_id: str, action: str) -> bool:
+        """Получить явное разрешение или подтвердить членство студента в группе."""
+        if resource == "group" and action == "member":
+            return user_id in tuple(map(str, self.policy.memberships.get(resource_id, ())))
+        return any(
+            str(grant.user_id) == user_id
+            and grant.resource == resource
+            and grant.resource_id in (resource_id, "*")
+            and action in grant.actions
+            for grant in self.policy.grants
+        )
