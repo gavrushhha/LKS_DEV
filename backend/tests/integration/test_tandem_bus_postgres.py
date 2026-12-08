@@ -259,7 +259,7 @@ async def test_attendance_api_replay_and_soft_delete_preserve_remote_grade(db, c
         assert response.json()["created"] == 1
     entity = "trJournalGroupEventStudentResult"
     reference = {"eventID": str(uuid4()), "studentID": str(uuid4())}
-    existing = {"id": str(uuid4()), "gradeAsLong": 5, **reference}
+    existing = {"id": str(uuid4()), "gradeAsLong": "5", **reference}
     path = tmp_path / "pairs.json"
     path.write_text(
         json.dumps(
@@ -289,7 +289,7 @@ async def test_attendance_api_replay_and_soft_delete_preserve_remote_grade(db, c
         if op != "retrieve":
             assert op == "update"
             record = json.loads(request.content)["request"]["body"]["entityList"][0][entity]
-            assert record["id"] == existing["id"] and record["gradeAsLong"] == 5
+            assert record["id"] == existing["id"] and record["gradeAsLong"] == "5"
             applied.append(record["absent"])
             existing.update(record)
         return httpx.Response(
@@ -318,4 +318,4 @@ async def test_attendance_api_replay_and_soft_delete_preserve_remote_grade(db, c
         )
         assert await deliver_one(sessions, bus) == "delivered"
         assert await deliver_one(sessions, bus) == "idle"
-    assert applied == [True, None]
+    assert applied == ["1", ""]

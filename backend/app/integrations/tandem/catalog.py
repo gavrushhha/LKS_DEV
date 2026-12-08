@@ -2,12 +2,13 @@
 
 import math
 from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from pathlib import Path
 
 from pydantic import TypeAdapter
 
-from app.integrations.tandem.client import BusError
+from app.integrations.tandem import BusError
 
 
 @lru_cache(maxsize=1)
@@ -57,3 +58,54 @@ def validate_field(entity: str, attribute: str, value: object) -> None:
     kind = writable_catalog().get(entity, {}).get(attribute)
     if kind is None or not _matches_type(value, kind):
         raise BusError("Значение локальной записи несовместимо с типом поля НСИ")
+
+
+_NUMERIC_FLAGS = {"boolean", "integer", "long", "double"}
+
+
+def encode_fields(entity: str, fields: dict[str, object]) -> dict[str, object]:
+    """Представить числа и логические поля строками для REST-адаптера НСИ."""
+    result = fields.copy()
+    types = writable_catalog().get(entity, {})
+    for key, value in fields.items():
+        kind = types.get(key)
+        if kind not in _NUMERIC_FLAGS:
+            continue
+        validate_field(entity, key, value)
+        if value is None:
+            result[key] = ""
+        elif kind == "boolean":
+            result[key] = "1" if value else "0"
+        else:
+            result[key] = str(value)
+    return result
+
+
+def decode_fields(entity: str, fields: dict[str, object]) -> dict[str, object]:
+    """Вернуть типы доменной модели для сверки текущей записи и повторной доставки."""
+    result = fields.copy()
+    types = writable_catalog().get(entity, {})
+    for key, wire in fields.items():
+        kind = types.get(key)
+        if kind not in _NUMERIC_FLAGS:
+            continue
+        value: object = wire
+        if isinstance(wire, str):
+            try:
+                if wire == "":
+                    value = None
+                elif kind == "boolean":
+                    value = {"0": False, "1": True, "false": False, "true": True}[wire.lower()]
+                elif kind == "double":
+                    number = float(wire)
+                    # Полное обновление возвращает и чужие поля: потеря точности недопустима.
+                    if Decimal(str(number)) != Decimal(wire):
+                        raise ValueError
+                    value = number
+                else:
+                    value = int(wire)
+            except (ValueError, KeyError, InvalidOperation):
+                raise BusError("Некорректное числовое или логическое поле ответа НСИ") from None
+        validate_field(entity, key, value)
+        result[key] = value
+    return result

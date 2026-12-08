@@ -7,11 +7,10 @@ from uuid import UUID, uuid4
 
 import httpx
 
+from app.integrations.tandem import BusError as BusError
+from app.integrations.tandem.catalog import decode_fields, encode_fields
+
 type Operation = Literal["insert", "update", "delete"]
-
-
-class BusError(Exception):
-    """Ошибка доставки, пригодная для журнала без персональных данных или секретов."""
 
 
 @dataclass(frozen=True)
@@ -101,7 +100,7 @@ class TandemBusClient:
             record = items[0][entity]
             if not isinstance(record, dict) or UUID(record["id"]) != record_id:
                 raise ValueError
-            return {k: v for k, v in record.items() if k != "id"}
+            return decode_fields(entity, {k: v for k, v in record.items() if k != "id"})
         except (ValueError, TypeError, KeyError, AttributeError):
             raise BusError("Ответ шины не подтверждает запрошенную запись") from None
 
@@ -123,7 +122,8 @@ class TandemBusClient:
             or (operation == "delete" and fields)
         ):
             raise BusError("Некорректная операция или поля записи Тандема")
-        response = await self._exchange(operation, message_id, entity, {"id": str(record_id), **fields})
+        record = {"id": str(record_id), **encode_fields(entity, fields)}
+        response = await self._exchange(operation, message_id, entity, record)
         if operation == "delete":
             return
         if self._record(response, entity, record_id) is None:

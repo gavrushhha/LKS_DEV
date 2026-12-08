@@ -39,10 +39,11 @@ async def test_json_protocol_and_acknowledgment(operation):
             "representation": "COMPLETE",
             "messageId": str(message_id) if operation != "retrieve" else packet["header"]["messageId"],
         }
-        assert packet["body"]["entityList"] == [{ENTITY: {"id": str(record_id), **fields}}]
+        wire_fields = {"absent": "1"} if fields else {}
+        assert packet["body"]["entityList"] == [{ENTITY: {"id": str(record_id), **wire_fields}}]
         reply = {"header": {"messageId": str(reply_id)}}
         if operation != "delete":
-            reply["body"] = {"entityList": [{ENTITY: {"id": str(record_id), "absent": True}}]}
+            reply["body"] = {"entityList": [{ENTITY: {"id": str(record_id), "absent": "1"}}]}
         return httpx.Response(200, json={"response": reply})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
@@ -116,3 +117,82 @@ async def test_transport_failure_is_retryable_and_sanitized():
         with pytest.raises(BusError, match="ReadTimeout") as error:
             await _client(http).send(uuid4(), "delete", ENTITY, uuid4(), {})
     assert "private" not in str(error.value)
+
+
+async def test_observed_portfolio_kind_roundtrip_preserves_field_types():
+    entity = "lksStudentPortfolioElementKind"
+    target = uuid4()
+    original = {"isUsed": False, "priority": 1000, "name": "Пример", "iD": "0007"}
+    encoded = {"isUsed": "0", "priority": "1000", "name": "Пример", "iD": "0007"}
+
+    def handler(request):
+        packet = json.loads(request.content)["request"]["body"]["entityList"]
+        if request.url.path.endswith("/insert"):
+            assert packet == [{entity: {"id": str(target), **encoded}}]
+        else:
+            assert packet == [{entity: {"id": str(target)}}]
+        return httpx.Response(
+            200,
+            json={
+                "response": {
+                    "header": {"messageId": str(uuid4())},
+                    "body": {
+                        "entityList": [
+                            {
+                                entity: {
+                                    "id": str(target),
+                                    **encoded,
+                                }
+                            }
+                        ]
+                    },
+                }
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        client = _client(http)
+        await client.send(uuid4(), "insert", entity, target, original)
+        assert await client.retrieve(entity, target) == original
+
+
+@pytest.mark.parametrize("value", [None, -3, 0, 2**63 - 1])
+async def test_nullable_long_uses_the_scalar_wire_format(value):
+    target = uuid4()
+
+    def handler(request):
+        record = json.loads(request.content)["request"]["body"]["entityList"][0]
+        wire = "" if value is None else str(value)
+        if request.url.path.endswith("/update"):
+            assert record[ENTITY]["gradeAsLong"] == wire
+        return httpx.Response(
+            200,
+            json={
+                "response": {
+                    "header": {"messageId": str(uuid4())},
+                    "body": {"entityList": [{ENTITY: {"id": str(target), "gradeAsLong": wire}}]},
+                }
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        client = _client(http)
+        await client.send(uuid4(), "update", ENTITY, target, {"gradeAsLong": value})
+        assert await client.retrieve(ENTITY, target) == {"gradeAsLong": value}
+
+
+@pytest.mark.parametrize("field", [{"absent": "maybe"}, {"gradeAsLong": str(2**63)}])
+async def test_invalid_remote_scalar_stops_the_full_record_update(field):
+    target = uuid4()
+    reply = {
+        "response": {
+            "header": {"messageId": str(uuid4())},
+            "body": {
+                "entityList": [{ENTITY: {"id": str(target), **field}}],
+            },
+        }
+    }
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=reply))
+    async with httpx.AsyncClient(transport=transport) as http:
+        with pytest.raises(BusError):
+            await _client(http).retrieve(ENTITY, target)
