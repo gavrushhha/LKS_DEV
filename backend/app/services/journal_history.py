@@ -105,7 +105,16 @@ class JournalHistoryService:
         if not set(roles) & {"methodist", "admin"} and not (
             "teacher" in roles and user.id == str(resource.teacher_id)
         ):
-            groups = frozenset(user.schedule_group_ids)
+            allowed = {resource.group_id}
+            assigned = frozenset(user.schedule_group_ids) - allowed
+            if assigned:
+                historical = await self._repository.historical_groups(
+                    offering_id, current_group=resource.group_id, assigned_groups=assigned
+                )
+                for group in historical:
+                    if await self._access.can_read_group(user, group):
+                        allowed.add(group)
+            groups = frozenset(allowed)
         rows = await self._repository.page(
             offering_id, filters, current_group=resource.group_id, allowed_groups=groups, position=position
         )

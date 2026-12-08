@@ -353,6 +353,31 @@ async def test_history_role_matrix(client, history_data, monkeypatch, role, stat
             assert str(h.records["old_group"].id) not in {row["id"] for row in response.json()}
 
 
+@pytest.mark.parametrize("allow_historical", [False, True])
+async def test_curator_checks_historical_group_permission_before_pagination(
+    client, history_data, monkeypatch, allow_historical
+):
+    """Ограничить выдачу группами, на которые сервис прав дал отдельное разрешение."""
+    h = history_data
+    curator_id = str(uuid4())
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_current_user,
+        lambda: User(curator_id, "curator", ("curator",), schedule_group_ids=(h.group, h.other_group)),
+    )
+
+    async def decide(_user_id, resource, resource_id, _action):
+        return allow_historical if resource == "group" and resource_id == h.other_group else True
+
+    h.provider.has_access.side_effect = decide
+    response = await client.get(h.path, params={"student_id": str(h.other_student), "limit": 1})
+    assert response.status_code == 200
+    expected = [str(h.records["old_group"].id)] if allow_historical else []
+    assert [row["id"] for row in response.json()] == expected
+    assert "X-Next-Cursor" not in response.headers
+    h.provider.has_access.assert_any_await(curator_id, "group", h.other_group, "read")
+
+
 async def test_ownership_group_denial_and_dependency_failure(client, history_data, monkeypatch):
     """Не разрешать чужую дисциплину по дополнительной студенческой роли или отказу access."""
     h = history_data
