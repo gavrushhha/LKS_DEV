@@ -54,7 +54,7 @@ class AttendanceService:
         if allowed is not True:
             raise ApiError(503, "access_unavailable", "Не получено решение о доступе")
         if self._authorizer is not None:
-            await self._authorizer.require(user, offering_id, "write")
+            await self._authorizer.require(user, offering_id, "write", missing_code="offering_not_found")
         payload = json.dumps(
             request.model_dump(mode="json", warnings=False),
             sort_keys=True,

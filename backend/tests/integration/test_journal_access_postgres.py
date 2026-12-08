@@ -217,3 +217,77 @@ async def test_changed_policy_blocks_idempotent_replay_without_writes(client, re
             )
             == 1
         )
+
+
+@pytest.mark.parametrize("operation", ["create_lesson", "patch_grade", "delete_grade", "bulk_grades"])
+async def test_denied_group_blocks_every_other_writer(client, resource_journal, operation):
+    """Отклонить запись каждого вида без разрешения на группу и без побочных изменений."""
+    sessions, redis, policy, offering, _, _, student, users = resource_journal
+    headers = {"Authorization": "Bearer test-teacher"}
+    path = f"/api/v1/journal/offerings/{offering}"
+    grades = (await client.get(path + "/grades", headers=headers)).json()
+    grade = grades[0]
+    revoked = policy.model_copy(
+        update={
+            "grants": tuple(
+                grant
+                for grant in policy.grants
+                if not (grant.user_id == users["teacher"] and grant.resource == "group")
+            )
+        }
+    )
+    stub = StubAccessProvider(revoked)
+    app.state.access_client = AccessClient(stub, redis, namespace=f"test:{stub.namespace}")
+    if operation == "create_lesson":
+        response = await client.post(
+            path + "/lessons",
+            headers=headers,
+            json={
+                "date": date.today().isoformat(),
+                "pair_number": 2,
+                "lesson_type": "practice",
+                "comment": "Дополнительное занятие",
+            },
+        )
+    elif operation == "bulk_grades":
+        response = await client.post(
+            path + "/grades:bulk",
+            headers=headers,
+            json={"items": [{"student_id": str(student), "value": "4", "grade_type": "exam"}]},
+        )
+    elif operation == "patch_grade":
+        response = await client.patch(
+            f"/api/v1/journal/grades/{grade['id']}",
+            headers={**headers, "If-Match": grade["etag"]},
+            json={"value": "4", "comment": "Проверка отказа в изменении"},
+        )
+    else:
+        response = await client.delete(
+            f"/api/v1/journal/grades/{grade['id']}",
+            headers=headers,
+            params={"reason": "Проверка отказа в удалении"},
+        )
+    assert response.status_code == 403, response.text
+    async with sessions() as session:
+        rows = (await session.scalars(select(Grade).where(Grade.offering_id == offering))).all()
+        assert len(rows) == 2 and all(row.value == "5" and row.deleted_at is None for row in rows)
+        assert (
+            await session.scalar(
+                select(func.count()).select_from(Lesson).where(Lesson.offering_id == offering)
+            )
+            == 1
+        )
+        assert (
+            await session.scalar(
+                select(func.count()).select_from(AuditRecord).where(AuditRecord.actor_id == users["teacher"])
+            )
+            == 0
+        )
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(AttendanceBulkRequestRecord)
+                .where(AttendanceBulkRequestRecord.offering_id == offering)
+            )
+            == 0
+        )

@@ -141,6 +141,7 @@ class JournalService:
         limit: int,
         cursor: UUID | None,
     ) -> OfferingList:
+        """Получить страницу разрешённых дисциплин с корректным общим количеством."""
         scope = offering_read_scope(user)
         if self._access is not None:
             scope = await self._access.read_scope(user, scope)
@@ -160,6 +161,7 @@ class JournalService:
     async def list_lessons(
         self, user: User, offering_id: UUID, *, date_from: date | None, date_to: date | None
     ) -> list[LessonResponse]:
+        """Прочитать занятия дисциплины после серверной проверки прав."""
         scope = offering_read_scope(user)
         if self._access is not None:
             await self._access.require(user, offering_id, "read")
@@ -175,6 +177,7 @@ class JournalService:
         return [_lesson_response(lesson, closed=result.closed) for lesson in result.lessons]
 
     async def require_writable_group(self, user: User, offering_id: UUID, *, lock: bool) -> str:
+        """Подтвердить доступ к дисциплине и вернуть её группу."""
         is_methodist = "methodist" in user.roles
         if not is_methodist and "teacher" not in user.roles:
             raise ApiError(403, "insufficient_scope", "Нет прав на создание занятия")
@@ -193,6 +196,7 @@ class JournalService:
     async def create_lesson(
         self, user: User, offering_id: UUID, data: LessonCreate, checked_group: str | None
     ) -> LessonResponse:
+        """Создать занятие с проверкой группы, расписания и прав автора."""
         group_id = await self.require_writable_group(user, offering_id, lock=True)
         entry_id = data.schedule_entry_external_id
         if entry_id is not None and group_id != checked_group:
@@ -226,6 +230,7 @@ class JournalService:
     async def patch_lesson(
         self, user: User, lesson_id: UUID, data: LessonPatch, if_match: str
     ) -> LessonResponse:
+        """Изменить занятие после проверки ресурса, срока и версии."""
         is_methodist = "methodist" in user.roles
         if not is_methodist and "teacher" not in user.roles:
             raise ApiError(403, "insufficient_scope", "Нет прав на редактирование занятия")
@@ -313,7 +318,9 @@ class JournalService:
         """Изменить оценку и подготовить ответ в одной транзакции."""
         async with self._repository.transaction():
             if self._access is not None:
-                await self._access.require(actor, grade_id, "write", kind="grade")
+                await self._access.require(
+                    actor, grade_id, "write", kind="grade", missing_code="grade_not_found"
+                )
             grade = await self._repository.patch_grade(
                 grade_id,
                 grade_actor_id(actor),
@@ -337,7 +344,9 @@ class JournalService:
             )
         async with self._repository.transaction():
             if self._access is not None:
-                await self._access.require(actor, grade_id, "write", kind="grade")
+                await self._access.require(
+                    actor, grade_id, "write", kind="grade", missing_code="grade_not_found"
+                )
             await self._repository.delete_grade(grade_id, grade_actor_id(actor), actor.roles, reason)
 
     async def bulk_create_grades(
@@ -351,7 +360,9 @@ class JournalService:
     ) -> BulkResult:
         """Проверить отдельные записи и передать сохранение в репозиторий."""
         if self._access is not None:
-            await self._access.require(User(str(actor_id), "", actor_roles), offering_id, "write")
+            await self._access.require(
+                User(str(actor_id), "", actor_roles), offering_id, "write", missing_code="offering_not_found"
+            )
         payload = json.dumps(
             request.model_dump(mode="json", warnings=False),
             sort_keys=True,
