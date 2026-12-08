@@ -34,7 +34,7 @@ class StubGrant(BaseModel):
 
 
 class StubPolicy(BaseModel):
-    """Политика разработки с хэшами токенов и составом учебных групп."""
+    """Политика разработки с хэшами токенов и ресурсными разрешениями."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
     principals: tuple[StubPrincipal, ...]

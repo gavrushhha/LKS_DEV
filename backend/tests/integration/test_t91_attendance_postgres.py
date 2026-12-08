@@ -1,8 +1,10 @@
 """Реальные транзакции, API и гонки посещаемости на отдельной PostgreSQL."""
 
 import asyncio
+import json
 import os
 from datetime import UTC, date, datetime, timedelta
+from hashlib import sha256
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
@@ -492,7 +494,12 @@ async def test_api_privileged_roles_still_require_external_resource_access(stand
         )
     assert response.status_code == 200, response.text
     assert response.json()["created"] == 1
-    app.state.access_client.has_access.assert_awaited_once_with(actor.id, "offering", str(offering), "write")
+    async with sessions() as session:
+        group_id = await session.scalar(select(Offering.group_id).where(Offering.id == offering))
+    assert {call.args for call in app.state.access_client.has_access.await_args_list} == {
+        (actor.id, "offering", str(offering), "write"),
+        (actor.id, "group", group_id, "write"),
+    }
 
 
 @pytest.mark.parametrize("revoke", ["resource", "owner"])
@@ -552,20 +559,34 @@ async def test_waiting_request_observes_new_teacher_after_lock_release(stand):
 
 
 @pytest.mark.parametrize(
-    ("env", "access_url", "status", "code"),
+    ("env", "access_url", "stub_enabled", "status", "code"),
     [
-        ("dev", "", 200, None),
-        ("dev", "http://test", 503, "access_unavailable"),
-        ("stage", "", 503, "authentication_unavailable"),
-        ("prod", "", 503, "authentication_unavailable"),
+        ("dev", "", True, 200, None),
+        ("dev", "", False, 503, "access_unavailable"),
+        ("dev", "http://test", False, 503, "access_unavailable"),
+        ("stage", "", False, 503, "authentication_unavailable"),
+        ("prod", "", False, 503, "authentication_unavailable"),
     ],
 )
 async def test_http_attendance_with_application_dependencies(
-    client, journal_data, monkeypatch, env, access_url, status, code
+    client, journal_data, monkeypatch, tmp_path, env, access_url, stub_enabled, status, code
 ):
     sessions, offering, lesson, _, _ = journal_data
     monkeypatch.setattr(settings, "app_env", env)
     monkeypatch.setattr(settings, "access_base_url", access_url)
+    monkeypatch.setattr(settings, "access_stub_policy_file", "")
+    if stub_enabled:
+        policy = {
+            "principals": [{"id": str(UUID(int=0)), "login": "test-methodist", "roles": ["methodist"]}],
+            "token_hashes": {sha256(b"local").hexdigest(): str(UUID(int=0))},
+            "grants": [
+                {"user_id": str(UUID(int=0)), "resource": resource, "resource_id": "*", "actions": ["write"]}
+                for resource in ("offering", "group")
+            ],
+        }
+        policy_file = tmp_path / "access.json"
+        policy_file.write_text(json.dumps(policy), encoding="utf-8")
+        monkeypatch.setattr(settings, "access_stub_policy_file", str(policy_file))
     monkeypatch.setattr(settings, "lks_db_dsn", SecretStr(os.environ["LKS_T91_TEST_DSN"]))
     student, key = uuid4(), uuid4()
     async with lifespan(app):

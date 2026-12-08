@@ -116,6 +116,9 @@ async def test_grade_workflow(journal_http, monkeypatch):
     ]:
         monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: user)  # noqa: B023
         response = await client.get(route)
+        if not visible:
+            assert response.status_code == 403, response.text
+            continue
         assert response.status_code == 200, response.text
         assert {g["student"]["id"] for g in response.json()} == {str(s) for s in visible}
         for requested in (a, b):

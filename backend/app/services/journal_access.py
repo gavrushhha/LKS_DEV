@@ -38,6 +38,7 @@ class JournalAccess:
         action: Literal["read", "write"],
         *,
         kind: Literal["offering", "lesson", "grade"] = "offering",
+        missing_code: str = "not_found",
     ) -> JournalResource:
         """Проверить роль и получить дисциплину по серверной связи ресурса."""
         roles = set(user.roles)
@@ -65,7 +66,7 @@ class JournalAccess:
             async with self._session.begin():
                 row = (await self._session.execute(query)).one_or_none()
         if row is None:
-            raise ApiError(404, "not_found", "Ресурс журнала не найден")
+            raise ApiError(404, missing_code, "Ресурс журнала не найден")
         resource = JournalResource(row.id, row.teacher_id, row.group_id)
         await self.require_resource(user, resource, action)
         return resource
@@ -106,12 +107,12 @@ class JournalAccess:
 
     async def read_scope(self, user: User, scope: OfferingReadScope) -> OfferingReadScope:
         """Ограничить SQL-выборку разрешёнными дисциплинами до подсчёта и пагинации."""
-        async with self._session.begin():
-            rows = (
-                await self._session.execute(
-                    select(Offering.id, Offering.teacher_id, Offering.group_id).where(scope.predicate())
-                )
-            ).all()
+        query = select(Offering.id, Offering.teacher_id, Offering.group_id).where(scope.predicate())
+        if self._session.in_transaction():
+            rows = (await self._session.execute(query)).all()
+        else:
+            async with self._session.begin():
+                rows = (await self._session.execute(query)).all()
         allowed = set()
         for row in rows:
             try:
