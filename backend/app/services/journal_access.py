@@ -105,6 +105,10 @@ class JournalAccess:
             if not await self._access.has_access(user.id, kind, identifier, action):
                 raise ApiError(403, "insufficient_scope", "Нет доступа к дисциплине или группе")
 
+    async def can_read_group(self, user: User, group_id: str) -> bool:
+        """Проверить отдельное разрешение на чтение указанной группы."""
+        return await self._access.has_access(user.id, "group", group_id, "read")
+
     async def read_scope(self, user: User, scope: OfferingReadScope) -> OfferingReadScope:
         """Ограничить SQL-выборку разрешёнными дисциплинами до подсчёта и пагинации."""
         query = select(Offering.id, Offering.teacher_id, Offering.group_id).where(scope.predicate())
