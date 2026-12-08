@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from app.core.access_deps import AccessClientDep
 from app.core.deps import CurrentUser, User, grade_actor_id
 from app.core.errors import PROBLEM_CONTENT_TYPE, ApiError, problem_response
-from app.core.journal_deps import AttendanceServiceDep, JournalServiceDep
+from app.core.journal_deps import AttendanceServiceDep, JournalHistoryServiceDep, JournalServiceDep
 from app.core.lks_db import LksSessionDep
 from app.core.schedule_deps import get_schedule_service
 from app.schemas.attendance import AttendanceBulkRequest
@@ -24,6 +24,8 @@ from app.schemas.journal import (
     LessonResponse,
     OfferingList,
 )
+from app.schemas.journal_history import AuditRecord as AuditRecordResponse
+from app.schemas.journal_history import HistoryFilters
 from app.services.journal_service import LessonPreconditionFailed, check_scheduled_lesson
 from app.services.schedule_service import ScheduleService
 
@@ -356,7 +358,36 @@ async def get_summary(offering_id: str) -> dict[str, object]:
     raise NotImplementedError(offering_id)
 
 
-@router.get("/offerings/{offering_id}/history", summary="История изменений")
-async def get_history(offering_id: str) -> list[dict[str, object]]:
-    """TODO(T10.3)."""
-    raise NotImplementedError(offering_id)
+@router.get(
+    "/offerings/{offering_id}/history",
+    operation_id="getJournalHistory",
+    summary="История изменений журнала",
+    description=(
+        "История своей дисциплины для преподавателя, своих групп для куратора, "
+        "а также для методиста и администратора. Сортировка по времени и UUID от новых к старым. "
+        "Период задаётся включительно по UTC. Курсор следующей страницы — в заголовке X-Next-Cursor."
+    ),
+    responses={
+        200: {"headers": {"X-Next-Cursor": {"schema": {"type": "string"}}}},
+        **_READ_ERRORS,
+        **{
+            code: {
+                "description": title,
+                "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
+            }
+            for code, title in ((400, "Некорректные фильтры или курсор"), (404, "Дисциплина не найдена"))
+        },
+    },
+)
+async def get_history(
+    offering_id: UUID,
+    user: CurrentUser,
+    service: JournalHistoryServiceDep,
+    response: Response,
+    filters: Annotated[HistoryFilters, Query()],
+) -> list[AuditRecordResponse]:
+    """Получить страницу истории после проверки дисциплины и области групп."""
+    page = await service.read(user, offering_id, filters)
+    if page.next_cursor is not None:
+        response.headers["X-Next-Cursor"] = page.next_cursor
+    return page.items
