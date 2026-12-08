@@ -20,6 +20,7 @@ from app.domain.rules import (
     is_grade_lower,
     within_edit_window,
 )
+from app.integrations.access import AccessClient
 from app.models.base import Base
 from app.models.grading_scale import GradingScale
 from app.models.journal import (
@@ -44,11 +45,16 @@ class OfferingReadScope:
     unrestricted: bool = False
     teacher_id: UUID | None = None
     group_ids: frozenset[str] = frozenset()
+    offering_ids: frozenset[UUID] | None = None
 
     def predicate(self) -> ColumnElement[bool]:
-        if self.unrestricted:
-            return true()
-        return or_(Offering.teacher_id == self.teacher_id, Offering.group_id.in_(self.group_ids))
+        """Собрать ограничения группы, преподавателя и ресурсных прав."""
+        local = (
+            true()
+            if self.unrestricted
+            else or_(Offering.teacher_id == self.teacher_id, Offering.group_id.in_(self.group_ids))
+        )
+        return local if self.offering_ids is None else and_(local, Offering.id.in_(self.offering_ids))
 
 
 @dataclass(frozen=True)
@@ -90,8 +96,9 @@ def _offering_closed() -> ColumnElement[bool]:
 
 
 class JournalRepository:
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(self, session: AsyncSession, access: AccessClient | None = None) -> None:
         self._session = session
+        self._access = access
 
     async def list_offerings(
         self,
@@ -499,6 +506,10 @@ class JournalRepository:
             ):
                 raise ApiError(403, "insufficient_scope", "Нет прав на дисциплину")
             now = datetime.now(UTC)
+            if self._access is not None:
+                for kind, identifier in (("offering", str(offering.id)), ("group", offering.group_id)):
+                    if not await self._access.has_access(str(actor_id), kind, identifier, "write"):
+                        raise ApiError(403, "insufficient_scope", "Нет доступа к дисциплине или группе")
             record = None
             if key is not None:
                 record, reserved = await reserve_bulk_request(

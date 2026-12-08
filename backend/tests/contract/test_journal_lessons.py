@@ -35,7 +35,7 @@ URL = ROUTE.format(offering_id=OFFERING_ID)
 HEADERS = {"Authorization": "Bearer dev"}
 SCOPE = OfferingReadScope(unrestricted=True)
 CONTRACT = yaml.safe_load((Path(__file__).resolve().parents[2] / "openapi/openapi.yaml").read_bytes())
-pytestmark = pytest.mark.contract
+pytestmark = [pytest.mark.contract, pytest.mark.usefixtures("trusted_resource_access")]
 
 
 @pytest.fixture

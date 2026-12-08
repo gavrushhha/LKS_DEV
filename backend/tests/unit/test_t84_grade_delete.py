@@ -175,6 +175,11 @@ async def test_audit_failure_rolls_back_service_transaction() -> None:
 async def test_delete_route_runs_service_and_repository(client: AsyncClient) -> None:
     """Проверить связку HTTP, прав, сервиса, репозитория и аудита."""
     _, session, grade, actor = make_repository()
+    session.execute = AsyncMock(
+        return_value=MagicMock(
+            one_or_none=lambda: Offering(id=grade.offering_id, teacher_id=actor, group_id="1")
+        )
+    )
     session.begin.return_value.__aenter__ = AsyncMock()
     session.begin.return_value.__aexit__ = AsyncMock(return_value=False)
     user = User(id=str(actor), login="test", roles=("teacher",))
@@ -240,3 +245,6 @@ async def test_external_identity_requires_uuid(environment, monkeypatch):
     assert error.value.code == "authentication_unavailable"
     actor = User(str(uuid4()), "external", ("teacher",))
     assert await require_grade_delete_access(uuid4(), actor) == actor
+
+
+pytestmark = pytest.mark.usefixtures("trusted_resource_access")

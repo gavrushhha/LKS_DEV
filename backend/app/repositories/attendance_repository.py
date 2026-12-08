@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ApiError
+from app.integrations.access import AccessClient
 from app.models.journal import Attendance, AuditRecord, Lesson, Offering, Statement
 from app.repositories.bulk_idempotency import reserve_bulk_request
 from app.schemas.attendance import AttendanceBulkItem
@@ -16,9 +17,10 @@ from app.schemas.journal import BulkError, BulkResult
 class AttendanceRepository:
     """Массовое создание и обновление отметок одного занятия."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(self, session: AsyncSession, access: AccessClient | None = None) -> None:
         """Использовать сессию общего пула ЛКС."""
         self._session = session
+        self._access = access
 
     async def bulk_upsert(
         self,
@@ -55,6 +57,11 @@ class AttendanceRepository:
             )
             if lesson is None:
                 raise ApiError(404, "lesson_not_found", "Занятие дисциплины не найдено")
+            if self._access is not None:
+                # Проверка использует группу обновлённой и заблокированной дисциплины.
+                for kind, identifier in (("offering", str(offering.id)), ("group", offering.group_id)):
+                    if not await self._access.has_access(str(actor_id), kind, identifier, "write"):
+                        raise ApiError(403, "insufficient_scope", "Нет доступа к дисциплине или группе")
             record, reserved = await reserve_bulk_request(
                 self._session, key, actor_id, offering_id, "attendance:bulk", fingerprint, now
             )
