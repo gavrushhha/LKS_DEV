@@ -13,6 +13,7 @@ from app.core.deps import User, grade_actor_id
 from app.core.errors import ApiError
 from app.domain.rules import grade_etag, within_edit_window
 from app.models.journal import AuditRecord, Grade, Lesson
+from app.repositories.journal_audit import snapshot_lesson
 from app.repositories.journal_repository import JournalRepository, OfferingReadScope
 from app.schemas.common import PageMeta, Ref
 from app.schemas.journal import (
@@ -211,7 +212,7 @@ class JournalService:
         )
         await self._repository.create_lesson(lesson)
         created = _lesson_response(lesson, closed=False)
-        after = created.model_dump(mode="json", exclude={"closed", "etag"})
+        after = snapshot_lesson(lesson, group_id=group_id)
         if comment:
             after["comment"] = comment
         self._repository.add_audit(
@@ -271,7 +272,9 @@ class JournalService:
         comment = (data.comment or "").strip()
         if late and not comment:
             raise ApiError(422, "business_rule_violation", "Для поздней правки занятия нужен комментарий")
-        after = dict(changes)
+        before = snapshot_lesson(locked.lesson, group_id=locked.offering.group_id)
+        self._repository.update_lesson(locked.lesson, changes)
+        after = snapshot_lesson(locked.lesson, group_id=locked.offering.group_id)
         if comment:
             after["comment"] = comment
         self._repository.add_audit(
@@ -280,12 +283,11 @@ class JournalService:
                 entity_id=lesson_id,
                 action="update",
                 actor_id=_audit_actor_id(user),
-                before=current.model_dump(include=set(changes)),
+                before=before,
                 after=after,
                 created_at=now,
             )
         )
-        self._repository.update_lesson(locked.lesson, changes)
         return _lesson_response(locked.lesson, closed=False)
 
     async def list_grades(
