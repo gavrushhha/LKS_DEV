@@ -82,11 +82,30 @@ async def test_unconfirmed_mutations_remain_failures(status, body):
     assert "private" not in str(error.value)
 
 
-async def test_known_empty_retrieve_is_not_a_transport_failure():
-    reply = {"response": {"header": {"messageId": str(uuid4())}, "body": {"entityList": []}}}
+@pytest.mark.parametrize("empty", [{}, {"body": {"entityList": []}}])
+async def test_known_empty_retrieve_is_not_a_transport_failure(empty):
+    reply = {"response": {"header": {"messageId": str(uuid4())}, **empty}}
     transport = httpx.MockTransport(lambda req: httpx.Response(200, json=reply))
     async with httpx.AsyncClient(transport=transport) as http:
         assert await _client(http).retrieve(ENTITY, uuid4()) is None
+
+
+@pytest.mark.parametrize("operation", ["insert", "update"])
+async def test_only_header_does_not_acknowledge_a_written_record(operation):
+    reply = {"response": {"header": {"messageId": str(uuid4())}}}
+    transport = httpx.MockTransport(lambda req: httpx.Response(200, json=reply))
+    async with httpx.AsyncClient(transport=transport) as http:
+        with pytest.raises(BusError):
+            await _client(http).send(uuid4(), operation, ENTITY, uuid4(), {})
+
+
+@pytest.mark.parametrize("body", [None, {}, {"entityList": None}])
+async def test_malformed_body_does_not_authorize_creating_a_missing_record(body):
+    reply = {"response": {"header": {"messageId": str(uuid4())}, "body": body}}
+    transport = httpx.MockTransport(lambda req: httpx.Response(200, json=reply))
+    async with httpx.AsyncClient(transport=transport) as http:
+        with pytest.raises(BusError):
+            await _client(http).retrieve(ENTITY, uuid4())
 
 
 async def test_transport_failure_is_retryable_and_sanitized():

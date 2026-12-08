@@ -108,6 +108,9 @@ class TandemBusClient:
     async def retrieve(self, entity: str, record_id: UUID) -> dict[str, object] | None:
         """Прочитать запись по внешнему GUID и вернуть её поля."""
         response = await self._exchange("retrieve", uuid4(), entity, {"id": str(record_id)})
+        # НСИ может подтвердить пустую выборку одним заголовком с messageId.
+        if response.keys() == {"header"}:
+            return None
         return self._record(response, entity, record_id)
 
     async def send(
