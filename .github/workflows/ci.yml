@@ -87,6 +87,7 @@ jobs:
       LKS_T83_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_t8_test
       LKS_T84_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_t8_test
       LKS_T91_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_journal_test
+      LKS_M3_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_journal_test
     defaults:
       run:
         working-directory: backend

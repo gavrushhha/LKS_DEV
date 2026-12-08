@@ -1,0 +1,50 @@
+{
+  "lesson": {
+    "entity": "trJournalGroupEvent",
+    "fields": {
+      "topic": "name",
+      "date": "eventDate"
+    },
+    "records": {
+      "00000000-0000-4000-8000-000000000001": {
+        "id": "00000000-0000-4000-8000-000000000011",
+        "references": {
+          "journalGroupID": "00000000-0000-4000-8000-000000000021"
+        }
+      }
+    }
+  },
+  "grade": {
+    "entity": "trJournalGroupEventStudentResult",
+    "values": {
+      "value": {
+        "5": 5
+      },
+      "delete": {
+        "gradeAsLong": null
+      }
+    }
+  },
+  "attendance": {
+    "entity": "trJournalGroupEventStudentResult",
+    "values": {
+      "status": {
+        "present": false,
+        "absent": true
+      },
+      "delete": {
+        "absent": null
+      }
+    }
+  },
+  "result_pairs": [
+    {
+      "lesson_id": "00000000-0000-4000-8000-000000000001",
+      "student_id": "00000000-0000-4000-8000-000000000004",
+      "grade_type": "current",
+      "id": "00000000-0000-4000-8000-000000000012",
+      "eventID": "00000000-0000-4000-8000-000000000011",
+      "studentID": "00000000-0000-4000-8000-000000000022"
+    }
+  ]
+}

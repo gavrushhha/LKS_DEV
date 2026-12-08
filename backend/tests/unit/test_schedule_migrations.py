@@ -61,7 +61,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
     config = Config(str(BACKEND / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND / "migrations"))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["20261206_03"]
+    assert scripts.get_heads() == ["20261208_01"]
 
     first = load_revision("20261127_01_schedule_snapshot.py")
     second = load_revision("7b44e6b809df_add_grading_scales.py")
@@ -70,6 +70,8 @@ def test_migrations_create_expected_columns_and_are_reversible():
     fifth = load_revision("20261206_01_journal_students.py")
     sixth = load_revision("20261206_02_bulk_expiry_seed_upgrade.py")
     seventh = load_revision("20261206_03_attendance_idempotency.py")
+    eighth = load_revision("20261208_01_tandem_outbox.py")
+    assert eighth.down_revision == seventh.revision
     assert seventh.down_revision == sixth.revision
     assert sixth.down_revision == fifth.revision
     assert fifth.down_revision == fourth.revision
@@ -161,9 +163,13 @@ def test_migrations_create_expected_columns_and_are_reversible():
         with Operations.context(context):
             sixth.upgrade()
             seventh.upgrade()
+            eighth.upgrade()
+        assert "tandem_outbox" in inspect(connection).get_table_names()
         assert "attendance_bulk_request" in inspect(connection).get_table_names()
         with Operations.context(context):
+            eighth.downgrade()
             seventh.downgrade()
+        assert "tandem_outbox" not in inspect(connection).get_table_names()
         assert "attendance_bulk_request" not in inspect(connection).get_table_names()
         assert "bulk_request" in inspect(connection).get_table_names()
         with Operations.context(context):
