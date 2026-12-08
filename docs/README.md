@@ -11,6 +11,7 @@
 * [tandem_read_interface.md](tandem_read_interface.md) — интерфейс чтения данных Тандема (справочники, расписание, открытые расхождения с OpenAPI)
 * [tandem_bus.md](tandem_bus.md) — исходящие изменения через шину Тандем, настройка маршрутов и проверка доставки
 * [tandem_explain_analyze.md](tandem_explain_analyze.md) — планы выполнения (`EXPLAIN ANALYZE`) SQL-запросов Т2 на БД Тандема
+* [journal-history.md](journal-history.md) — фильтры, пагинация и права чтения истории журнала
 
 ## Как обновлять
 
