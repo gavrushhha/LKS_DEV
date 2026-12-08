@@ -18,18 +18,23 @@ async def deliver_one(sessions: async_sessionmaker[AsyncSession], client: Tandem
     """Обработать доступное событие и сохранить подтверждение или срок следующей попытки."""
     row = TandemOutbox
     earlier = aliased(TandemOutbox)
-    # Посещаемость и оценка могут относиться к одному результату в Тандеме.
-    results = ("attendance", "grade")
-    same_result = and_(
-        row.source_table.in_(results),
-        earlier.source_table.in_(results),
+    # Порядок нужен внутри одной части результата. Общая запись блокируется при разрешении привязки.
+    same_result_aspect = and_(
         row.payload["lesson_id"].as_string() == earlier.payload["lesson_id"].as_string(),
         row.payload["student_id"].as_string() == earlier.payload["student_id"].as_string(),
+        or_(
+            row.source_table == "attendance",
+            and_(
+                row.source_table == "grade",
+                row.payload["grade_type"].as_string() == earlier.payload["grade_type"].as_string(),
+            ),
+        ),
     )
     predecessor = select(earlier.id).where(
         earlier.id < row.id,
         earlier.delivered_at.is_(None),
-        or_(and_(earlier.source_table == row.source_table, earlier.record_id == row.record_id), same_result),
+        earlier.source_table == row.source_table,
+        or_(earlier.record_id == row.record_id, same_result_aspect),
     )
     query = (
         select(row)
@@ -57,4 +62,5 @@ async def deliver_one(sessions: async_sessionmaker[AsyncSession], client: Tandem
         event.attempts += 1
         event.delivered_at = datetime.now(UTC)
         event.last_error = None
+        event.payload = {}
         return "delivered"

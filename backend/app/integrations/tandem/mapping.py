@@ -91,6 +91,8 @@ async def resolve(session: AsyncSession, event: TandemOutbox, client: TandemBusC
             raise BusError("Результат студента требует отдельного правила записи")
         fields = _fields(event, binding)
     if remote is None:
+        if not binding.allow_create:
+            raise BusError("Настроенный результат отсутствует в НСИ, создание не разрешено")
         return BusMutation("insert", binding.entity, binding.target_id, {**binding.references, **fields})
     if all(
         key in remote and type(remote[key]) is type(value) and remote[key] == value

@@ -8,7 +8,7 @@ import pytest
 
 from app.core.config import settings
 from app.integrations.tandem import mapping
-from app.integrations.tandem.bindings import Binding
+from app.integrations.tandem.bindings import Binding, ResultPair
 from app.integrations.tandem.client import BusError, BusMutation
 from app.models.tandem_outbox import TandemOutbox
 
@@ -70,6 +70,49 @@ async def test_ambiguous_result_is_deferred(monkeypatch):
     event.operation = "delete"
     with pytest.raises(BusError):
         await _resolve(monkeypatch, event, binding, {**refs, "gradeAsLong": 5})
+
+
+@pytest.mark.parametrize(("allow_create", "explicit_record"), [(False, False), (False, True), (True, False)])
+async def test_missing_result_requires_creation_permission(
+    tmp_path, monkeypatch, allow_create, explicit_record
+):
+    """Проверить разрешение создания и удаление уже отсутствующего результата."""
+    lesson, student, group_event, member, target = (uuid4() for _ in range(5))
+    event = _event(
+        "grade", "update", lesson_id=str(lesson), student_id=str(student), grade_type="current", value="5"
+    )
+    refs = {"eventID": str(group_event), "studentID": str(member)}
+    endpoint = {"create": True} if allow_create else {"id": str(target)}
+    rule = {
+        "lesson_id": str(lesson),
+        "student_id": str(student),
+        "grade_type": "current",
+        **refs,
+        **endpoint,
+    }
+    grade = {
+        "entity": RESULT,
+        "values": {"value": {"5": 5}},
+        "records": {event.record_id: {"id": str(target), "references": refs}} if explicit_record else {},
+    }
+    path = tmp_path / "bindings.json"
+    path.write_text(json.dumps({"grade": grade, "result_pairs": [rule]}), encoding="utf-8")
+    monkeypatch.setattr(settings, "tandem_bus_bindings_file", str(path))
+    client = AsyncMock()
+    client.retrieve.return_value = None
+    session = Mock()
+    session.get_bind.return_value.dialect.name = "sqlite"
+
+    if allow_create:
+        assert await mapping.resolve(session, event, client) == BusMutation(
+            "insert", RESULT, ResultPair.model_validate(rule).target_id, {**refs, "gradeAsLong": 5}
+        )
+    else:
+        with pytest.raises(BusError, match="создание не разрешено"):
+            await mapping.resolve(session, event, client)
+
+    event.operation = "delete"
+    assert await mapping.resolve(session, event, client) is None
 
 
 async def test_grade_comment_only_update_preserves_attendance(tmp_path, monkeypatch):

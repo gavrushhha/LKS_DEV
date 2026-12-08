@@ -2,7 +2,7 @@
 
 import json
 import os
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from importlib import import_module
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -205,6 +205,9 @@ async def test_outbox_retries_in_order_through_real_mapper_and_transport(db, tmp
             destination="nsi-test",
         )
         assert await deliver_one(sessions, bus) == "retry"
+        async with sessions() as session:
+            pending = await session.get(TandemOutbox, inserted.id)
+            assert pending is not None and pending.payload["title"] == "Первая"
         assert await deliver_one(sessions, bus) == "idle"
         await conn.execute(
             update(TandemOutbox).where(TandemOutbox.id == inserted.id).values(next_attempt_at=func.now())
@@ -214,7 +217,9 @@ async def test_outbox_retries_in_order_through_real_mapper_and_transport(db, tmp
 
     async with sessions() as session:
         delivered = list(await session.scalars(events))
-        assert all(event.delivered_at and event.last_error is None for event in delivered)
+        assert all(
+            event.delivered_at and event.last_error is None and not event.payload for event in delivered
+        )
         assert [event.attempts for event in delivered] == [2, 1, 1]
     assert writes == [
         ("insert", str(inserted.message_id), "Первая"),
@@ -223,6 +228,73 @@ async def test_outbox_retries_in_order_through_real_mapper_and_transport(db, tmp
         ("delete", str(deleted.message_id), None),
     ]
     assert not remote
+
+
+async def test_pending_grade_only_blocks_the_same_grade_type(db, tmp_path, monkeypatch):
+    """Сохранить порядок оценок одного типа, пока остальные изменения пары доставляются."""
+    conn, sessions = db
+    lesson_id, student_id = str(uuid4()), str(uuid4())
+    entity = "trJournalGroupEventStudentResult"
+    refs = {"eventID": str(uuid4()), "studentID": str(uuid4())}
+    remote_id = uuid4()
+    path = tmp_path / "pairs.json"
+    path.write_text(
+        json.dumps(
+            {
+                "grade": {"entity": entity, "values": {"value": {"4": 4, "5": 5}}},
+                "attendance": {"entity": entity, "values": {"status": {"absent": True}}},
+                "result_pairs": [
+                    dict(
+                        lesson_id=lesson_id,
+                        student_id=student_id,
+                        grade_type="current",
+                        id=str(remote_id),
+                        **refs,
+                    )
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(settings, "tandem_bus_bindings_file", str(path))
+
+    def event(source_table, **payload):
+        return TandemOutbox(
+            source_table=source_table,
+            record_id=str(uuid4()),
+            operation="insert",
+            payload=dict(lesson_id=lesson_id, student_id=student_id, **payload),
+        )
+
+    control = event("grade", grade_type="control", value="5")
+    earlier_current = event("grade", grade_type="current", value="4")
+    later_current = event("grade", grade_type="current", value="5")
+    attendance = event("attendance", status="absent")
+    earlier_current.next_attempt_at = datetime.now(UTC) + timedelta(hours=1)
+    async with sessions.begin() as session:
+        session.add_all([control, earlier_current, later_current, attendance])
+
+    bus = AsyncMock(spec=TandemBusClient)
+    bus.retrieve.return_value = refs
+    assert await deliver_one(sessions, bus) == "retry"
+    assert await deliver_one(sessions, bus) == "delivered"
+    bus.send.assert_awaited_once_with(
+        attendance.message_id, "update", entity, remote_id, {**refs, "absent": True}
+    )
+    assert await deliver_one(sessions, bus) == "idle"
+
+    await conn.execute(
+        update(TandemOutbox).where(TandemOutbox.id == earlier_current.id).values(next_attempt_at=func.now())
+    )
+    assert [await deliver_one(sessions, bus) for _ in range(2)] == ["delivered", "delivered"]
+    assert [call.args[0] for call in bus.send.await_args_list] == [
+        attendance.message_id,
+        earlier_current.message_id,
+        later_current.message_id,
+    ]
+    async with sessions() as session:
+        pending = await session.get(TandemOutbox, control.id)
+        assert pending is not None and pending.delivered_at is None and pending.last_error
 
 
 async def test_attendance_api_replay_and_soft_delete_preserve_remote_grade(db, client, monkeypatch, tmp_path):

@@ -2,7 +2,7 @@
 
 import argparse
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 from uuid import UUID, uuid5
@@ -80,6 +80,7 @@ class Binding:
     references: dict[str, str]
     fields: dict[str, str]
     values: ValueMap
+    allow_create: bool = True
 
 
 def _unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -260,8 +261,12 @@ def get_binding(source_table: str, record_id: str, payload: dict[str, object] | 
                 )
             ):
                 raise BusError("Для этой части результата уже настроена ручная привязка")
+            if binding:
+                return replace(binding, allow_create=rule.create)
             refs = {"eventID": str(rule.eventID), "studentID": str(rule.studentID)}
-            return binding or Binding(RESULT, rule.target_id, refs, profile.fields, profile.values)
+            return Binding(
+                RESULT, rule.target_id, refs, profile.fields, profile.values, allow_create=rule.create
+            )
     if binding:
         return binding
     if profile and profile.use_local_id and payload is not None:
