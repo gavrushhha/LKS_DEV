@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
 from app.core.deps import User
 from app.core.errors import ApiError
@@ -40,7 +40,6 @@ class StubPolicy(BaseModel):
     principals: tuple[StubPrincipal, ...]
     token_hashes: dict[str, UUID]
     grants: tuple[StubGrant, ...] = ()
-    memberships: dict[str, tuple[UUID, ...]] = Field(default_factory=dict)
 
 
 class StubAccessProvider:
@@ -84,9 +83,7 @@ class StubAccessProvider:
         )
 
     async def has_access(self, user_id: str, resource: str, resource_id: str, action: str) -> bool:
-        """Получить явное разрешение или подтвердить членство студента в группе."""
-        if resource == "group" and action == "member":
-            return user_id in tuple(map(str, self.policy.memberships.get(resource_id, ())))
+        """Получить явное разрешение на ресурс и действие."""
         return any(
             str(grant.user_id) == user_id
             and grant.resource == resource

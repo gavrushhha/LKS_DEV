@@ -15,6 +15,7 @@ from app.integrations.access import AccessClient
 from app.repositories.attendance_repository import AttendanceRepository
 from app.schemas.attendance import AttendanceBulkItem, AttendanceBulkRequest
 from app.schemas.journal import BulkError, BulkResult
+from app.services.journal_access import JournalAccess
 
 logger = get_logger(__name__)
 
@@ -22,10 +23,13 @@ logger = get_logger(__name__)
 class AttendanceService:
     """Обработка частичных ошибок до обращения к репозиторию."""
 
-    def __init__(self, repository: AttendanceRepository, access: AccessClient) -> None:
+    def __init__(
+        self, repository: AttendanceRepository, access: AccessClient, authorizer: JournalAccess | None = None
+    ) -> None:
         """Принять репозиторий посещаемости и клиент ресурсной авторизации."""
         self._repository = repository
         self._access = access
+        self._authorizer = authorizer
 
     async def bulk_upsert(
         self,
@@ -49,6 +53,8 @@ class AttendanceService:
             raise ApiError(403, "insufficient_scope", "Нет прав на дисциплину")
         if allowed is not True:
             raise ApiError(503, "access_unavailable", "Не получено решение о доступе")
+        if self._authorizer is not None:
+            await self._authorizer.require(user, offering_id, "write")
         payload = json.dumps(
             request.model_dump(mode="json", warnings=False),
             sort_keys=True,

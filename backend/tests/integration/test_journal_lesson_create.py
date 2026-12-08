@@ -39,7 +39,7 @@ from app.services.journal_service import JournalService
 from app.services.lks_schedule_source import LksScheduleSource
 from app.services.schedule_service import ScheduleService, ScheduleSource
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("trusted_resource_access")]
 BACKEND = Path(__file__).resolve().parents[2]
 
 

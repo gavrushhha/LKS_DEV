@@ -27,7 +27,7 @@ URL = "/api/v1/journal/offerings"
 CONTRACT = yaml.safe_load(
     (Path(__file__).resolve().parents[2] / "openapi/openapi.yaml").read_text(encoding="utf-8")
 )
-pytestmark = pytest.mark.contract
+pytestmark = [pytest.mark.contract, pytest.mark.usefixtures("trusted_resource_access")]
 
 
 @pytest.fixture

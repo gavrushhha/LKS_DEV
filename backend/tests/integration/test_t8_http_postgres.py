@@ -19,7 +19,7 @@ from app.models.grading_scale import GradingScale
 from app.models.journal import AuditRecord, BulkRequestRecord, Grade, JournalStudent, Offering
 from app.models.schedule_dictionary import ScheduleGroup
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("trusted_resource_access")]
 
 
 @pytest.fixture
