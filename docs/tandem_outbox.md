@@ -56,16 +56,31 @@ ORDER BY id;
 
 На том же upstream `HEAD /nsirest/retrieve` и `POST /nsirest/retrieve` со случайным GUID без заголовка Authorization вернули **HTTP 401**. Адрес `192.168.107.3:8083` выделен для входящих запросов НСИ к ЛКС. В конфигурации развёрнутых API ЛКС обнаружены настройки SQL Тандема. Для запуска обработчика в его окружении требуется настроить общую REST-пару интеграции согласно § 5.6.1 руководства поставщика.
 
-Повторный `POST /nsirest/retrieve` с общей REST-парой для типа `course` и случайного GUID вернул **HTTP 200** и JSON-конверт `response` с корректным `header.messageId`, без `response.error`. Это подтверждает адрес REST-адаптера и успешную авторизацию с DEV. Ответ на случайный GUID не содержал массива записей. Для сверки полей нужен GUID существующего тестового объекта. Операции записи в реальную НСИ в этой проверке не выполнялись.
+Повторный `POST /nsirest/retrieve` с общей REST-парой для типа `course` и случайного GUID вернул **HTTP 200**. Полный ответ для такого GUID имел форму `{"response":{"header":{"messageId":"<UUID>"}}}`. Это подтверждает адрес REST-адаптера, успешную авторизацию с DEV и форму ответа при отсутствии записи. Для сверки полей нужен GUID существующего тестового объекта. Операции записи в реальную НСИ в этой проверке не выполнялись.
 
-Повторить проверку HTTPS с DEV без доступа к данным можно так:
+На DEV успешно проверен HTTPS с именем `siriusuniversity.ru` одновременно в TLS SNI и HTTP Host при подключении к частному IP `192.168.107.4`. Для контейнера обработчика добавьте отдельный файл `compose.tandem-dev.yml` рядом с `docker-compose.yml`. Привязка адреса в этом примере действует только внутри `tandem-worker`.
+
+```yaml
+services:
+  tandem-worker:
+    environment:
+      TANDEM_BUS_URL: https://siriusuniversity.ru/nsirest
+    extra_hosts:
+      - "siriusuniversity.ru:192.168.107.4"
+```
+
+Для быстрой проверки HTTPS без авторизации с самого DEV-сервера выполните:
 
 ```bash
 curl --silent --show-error --head --output /dev/null --write-out 'HTTP %{http_code}\n' \
-  --resolve siriusuniversity.ru:443:192.168.107.4 \
-  --header 'Host: 192.168.107.4' https://siriusuniversity.ru/nsirest/retrieve
+  --resolve siriusuniversity.ru:443:192.168.107.4 https://siriusuniversity.ru/nsirest/retrieve
 ```
 
-Для проверки чтения конкретной записи задайте URL адаптера, коды подсистем и выданную общую REST-пару, затем выполните [команду `--probe` из руководства по шине](tandem_bus.md) с существующим тестовым GUID.
+Для проверки чтения записи подготовьте образ ветки M3, задайте коды подсистем и общую REST-пару в конфигурации стенда. Укажите GUID существующей тестовой записи типа `course` в переменной оболочки `TANDEM_TEST_GUID`. Команда выполняет один запрос `retrieve`.
+
+```bash
+docker compose -f docker-compose.yml -f compose.tandem-dev.yml run --rm --no-deps \
+  tandem-worker python -m scripts.tandem_worker --probe course "${TANDEM_TEST_GUID:?Укажите GUID тестовой записи}"
+```
 
 После удаления временного стенда M3 проверка основного DEV в 13:04 МСК подтвердила прежние ID контейнеров и образы. Основной API работал на `lks-backend-main:500a80e`, обе точки `/health` и проверка `/ready` вернули HTTP 200. Ревизия основной базы осталась `7b44e6b809df`. Таблица `education.tandem_outbox` в ней отсутствовала.
