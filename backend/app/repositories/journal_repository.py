@@ -34,6 +34,7 @@ from app.models.journal import (
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleTeacher
 from app.repositories.bulk_idempotency import reserve_bulk_request
 from app.repositories.dictionary_read import dictionary_ids_by_guid
+from app.repositories.journal_audit import snapshot_grade
 from app.schemas.common import Ref
 from app.schemas.journal import BulkError, BulkResult, GradeBulkItem, OfferingResponse
 
@@ -397,7 +398,7 @@ class JournalRepository:
         late = (now - grade.created_at).total_seconds() > COMMENT_REQUIRED_AFTER_HOURS * 3600
         if (lowering or late) and len((comment or "").strip()) < MIN_COMMENT_LENGTH:
             raise ApiError(422, "business_rule_violation", "Нужен комментарий не короче 10 символов")
-        before = {"value": grade.value, "comment": grade.comment}
+        before = snapshot_grade(grade, group_id=offering.group_id)
         new_comment = comment if comment_provided else grade.comment
         # Версия должна измениться даже при совпадении времени с предыдущей правкой.
         next_version_time = max(now, grade.updated_at + timedelta(microseconds=1))
@@ -410,7 +411,7 @@ class JournalRepository:
                 action="updated",
                 actor_id=actor_id,
                 before=before,
-                after={"value": value, "comment": new_comment},
+                after=snapshot_grade(grade, group_id=offering.group_id),
                 created_at=now,
             )
         )
@@ -455,16 +456,7 @@ class JournalRepository:
             if not within_edit_window(lesson.date, now.date()):
                 if "methodist" not in roles:
                     raise ApiError(403, "edit_window_expired", "Удаление доступно только методисту")
-        before = {
-            "offering_id": str(grade.offering_id),
-            "student_id": str(grade.student_id),
-            "lesson_id": str(grade.lesson_id) if grade.lesson_id else None,
-            "value": grade.value,
-            "grade_type": grade.grade_type,
-            "weight": str(grade.weight),
-            "comment": grade.comment,
-            "deleted_at": None,
-        }
+        before = snapshot_grade(grade, group_id=offering.group_id)
         grade.deleted_at = now
         grade.updated_at = max(now, grade.updated_at + timedelta(microseconds=1))
         self._session.add(
@@ -475,7 +467,7 @@ class JournalRepository:
                 action="deleted",
                 actor_id=actor_id,
                 before=before,
-                after={"deleted_at": now.isoformat(), "reason": reason},
+                after={**snapshot_grade(grade, group_id=offering.group_id), "reason": reason},
                 created_at=now,
             )
         )
@@ -641,11 +633,7 @@ class JournalRepository:
                             )
                         )
                         continue
-                    before = {
-                        "value": existing.value,
-                        "weight": str(existing.weight),
-                        "comment": existing.comment,
-                    }
+                    before = snapshot_grade(existing, group_id=offering.group_id)
                     existing.value = item.value
                     existing.weight = item.weight
                     existing.comment = item.comment
@@ -659,7 +647,7 @@ class JournalRepository:
                             action="updated",
                             actor_id=actor_id,
                             before=before,
-                            after={"value": item.value, "weight": str(item.weight), "comment": item.comment},
+                            after=snapshot_grade(existing, group_id=offering.group_id),
                             created_at=now,
                         )
                     )
@@ -687,15 +675,7 @@ class JournalRepository:
                     action="created",
                     actor_id=actor_id,
                     before=None,
-                    after={
-                        "value": item.value,
-                        "grade_type": item.grade_type,
-                        "student_id": str(item.student_id),
-                        "offering_id": str(offering_id),
-                        "lesson_id": str(item.lesson_id) if item.lesson_id else None,
-                        "weight": str(item.weight),
-                        "comment": item.comment,
-                    },
+                    after=snapshot_grade(grade, group_id=offering.group_id),
                     created_at=now,
                 )
                 self._session.add_all([grade, audit])

@@ -139,7 +139,9 @@ async def test_upsert_defaults_partial_errors_audit_and_replay(stand):
         )
         assert len(audit) == 7
         update = next(a for a in audit if a.action == "updated")
-        assert update.before == {"status": "present"}
+        assert update.before["status"] == "present"
+        assert update.before["lesson_id"] == str(lesson)
+        assert update.before["offering_id"] == str(offering)
         assert update.after["status"] == "sick"
         assert update.actor_id == UUID(user.id)
     with pytest.raises(ApiError, match="Ключ уже использован"):
