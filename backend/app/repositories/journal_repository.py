@@ -412,7 +412,7 @@ class JournalRepository:
                 actor_id=actor_id,
                 before=before,
                 after=snapshot_grade(grade, group_id=offering.group_id),
-                created_at=now,
+                created_at=next_version_time,
             )
         )
         await self._session.flush()
@@ -468,7 +468,7 @@ class JournalRepository:
                 actor_id=actor_id,
                 before=before,
                 after={**snapshot_grade(grade, group_id=offering.group_id), "reason": reason},
-                created_at=now,
+                created_at=grade.updated_at,
             )
         )
         # TODO(T13.1): добавить grade.updated в transactional outbox той же транзакции.
@@ -648,7 +648,7 @@ class JournalRepository:
                             actor_id=actor_id,
                             before=before,
                             after=snapshot_grade(existing, group_id=offering.group_id),
-                            created_at=now,
+                            created_at=existing.updated_at,
                         )
                     )
                     result.applied += 1

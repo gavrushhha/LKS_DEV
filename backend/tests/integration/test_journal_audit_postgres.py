@@ -189,6 +189,43 @@ async def test_all_writers_keep_complete_before_after_and_skip_replays(client, a
         )
 
 
+@pytest.mark.parametrize(
+    ("entity", "field", "first", "second"),
+    [("grade", "value", "4", "5"), ("attendance", "status", "present", "late")],
+)
+async def test_changes_to_same_record_in_one_batch_keep_order(
+    client, audited_journal, entity, field, first, second
+):
+    """Показать создание перед обновлением, даже когда они пришли одним запросом."""
+    sessions, offering, lesson, student, actor, _, _ = audited_journal
+    item = {"student_id": str(student)}
+    if entity == "grade":
+        item.update(lesson_id=str(lesson), grade_type="current")
+        route = "grades:bulk"
+        body = {}
+    else:
+        route = "attendance:bulk"
+        body = {"lesson_id": str(lesson)}
+    response = await client.post(
+        f"/api/v1/journal/offerings/{offering}/{route}",
+        headers={"Idempotency-Key": str(uuid4())},
+        json={**body, "items": [item | {field: first}, item | {field: second}]},
+    )
+    assert response.status_code == 200
+    assert (response.json()["created"], response.json()["updated"]) == (1, 1)
+    async with sessions() as session:
+        created, updated = (
+            await session.scalars(
+                select(AuditRecord).where(AuditRecord.actor_id == actor).order_by(AuditRecord.created_at)
+            )
+        ).all()
+    assert created.created_at < updated.created_at
+    assert (created.action, updated.action) == ("created", "updated")
+    assert created.entity_id == updated.entity_id
+    assert created.after[field] == updated.before[field] == first
+    assert updated.after[field] == second
+
+
 @pytest.mark.parametrize("entity", ["lesson", "grade", "attendance"])
 async def test_failed_audit_rolls_back_data_and_outgoing_event(client, audited_journal, entity):
     """Откатить данные и outbox при сбое вставки аудита для любого вида записи."""

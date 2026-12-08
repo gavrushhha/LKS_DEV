@@ -1,6 +1,6 @@
 """Транзакционная запись посещаемости в БД ЛКС."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from sqlalchemy import select
@@ -119,7 +119,8 @@ class AttendanceRepository:
                         after=snapshot_attendance(
                             mark, offering_id=str(offering_id), group_id=offering.group_id
                         ),
-                        created_at=now,
+                        # Порядок применённых строк пакета должен сохраняться в истории.
+                        created_at=now + timedelta(microseconds=result.applied),
                     )
                 )
                 result.applied += 1
