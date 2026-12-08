@@ -5,6 +5,7 @@
 * `backlog/ЛКС_этап1_бэклог.xlsx` — задачи и подзадачи с оценками
 * `adr/` — архитектурные решения
 * [journal-access.md](journal-access.md) — ресурсные права журнала, dev-политика и кэш решений
+* [journal-audit.md](journal-audit.md) — полные снимки изменений журнала и атомарность аудита
 * [coding_standards.md](coding_standards.md) — стандарты оформления кода и Git-процесса (backend, frontend)
 * [schedule_snapshot_design.md](schedule_snapshot_design.md) — проект и реализация локальных снимков расписания
 * [schedule_local_db.md](schedule_local_db.md) — схема локальной БД расписания и справочников
