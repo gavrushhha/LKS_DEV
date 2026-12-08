@@ -26,7 +26,7 @@ from scripts.seed_t63_journal import (
     seed_journal,
 )
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("trusted_resource_access")]
 BACKEND = Path(__file__).resolve().parents[2]
 
 

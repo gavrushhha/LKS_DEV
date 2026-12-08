@@ -28,6 +28,7 @@ from app.schemas.journal import (
     LessonResponse,
     OfferingList,
 )
+from app.services.journal_access import JournalAccess, JournalResource
 from app.services.schedule_service import ScheduleService
 
 
@@ -123,8 +124,12 @@ def _grade_response(grade: Grade, name: str) -> GradeResponse:
 
 
 class JournalService:
-    def __init__(self, repository: JournalRepository) -> None:
+    """Операции журнала с локальными и ресурсными проверками."""
+
+    def __init__(self, repository: JournalRepository, access: JournalAccess | None = None) -> None:
+        """Принять репозиторий и серверную авторизацию."""
         self._repository = repository
+        self._access = access
 
     async def list_offerings(
         self,
@@ -136,8 +141,12 @@ class JournalService:
         limit: int,
         cursor: UUID | None,
     ) -> OfferingList:
+        """Получить страницу разрешённых дисциплин с корректным общим количеством."""
+        scope = offering_read_scope(user)
+        if self._access is not None:
+            scope = await self._access.read_scope(user, scope)
         items, total = await self._repository.list_offerings(
-            offering_read_scope(user),
+            scope,
             group_id=group_id,
             teacher_id=teacher_id,
             period_id=period_id,
@@ -152,7 +161,10 @@ class JournalService:
     async def list_lessons(
         self, user: User, offering_id: UUID, *, date_from: date | None, date_to: date | None
     ) -> list[LessonResponse]:
+        """Прочитать занятия дисциплины после серверной проверки прав."""
         scope = offering_read_scope(user)
+        if self._access is not None:
+            await self._access.require(user, offering_id, "read")
         if date_from is not None and date_to is not None and date_from > date_to:
             raise ApiError(400, "validation_error", "Дата начала позже даты окончания")
 
@@ -165,6 +177,7 @@ class JournalService:
         return [_lesson_response(lesson, closed=result.closed) for lesson in result.lessons]
 
     async def require_writable_group(self, user: User, offering_id: UUID, *, lock: bool) -> str:
+        """Подтвердить доступ к дисциплине и вернуть её группу."""
         is_methodist = "methodist" in user.roles
         if not is_methodist and "teacher" not in user.roles:
             raise ApiError(403, "insufficient_scope", "Нет прав на создание занятия")
@@ -173,13 +186,17 @@ class JournalService:
             raise ApiError(404, "not_found", "Дисциплина журнала не найдена")
         if not is_methodist and _user_id(user) != offering.teacher_id:
             raise ApiError(403, "insufficient_scope", "Нет доступа к дисциплине журнала")
-
+        if self._access is not None:
+            await self._access.require_resource(
+                user, JournalResource(offering.id, offering.teacher_id, offering.group_id), "write"
+            )
         await self._repository.require_open_offering(offering_id)
         return offering.group_id
 
     async def create_lesson(
         self, user: User, offering_id: UUID, data: LessonCreate, checked_group: str | None
     ) -> LessonResponse:
+        """Создать занятие с проверкой группы, расписания и прав автора."""
         group_id = await self.require_writable_group(user, offering_id, lock=True)
         entry_id = data.schedule_entry_external_id
         if entry_id is not None and group_id != checked_group:
@@ -213,6 +230,7 @@ class JournalService:
     async def patch_lesson(
         self, user: User, lesson_id: UUID, data: LessonPatch, if_match: str
     ) -> LessonResponse:
+        """Изменить занятие после проверки ресурса, срока и версии."""
         is_methodist = "methodist" in user.roles
         if not is_methodist and "teacher" not in user.roles:
             raise ApiError(403, "insufficient_scope", "Нет прав на редактирование занятия")
@@ -221,6 +239,12 @@ class JournalService:
             raise ApiError(404, "not_found", "Занятие журнала не найдено")
         if not is_methodist and _user_id(user) != locked.offering.teacher_id:
             raise ApiError(403, "insufficient_scope", "Нет доступа к дисциплине журнала")
+        if self._access is not None:
+            await self._access.require_resource(
+                user,
+                JournalResource(locked.offering.id, locked.offering.teacher_id, locked.offering.group_id),
+                "write",
+            )
         if locked.closed:
             raise ApiError(403, "statement_closed", "Ведомость закрыта")
 
@@ -275,6 +299,8 @@ class JournalService:
         date_to: date | None = None,
     ) -> list[GradeResponse]:
         """Прочитать оценки и добавить данные студентов."""
+        if self._access is not None:
+            await self._access.require(user, offering_id, "read")
         grades = await self._repository.list_grades(
             offering_id,
             user=user,
@@ -291,6 +317,10 @@ class JournalService:
     ) -> GradeResponse:
         """Изменить оценку и подготовить ответ в одной транзакции."""
         async with self._repository.transaction():
+            if self._access is not None:
+                await self._access.require(
+                    actor, grade_id, "write", kind="grade", missing_code="grade_not_found"
+                )
             grade = await self._repository.patch_grade(
                 grade_id,
                 grade_actor_id(actor),
@@ -313,6 +343,10 @@ class JournalService:
                 "Причина должна содержать от 3 до 300 символов и не включать нулевые символы",
             )
         async with self._repository.transaction():
+            if self._access is not None:
+                await self._access.require(
+                    actor, grade_id, "write", kind="grade", missing_code="grade_not_found"
+                )
             await self._repository.delete_grade(grade_id, grade_actor_id(actor), actor.roles, reason)
 
     async def bulk_create_grades(
@@ -325,6 +359,10 @@ class JournalService:
         actor_roles: tuple[str, ...] = (),
     ) -> BulkResult:
         """Проверить отдельные записи и передать сохранение в репозиторий."""
+        if self._access is not None:
+            await self._access.require(
+                User(str(actor_id), "", actor_roles), offering_id, "write", missing_code="offering_not_found"
+            )
         payload = json.dumps(
             request.model_dump(mode="json", warnings=False),
             sort_keys=True,

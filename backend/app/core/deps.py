@@ -41,17 +41,21 @@ _bearer = HTTPBearer(auto_error=False, scheme_name="bearerAuth")
 
 
 async def get_current_user(
+    request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
 ) -> User:
-    """TODO(T10.1): проверка JWT через identity (JWKS) и кэш ролей.
-
-    Пока — заглушка для локальной разработки: при наличии заголовка Authorization
-    возвращается тестовый пользователь. В stage и prod заглушка запрещена.
-    """
+    """Получить серверного тестового пользователя до подключения платформенной identity."""
     if settings.app_env in {"stage", "prod"}:
         raise ApiError(503, "authentication_unavailable", "Аутентификация не настроена")
     if credentials is None:
         raise ApiError(401, "unauthorized", "Требуется аутентификация")
+    stub = getattr(request.app.state, "access_stub", None)
+    if stub is not None:
+        from app.integrations.access_stub import StubAccessProvider
+
+        if not isinstance(stub, StubAccessProvider):
+            raise ApiError(503, "authentication_unavailable", "Аутентификация не настроена")
+        return stub.authenticate(credentials.credentials)
     # TODO: разбор и валидация токена
     return User(id="dev", login="dev", roles=("methodist",))
 

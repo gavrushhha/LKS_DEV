@@ -78,3 +78,6 @@ def test_bulk_request_rejects_more_than_500_records() -> None:
     assert len(GradeBulkRequest.model_validate({"items": [item] * 500}).items) == 500
     with pytest.raises(ValidationError):
         GradeBulkRequest.model_validate({"items": [item] * 501})
+
+
+pytestmark = pytest.mark.usefixtures("trusted_resource_access")

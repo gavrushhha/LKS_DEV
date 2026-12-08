@@ -4,6 +4,7 @@
 * `ЛКС_этап1_расписание_журнал.openapi.yaml` — контракт API
 * `backlog/ЛКС_этап1_бэклог.xlsx` — задачи и подзадачи с оценками
 * `adr/` — архитектурные решения
+* [journal-access.md](journal-access.md) — ресурсные права журнала, dev-политика и кэш решений
 * [coding_standards.md](coding_standards.md) — стандарты оформления кода и Git-процесса (backend, frontend)
 * [schedule_snapshot_design.md](schedule_snapshot_design.md) — проект и реализация локальных снимков расписания
 * [schedule_local_db.md](schedule_local_db.md) — схема локальной БД расписания и справочников
