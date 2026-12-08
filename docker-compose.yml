@@ -51,6 +51,24 @@ services:
     stop_grace_period: 20s
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --timeout-graceful-shutdown 15
 
+  tandem-worker:
+    build: ./backend
+    profiles: ["tandem"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      LKS_DB_DSN: postgresql+asyncpg://lks:lks@postgres:5432/lks
+    volumes:
+      - ./backend/scripts:/app/scripts:ro
+      - ${TANDEM_BUS_BINDINGS_HOST_DIR:-./secrets/tandem}:/bindings:ro
+    depends_on:
+      postgres: {condition: service_healthy}
+    command: python -m scripts.tandem_worker
+    restart: unless-stopped
+    healthcheck:
+      disable: true
+
   schedule-refresh:
     build: ./backend
     profiles: ["schedule-refresh"]

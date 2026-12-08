@@ -73,6 +73,7 @@ def validate_seed_dsn(dsn: str, app_env: str) -> str:
 
 async def seed_journal(session: AsyncSession) -> None:
     """Добавить группу, дисциплину и записи журнала без перезаписи данных."""
+    await session.execute(text("SET LOCAL lks.tandem_capture = 'off'"))
     existing_group = await session.get(ScheduleGroup, GROUP_ID)
     existing_discipline = await session.get(ScheduleDiscipline, DISCIPLINE_ID)
     if (existing_group is not None and existing_group.title != GROUP_TITLE) or (

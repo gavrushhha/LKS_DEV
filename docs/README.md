@@ -8,6 +8,7 @@
 * [schedule_snapshot_design.md](schedule_snapshot_design.md) — проект и реализация локальных снимков расписания
 * [schedule_local_db.md](schedule_local_db.md) — схема локальной БД расписания и справочников
 * [tandem_read_interface.md](tandem_read_interface.md) — интерфейс чтения данных Тандема (справочники, расписание, открытые расхождения с OpenAPI)
+* [tandem_bus.md](tandem_bus.md) — исходящие изменения через шину Тандем, настройка маршрутов и проверка доставки
 * [tandem_explain_analyze.md](tandem_explain_analyze.md) — планы выполнения (`EXPLAIN ANALYZE`) SQL-запросов Т2 на БД Тандема
 
 ## Как обновлять
