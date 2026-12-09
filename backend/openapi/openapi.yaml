@@ -725,6 +725,26 @@ paths:
                 items: {$ref: "#/components/schemas/AuditRecord"}
 
   /api/v1/statements:
+    get:
+      tags: [Statements]
+      operationId: listStatements
+      summary: "Список ведомостей"
+      description: "Методисту и администратору доступны все ведомости. Доступ преподавателя и куратора ожидает подключения проверки связей."
+      parameters:
+        - {name: offering_id, in: query, schema: {type: string, format: uuid}}
+        - {name: period_id, in: query, schema: {type: string, format: uuid}}
+        - {name: status, in: query, schema: {type: string, enum: [draft, formed, closed, signed]}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+        - {name: offset, in: query, schema: {type: integer, minimum: 0, default: 0}}
+      responses:
+        "200":
+          description: "Страница ведомостей"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/StatementList"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "503": {$ref: "#/components/responses/SourceUnavailable"}
     post:
       tags: [Statements]
       operationId: createStatement
@@ -1372,6 +1392,29 @@ components:
         formed_at: {type: string, format: date-time}
         closed_at: {type: string, format: date-time, nullable: true}
         pdf_url: {type: string, nullable: true}
+
+    StatementList:
+      type: object
+      required: [items, limit, offset]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/StatementListItem"}
+        limit: {type: integer}
+        offset: {type: integer}
+
+    StatementListItem:
+      type: object
+      required: [id, offering_id, period_id, version, status, rows, formed_at, closed_at]
+      properties:
+        id: {type: string, format: uuid}
+        offering_id: {type: string, format: uuid}
+        period_id: {type: string, format: uuid}
+        version: {type: integer}
+        status: {type: string, enum: [draft, formed, closed, signed]}
+        rows: {type: array, items: {type: object}}
+        formed_at: {type: [string, "null"], format: date-time}
+        closed_at: {type: [string, "null"], format: date-time}
 
     StatementCreate:
       type: object
