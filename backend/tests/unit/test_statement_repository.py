@@ -1,11 +1,13 @@
 """Проверки ограничения доступа к ведомостям при чтении."""
 
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
+import pytest
 from sqlalchemy import create_engine, text
 
-from app.models.journal import Statement
-from app.repositories.statement_repository import StatementReadScope, statement_query
+from app.models.journal import Statement, StatementStatus
+from app.repositories.statement_repository import StatementReadScope, StatementRepository, statement_query
 
 
 def test_read_scope_restricts_rows() -> None:
@@ -44,3 +46,41 @@ def test_read_scope_restricts_rows() -> None:
         assert ids(StatementReadScope(teacher_id=teacher, group_ids=("g2",))) == set(statements[:2])
         assert ids(StatementReadScope(all_offerings=True)) == set(statements)
     engine.dispose()
+
+
+def test_list_applies_filters_and_pagination() -> None:
+    """Проверить фильтры и границы страницы в запросе к базе."""
+    offering_id, period_id = uuid4(), uuid4()
+    session = MagicMock()
+    session.scalars = AsyncMock()
+    session.scalars.return_value = MagicMock()
+    session.scalars.return_value.all.return_value = []
+    repository = StatementRepository(session)
+    coroutine = repository.list(
+        StatementReadScope(all_offerings=True),
+        offering_id=offering_id,
+        period_id=period_id,
+        status=StatementStatus.DRAFT,
+        limit=5,
+        offset=10,
+    )
+    with pytest.raises(StopIteration) as result:
+        coroutine.send(None)
+    assert result.value.value == []
+    query = session.scalars.await_args.args[0]
+    params = query.compile().params
+    assert offering_id in params.values()
+    assert period_id in params.values()
+    assert "draft" in params.values()
+    assert params["param_1"] == 5
+    assert params["param_2"] == 10
+
+
+@pytest.mark.parametrize("limit,offset", [(0, 0), (101, 0), (50, -1)])
+def test_invalid_page_is_rejected_without_database_access(limit: int, offset: int) -> None:
+    """Отклонить неправильную страницу до запроса к базе."""
+    session = MagicMock()
+    session.scalars = AsyncMock()
+    with pytest.raises(ValueError):
+        StatementRepository(session).list(StatementReadScope(), limit=limit, offset=offset).send(None)
+    session.scalars.assert_not_awaited()
