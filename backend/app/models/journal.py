@@ -152,6 +152,7 @@ class Statement(Base):
     version: Mapped[int] = mapped_column(Integer)
     status: Mapped[str] = mapped_column(String(32), default=StatementStatus.DRAFT.value)
     rows: Mapped[list[dict[str, object]]] = mapped_column(JSONB().with_variant(JSON(), "sqlite"))
+    template_version: Mapped[str | None] = mapped_column(String(64))
     pdf_file_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     formed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
