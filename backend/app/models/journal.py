@@ -3,6 +3,7 @@
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
+from enum import StrEnum
 
 from sqlalchemy import (
     JSON,
@@ -128,6 +129,15 @@ class Attendance(Base):
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class StatementStatus(StrEnum):
+    """Статусы ведомости, предусмотренные контрактом API."""
+
+    DRAFT = "draft"
+    FORMED = "formed"
+    CLOSED = "closed"
+    SIGNED = "signed"
+
+
 class Statement(Base):
     """Версия ведомости и сохранённые строки на момент формирования."""
 
@@ -140,7 +150,7 @@ class Statement(Base):
     offering_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("education.offering.id"))
     period_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     version: Mapped[int] = mapped_column(Integer)
-    status: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(32), default=StatementStatus.DRAFT.value)
     rows: Mapped[list[dict[str, object]]] = mapped_column(JSONB().with_variant(JSON(), "sqlite"))
     pdf_file_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     formed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
