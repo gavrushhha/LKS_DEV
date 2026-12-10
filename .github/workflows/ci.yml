@@ -4,8 +4,13 @@ run-name: "PR #${{ github.event.pull_request.number }} base ${{ github.event.pul
 on:
   pull_request:
     paths:
-      - "**/*.py"
-      - "backend/**"
+      - "backend/**/*.py"
+      - "backend/pyproject.toml"
+      - "backend/alembic.ini"
+      - "backend/Dockerfile"
+      - "backend/.dockerignore"
+      - "backend/**/*.json"
+      - "backend/**/*.mako"
       - ".github/workflows/**"
       - ".github/scripts/**"
       - "!**/*.md"

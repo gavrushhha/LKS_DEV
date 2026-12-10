@@ -29,8 +29,17 @@ def relevant(path: str, area: str) -> bool:
     if path.startswith((".github/workflows/", ".github/scripts/")):
         return True
     if area == "backend":
-        return path.endswith(".py") or path.startswith("backend/")
-    return path.endswith(".dart") or path.startswith("frontend/")
+        return path.startswith("backend/") and (
+            path.endswith((".py", ".json", ".mako"))
+            or path
+            in {
+                "backend/pyproject.toml",
+                "backend/alembic.ini",
+                "backend/Dockerfile",
+                "backend/.dockerignore",
+            }
+        )
+    return path.startswith("frontend/")
 
 
 def changed_paths(start: str, end: str, *, pr_diff: bool = False) -> list[str]:

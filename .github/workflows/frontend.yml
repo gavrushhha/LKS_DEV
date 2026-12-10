@@ -4,7 +4,6 @@ run-name: "PR #${{ github.event.pull_request.number }} base ${{ github.event.pul
 on:
   pull_request:
     paths:
-      - "**/*.dart"
       - "frontend/**"
       - ".github/workflows/**"
       - ".github/scripts/**"
