@@ -11,8 +11,21 @@ info:
     на уровне прав пользователя БД.
 
     Модуль «Журнал» — чтение и запись в собственной БД ЛКС (схема education): занятия,
-    оценки, посещаемость, ведомости. Связь с занятием расписания — по внешнему идентификатору
-    источника, без внешнего ключа между базами.
+    оценки, посещаемость и локальные представления ведомостей. Тандем — мастер-система
+    структуры БРС и электронных ведомостей; разрешённые изменения из ЛКС передаются через
+    шину. Связь с занятием расписания — по внешнему идентификатору источника, без внешнего
+    ключа между базами. Уточнения от 09.12.2026 описаны в docs/journal/grading_and_statements.md
+    и docs/permissions_matrix.md; их наличие не подтверждает реализацию импорта или API.
+    Единственный нормативный источник прав — docs/permissions_matrix.md. При пробеле
+    или конфликте сначала требуется решение Софьи, записанное в матрице; описания
+    ниже и фактический доступ заглушек не создают дополнительной политики.
+
+    GET /api/v1/dictionaries/grading-scales остаётся read-only каталогом шаблонов.
+    CRUD шкал и БРС относится к /api/v1/grading-scales; схемы конкретных offerings
+    доступны только через resource API. Methodist/admin сохраняют изменение локальных
+    шаблонов шкал через /api/v1/grading-scales; это не разрешает запись через dictionaries
+    или изменение мастер-правил Тандема. Права схем offerings и настройки БРС,
+    методы и DTO требуют согласования контракта.
 
     Соглашения:
     * формат данных — JSON, UTF-8, даты ISO 8601, время с часовым поясом;
@@ -20,6 +33,11 @@ info:
     * пагинация — курсорная, размер страницы по умолчанию 50, максимум 200;
     * изменение состояния — с заголовком If-Match (ETag) для защиты от потерянных обновлений;
     * массовые операции — с заголовком Idempotency-Key (UUID), срок хранения 24 часа.
+
+x-contract-gaps:
+  - "Не определены методы и DTO resource API шкал, права управления схемами offerings и настройками БРС, маппинг скриптов БРС и внешней идентичности ведомости. Права methodist/admin на локальные шаблоны ЛКС сохраняются."
+  - "Нужно определить контракты списка ведомостей, обновления рейтинга, submit, подписи/stub и Excel."
+  - "POST ведомости и статусы ниже сохраняют прежнюю форму; до согласования с Тандемом реализация по этой форме заблокирована."
 
 servers:
   - url: "https://api.lks.local"
@@ -458,6 +476,12 @@ paths:
       summary: "Дисциплины, доступные для ведения журнала"
       description: "Для преподавателя — свои дисциплины, для methodist и admin — все, для студента — свои."
       parameters:
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+        - name: cursor
+          in: query
+          schema: {type: string, format: uuid}
         - name: group_id
           in: query
           schema: {type: string, pattern: '^[1-9][0-9]{0,18}$'}
@@ -671,9 +695,12 @@ paths:
       tags: [Journal]
       operationId: bulkUpsertAttendance
       summary: "Массовая отметка посещаемости"
-      description: "До 200 записей за вызов, идемпотентно по Idempotency-Key."
+      description: "До 200 записей за вызов, идемпотентно по Idempotency-Key. Требуются право записи в дисциплину через access и занятие этой дисциплины. Преподаватель ведёт только свою дисциплину. Отказ в доступе — 403, недоступная проверка прав — 503."
       parameters:
-        - $ref: "#/components/parameters/IdempotencyKey"
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: {type: string, format: uuid}
       requestBody:
         required: true
         content:
@@ -693,6 +720,14 @@ paths:
       tags: [Journal]
       operationId: getJournalSummary
       summary: "Сводка по дисциплине — БРС, пропуски, текущий рейтинг"
+      description: |
+        Правила БРС берутся из скрипта Тандема; универсальное средневзвешенное их не заменяет.
+        Изменение рейтинга журнала не обновляет рейтинг ведомости автоматически.
+        ППА2 и экзаменационный лист академической разницы не учитывают текущий рейтинг.
+        Формат получения правил и контрольные примеры требуют согласования.
+        Risk выставляется при пропуске более 25% занятий ИЛИ балле ниже порога допуска
+        из согласованных правил источника. Возможное расхождение с Тандемом нужно сверить;
+        оба условия действуют до явного пересмотра требования.
       responses:
         "200":
           description: "Сводка по студентам"
@@ -709,20 +744,130 @@ paths:
 
   /api/v1/journal/offerings/{offering_id}/history:
     parameters:
-      - $ref: "#/components/parameters/OfferingId"
+    - $ref: '#/components/parameters/OfferingId'
     get:
-      tags: [Journal]
+      tags:
+      - Journal
+      summary: История изменений журнала
+      description: История своей дисциплины для преподавателя, своих групп для куратора,
+        а также для методиста и администратора. Сортировка по времени и UUID от новых
+        к старым. Период задаётся включительно по UTC. Курсор следующей страницы — в
+        заголовке X-Next-Cursor.
       operationId: getJournalHistory
-      summary: "История изменений оценок и посещаемости"
-      description: "Доступно teacher (своя дисциплина), methodist, admin и curator."
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: entity
+        in: query
+        required: false
+        schema:
+          enum:
+          - lesson
+          - grade
+          - attendance
+          type: string
+        description: Вид изменённой сущности журнала
+      - name: action
+        in: query
+        required: false
+        schema:
+          enum:
+          - create
+          - update
+          - delete
+          type: string
+        description: Создание, изменение или удаление
+      - name: actor_id
+        in: query
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: UUID автора изменения
+      - name: student_id
+        in: query
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: UUID студента для оценок и посещаемости
+      - name: date_from
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date
+        description: Первая дата изменения в UTC, включительно
+      - name: date_to
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date
+        description: Последняя дата изменения в UTC, включительно
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          description: Количество записей на странице
+          default: 50
+          title: Limit
+        description: Количество записей на странице
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 768
+        description: Курсор из X-Next-Cursor предыдущей страницы с теми же фильтрами
       responses:
-        "200":
-          description: "Записи аудита"
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
                 type: array
-                items: {$ref: "#/components/schemas/AuditRecord"}
+                items:
+                  $ref: '#/components/schemas/AuditRecord'
+                title: Response Getjournalhistory
+          headers:
+            X-Next-Cursor:
+              schema:
+                type: string
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Сервис недоступен
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '400':
+          description: Некорректные фильтры или курсор
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Дисциплина не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
 
   /api/v1/statements:
     get:
@@ -748,11 +893,16 @@ paths:
     post:
       tags: [Statements]
       operationId: createStatement
-      summary: "Сформировать ведомость"
+      summary: "Подготовить локальное представление ведомости"
+      x-contract-status: requires-revision
       description: |
-        Роли teacher (своя дисциплина) и methodist. Ведомость фиксирует состав студентов
-        и оценки на момент формирования. Повторное формирование по той же дисциплине и
-        периоду создаёт новую версию.
+        Требует пересмотра до реализации: электронная ведомость создаётся учебным офисом
+        в Тандеме, ЛКС получает её и отправляет разрешённые изменения через шину.
+        Старые StatementCreate и ответ 201 не задают самостоятельное создание мастер-ведомости.
+        Необходимо согласовать внешнюю идентичность, семантику POST и версионирование.
+        Повторная выгрузка не создаёт предметную версию автоматически.
+        Заполнение/отправка: teacher по своим offerings, methodist и admin по всем;
+        curator, student и parent без другой разрешающей роли изменять ведомость не могут.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
@@ -761,6 +911,8 @@ paths:
           application/json:
             schema: {$ref: "#/components/schemas/StatementCreate"}
       responses:
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
         "201":
           description: "Ведомость создана"
           content:
@@ -778,7 +930,13 @@ paths:
       tags: [Statements]
       operationId: getStatement
       summary: "Получить ведомость"
+      description: |
+        Teacher — свои offerings; methodist и admin — все; curator — только свои группы.
+        Curator является дополнительной ролью преподавателя или студента.
+        Student/parent без разрешающей дополнительной роли не имеют доступа к ведомостям.
       responses:
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
         "200":
           description: "Ведомость"
           content:
@@ -796,8 +954,14 @@ paths:
       tags: [Statements]
       operationId: downloadStatementPdf
       summary: "Скачать ведомость в PDF"
-      description: "Возвращает бинарный поток PDF; файл хранится в S3."
+      description: |
+        Выгрузка электронной ведомости, а не этап формирования, подписи или закрытия.
+        Возвращает бинарный поток PDF; файл хранится в S3. Область доступа совпадает
+        с чтением карточки: teacher — свои offerings, methodist/admin — все,
+        curator — свои группы; student/parent без разрешающей роли доступа не имеют.
       responses:
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
         "200":
           description: "PDF"
           content:
@@ -816,9 +980,16 @@ paths:
       operationId: closeStatement
       summary: "Закрыть ведомость"
       description: |
+        Закрытие учебным офисом (methodist) или admin следует после фиксации преподавателем.
+        Teacher имеет submit и stub/sign своих ведомостей, но не закрытие учебным офисом;
+        methodist подписывает в зоне ответственности. Curator не подписывает и не закрывает.
+        Подпись/stub и закрытие — разные действия. Соответствие статусам Тандема
+        и область ответственности УО требуют согласования до реализации.
         После закрытия правки оценок по дисциплине за период запрещены: ответ 403 с кодом
         statement_closed. Публикует событие statement.closed.
       responses:
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
         "200":
           description: "Ведомость закрыта"
           content:
@@ -916,7 +1087,14 @@ paths:
     get:
       tags: [Dictionaries]
       operationId: listGradingScales
-      summary: "Шкалы оценивания"
+      summary: "Шаблоны шкал оценивания"
+      description: |
+        Read-only каталог шаблонов сохраняется для выбора шкалы. Операции CRUD
+        относятся к /api/v1/grading-scales; схемы offerings доступны только в resource API.
+        Каталог может использовать общий сервис шаблонов, но не становится CRUD-справочником.
+        Methodist/admin изменяют локальные шаблоны через resource API, без права
+        записи в dictionaries или изменения мастер-правил Тандема. Права управления
+        схемами offerings и настройками БРС требуют согласования.
       responses:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
@@ -1263,6 +1441,10 @@ components:
         lesson_type: {type: string, enum: [lecture, practice, lab, seminar, exam, consultation]}
         topic: {type: string, maxLength: 500}
         homework: {type: string, maxLength: 5000}
+        comment:
+          type: string
+          maxLength: 2000
+          description: "Непустое обоснование обязательно при отсутствии внешнего ID пары"
         extra: {type: boolean, default: false}
 
     Grade:
@@ -1313,20 +1495,21 @@ components:
           maxItems: 200
           items:
             type: object
-            required: [student_id, status]
+            required: [student_id]
             properties:
               student_id: {type: string, format: uuid}
               status:
                 type: string
                 enum: [present, absent, late, excused, sick]
+                default: absent
 
     BulkResult:
       type: object
       properties:
-        applied: {type: integer}
-        created: {type: integer}
-        updated: {type: integer}
-        skipped: {type: integer}
+        applied: {type: integer, default: 0}
+        created: {type: integer, default: 0}
+        updated: {type: integer, default: 0}
+        skipped: {type: integer, default: 0}
         errors:
           type: array
           items:
@@ -1347,7 +1530,10 @@ components:
         lates: {type: integer}
         risk:
           type: boolean
-          description: "Признак группы риска по правилам кафедры"
+          description: |-
+            true, если пропущено более 25% занятий ИЛИ балл ниже порога допуска
+            к аттестации из согласованных правил источника. Возможное расхождение
+            с Тандемом подлежит сверке; требование действует до явного пересмотра.
 
     GradingScale:
       type: object
@@ -1375,6 +1561,11 @@ components:
 
     Statement:
       type: object
+      description: |
+        Прежняя форма локального представления; внешняя идентичность, виды, версии и
+        соответствие статусов Тандему требуют согласования. formed не означает генерацию PDF,
+        signed не заменяет закрытие учебным офисом. До уточнения контракт не задаёт
+        полную машину переходов фиксации, подписи/stub и закрытия.
       properties:
         id: {type: string, format: uuid}
         offering_id: {type: string, format: uuid}
@@ -1425,16 +1616,59 @@ components:
         include_students_without_grades: {type: boolean, default: true}
 
     AuditRecord:
-      type: object
       properties:
-        id: {type: string, format: uuid}
-        entity: {type: string, example: grade}
-        entity_id: {type: string, format: uuid}
-        action: {type: string, enum: [create, update, delete]}
-        actor: {$ref: "#/components/schemas/Ref"}
-        before: {type: object, nullable: true}
-        after: {type: object, nullable: true}
-        created_at: {type: string, format: date-time}
+        id:
+          type: string
+          format: uuid
+          title: Id
+        entity:
+          type: string
+          enum:
+          - lesson
+          - grade
+          - attendance
+          title: Entity
+        entity_id:
+          type: string
+          format: uuid
+          title: Entity Id
+        action:
+          type: string
+          enum:
+          - create
+          - update
+          - delete
+          title: Action
+        actor:
+          $ref: '#/components/schemas/Ref'
+        before:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Before
+        after:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: After
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+      type: object
+      required:
+      - id
+      - entity
+      - entity_id
+      - action
+      - actor
+      - before
+      - after
+      - created_at
+      title: AuditRecord
+      description: Публичная запись истории без изменения сохранённого аудита.
 
     DictionaryItem:
       type: object

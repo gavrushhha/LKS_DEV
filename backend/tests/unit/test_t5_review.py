@@ -73,7 +73,7 @@ def test_all_five_routes_match_reference_contract():
     actual = app.openapi()
     for path in (
         BACKEND / "openapi/openapi.yaml",
-        BACKEND.parent / "docs/ЛКС_этап1_расписание_журнал.openapi.yaml",
+        BACKEND.parent / "docs/api/ЛКС_этап1_расписание_журнал.openapi.yaml",
     ):
         contract = yaml.safe_load(path.read_text(encoding="utf-8"))
         for endpoint in ENDPOINTS:
@@ -96,7 +96,8 @@ def test_all_five_routes_match_reference_contract():
         for path_item in actual["paths"].values():
             for op_data in path_item.values():
                 if isinstance(op_data, dict):
-                    assert "422" not in op_data.get("responses", {})
+                    response_422 = op_data.get("responses", {}).get("422", {})
+                    assert "application/json" not in response_422.get("content", {})
 
         code = contract["components"]["schemas"]["DictionaryItem"]["properties"]["code"]
         actual_code = actual["components"]["schemas"]["DictionaryItem"]["properties"]["code"]

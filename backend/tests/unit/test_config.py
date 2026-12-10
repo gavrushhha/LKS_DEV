@@ -6,7 +6,8 @@ from pydantic import SecretStr, ValidationError
 from app.core.config import Settings
 
 
-def test_stage_rejects_local_development_dsn() -> None:
+def test_stage_rejects_local_development_dsn(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LKS_DB_DSN", raising=False)
     with pytest.raises(ValidationError):
         Settings(app_env="stage", _env_file=None)
 

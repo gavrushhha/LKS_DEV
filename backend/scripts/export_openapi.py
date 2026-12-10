@@ -12,7 +12,7 @@ from app.main import app
 BACKEND = Path(__file__).resolve().parents[1]
 REFERENCE_SPECS = (
     BACKEND / "openapi" / "openapi.yaml",
-    BACKEND.parent / "docs" / "ЛКС_этап1_расписание_журнал.openapi.yaml",
+    BACKEND.parent / "docs" / "api" / "ЛКС_этап1_расписание_журнал.openapi.yaml",
 )
 DICTIONARY_ROUTES = frozenset(
     {
@@ -32,6 +32,31 @@ SCHEDULE_ROUTES = frozenset(
     }
 )
 IMPLEMENTED_ROUTES = DICTIONARY_ROUTES | SCHEDULE_ROUTES | frozenset({"/health", "/ready"})
+CREATE_LESSON_ROUTE = "/api/v1/journal/offerings/{offering_id}/lessons"
+PATCH_LESSON_ROUTE = "/api/v1/journal/lessons/{lesson_id}"
+HISTORY_ROUTE = "/api/v1/journal/offerings/{offering_id}/history"
+GRADE_OPERATIONS = {
+    ("/api/v1/journal/offerings/{offering_id}/grades", "get"),
+    ("/api/v1/journal/offerings/{offering_id}/grades:bulk", "post"),
+    ("/api/v1/journal/grades/{grade_id}", "patch"),
+    ("/api/v1/journal/grades/{grade_id}", "delete"),
+}
+JOURNAL_EXTRA_STATUSES = {
+    (HISTORY_ROUTE, "get"): set(),
+    **{operation: {"400"} for operation in GRADE_OPERATIONS},
+    ("/api/v1/journal/offerings/{offering_id}/attendance:bulk", "post"): {
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "503",
+    },
+    ("/api/v1/journal/offerings", "get"): {"400", "401", "403", "503"},
+    (CREATE_LESSON_ROUTE, "get"): {"400", "401", "503"},
+    (CREATE_LESSON_ROUTE, "post"): {"400", "401", "403", "404", "503"},
+    (PATCH_LESSON_ROUTE, "patch"): {"400", "401", "404", "422", "503"},
+}
 _HTTP_METHODS = frozenset({"get", "put", "post", "delete", "options", "head", "patch", "trace"})
 _PARAM_CONSTRAINTS = ("type", "maxLength", "minLength", "minimum", "maximum", "default", "pattern", "enum")
 
@@ -105,11 +130,120 @@ def _verify_response_schema(
             raise ValueError(f"{spec_name}: поля ответа 200 не совпадают для {route}")
 
 
+def _journal_schema(
+    schema: dict[str, Any], components: dict[str, Any], *, request: bool, compare_defaults: bool = True
+) -> dict[str, Any]:
+    """Сравнить структуру и ограничения схем T7 без оформительских полей."""
+    ref = schema.get("$ref")
+    if ref:
+        schema = components[ref.rsplit("/", 1)[-1]]
+    result = {
+        key: value
+        for key, value in schema.items()
+        if key in (*_PARAM_CONSTRAINTS, "format", "maxItems", "minItems")
+    }
+    if not compare_defaults:
+        result.pop("default", None)
+    elif isinstance(result.get("default"), bool):
+        # В Python True == 1, но в JSON boolean и number — разные типы.
+        result["default"] = ("boolean", result["default"])
+    if "properties" in schema:
+        result["properties"] = {
+            key: _journal_schema(value, components, request=request, compare_defaults=compare_defaults)
+            for key, value in schema["properties"].items()
+            # В T7.1 БД ЛКС не хранит количество часов.
+            if not (ref == "#/components/schemas/Offering" and key == "hours_total")
+        }
+    if "items" in schema:
+        result["items"] = _journal_schema(
+            schema["items"], components, request=request, compare_defaults=compare_defaults
+        )
+    if request and schema.get("required"):
+        result["required"] = sorted(schema["required"])
+    if schema.get("nullable"):
+        # Эталон T7 пока описывает null в синтаксисе OpenAPI 3.0.
+        return {"anyOf": [result, {"type": "null"}]}
+    if "anyOf" in schema:
+        result["anyOf"] = [
+            _journal_schema(option, components, request=request, compare_defaults=compare_defaults)
+            for option in schema["anyOf"]
+        ]
+    return result
+
+
+def _verify_journal_contract(expected: dict[str, Any], actual: dict[str, Any]) -> None:
+    reference = expected["components"]
+    generated = actual.get("components", {})
+    problem = {"application/problem+json": {"schema": {"$ref": "#/components/schemas/Problem"}}}
+    for (route, method), extra_statuses in JOURNAL_EXTRA_STATUSES.items():
+        label = f"{method.upper()} {route}"
+        ref_path = expected["paths"][route]
+        ref_op = ref_path[method]
+        act_op = actual.get("paths", {}).get(route, {}).get(method)
+        if act_op is None:
+            raise ValueError(f"{label}: операция отсутствует")
+        if act_op.get("operationId") != ref_op["operationId"] or act_op.get("security") != [
+            {"bearerAuth": []}
+        ]:
+            raise ValueError(f"{label}: operationId или авторизация не соответствует контракту")
+        ref_params = [
+            reference["parameters"][item["$ref"].rsplit("/", 1)[-1]] if "$ref" in item else item
+            for item in ref_path.get("parameters", []) + ref_op.get("parameters", [])
+        ]
+        act_params = act_op.get("parameters", [])
+        _verify_parameters("OpenAPI", label, act_params, ref_params)
+        for param in act_params:
+            ref_param = next(p for p in ref_params if (p["name"], p["in"]) == (param["name"], param["in"]))
+            if _unwrap_nullable(param["schema"]).get("format") != ref_param["schema"].get("format"):
+                raise ValueError(f"{label}: формат параметра {param['name']} не совпадает")
+
+        ref_body = ref_op.get("requestBody")
+        act_body = act_op.get("requestBody")
+        if ref_body or act_body:
+            if not ref_body or not act_body or ref_body.get("required") != act_body.get("required"):
+                raise ValueError(f"{label}: обязательность тела запроса не совпадает")
+            act_schema = act_body["content"].get("application/json", {}).get("schema", {})
+            ref_schema = ref_body["content"]["application/json"]["schema"]
+            if _journal_schema(act_schema, generated["schemas"], request=True) != _journal_schema(
+                ref_schema, reference["schemas"], request=True
+            ):
+                raise ValueError(f"{label}: схема тела запроса не совпадает")
+
+        responses = act_op.get("responses", {})
+        if set(responses) != set(ref_op["responses"]) | extra_statuses:
+            raise ValueError(f"{label}: статусы ответов не совпадают")
+        success = next(status for status in ref_op["responses"] if status.startswith("2"))
+        if success == "204":
+            if responses[success].get("content"):
+                raise ValueError(f"{label}: ответ 204 должен быть без тела")
+        else:
+            ref_schema = ref_op["responses"][success]["content"]["application/json"]["schema"]
+            act_schema = responses[success]["content"].get("application/json", {}).get("schema", {})
+            compare_defaults = (route, method) not in GRADE_OPERATIONS
+            if _journal_schema(
+                act_schema, generated["schemas"], request=False, compare_defaults=compare_defaults
+            ) != _journal_schema(
+                ref_schema, reference["schemas"], request=False, compare_defaults=compare_defaults
+            ):
+                raise ValueError(f"{label}: схема ответа {success} не совпадает")
+        for status, response in responses.items():
+            if status != success and response.get("content") != problem:
+                raise ValueError(f"{label}: схема ошибки {status} не совпадает")
+        if method == "patch":
+            etag = {"schema": {"type": "string"}}
+            if any(responses[status].get("headers", {}).get("ETag") != etag for status in ("200", "412")):
+                raise ValueError(f"{label}: ответы 200 и 412 должны содержать ETag")
+        if route == HISTORY_ROUTE and responses["200"].get("headers") != ref_op["responses"]["200"].get(
+            "headers"
+        ):
+            raise ValueError(f"{label}: заголовок курсора не соответствует контракту")
+
+
 def verify_openapi_contract(actual: dict[str, Any]) -> None:
     """Сверить две эталонные спеки между собой и сгенерированную схему OpenAPI с ними."""
     spec_bytes = [path.read_bytes() for path in REFERENCE_SPECS]
     if spec_bytes[0] != spec_bytes[1]:
-        raise ValueError("Эталонные OpenAPI-спеки в backend/openapi и docs/ различаются")
+        raise ValueError("Эталонные OpenAPI-спеки в backend/openapi и docs/api различаются")
 
     act_components = actual.get("components", {}).get("schemas", {})
     for spec_path, raw_bytes in zip(REFERENCE_SPECS, spec_bytes, strict=True):
@@ -118,6 +252,7 @@ def verify_openapi_contract(actual: dict[str, Any]) -> None:
         missing = {route for route in IMPLEMENTED_ROUTES if "get" not in actual_paths.get(route, {})}
         if missing:
             raise ValueError(f"{spec_path.name}: отсутствуют маршруты: {', '.join(sorted(missing))}")
+        _verify_journal_contract(expected, actual)
         for route, act_path_item in actual_paths.items():
             if route not in expected.get("paths", {}):
                 raise ValueError(f"{spec_path.name}: маршрут {route} отсутствует в эталонной спеке")
@@ -127,8 +262,15 @@ def verify_openapi_contract(actual: dict[str, Any]) -> None:
                     continue
                 if method not in exp_path_item:
                     raise ValueError(f"{spec_path.name}: метод {method} для {route} отсутствует в спеке")
-                if "422" in act_op.get("responses", {}):
-                    raise ValueError(f"{spec_path.name}: лишний 422 в {route}")
+                response_422 = act_op.get("responses", {}).get("422")
+                if response_422 is not None and (
+                    (
+                        "422" not in exp_path_item[method]["responses"]
+                        and (route, method) != (PATCH_LESSON_ROUTE, "patch")
+                    )
+                    or set(response_422.get("content", {})) != {"application/problem+json"}
+                ):
+                    raise ValueError(f"{spec_path.name}: некорректный 422 в {route}")
                 if route not in IMPLEMENTED_ROUTES:
                     continue
                 exp_op = exp_path_item[method]

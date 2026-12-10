@@ -100,7 +100,7 @@ def test_contract_accepts_t2_id_and_preserves_demo_uuid():
     assert "format" not in item["properties"]["id"]
     for path in (
         BACKEND / "openapi/openapi.yaml",
-        BACKEND.parent / "docs/ЛКС_этап1_расписание_журнал.openapi.yaml",
+        BACKEND.parent / "docs/api/ЛКС_этап1_расписание_журнал.openapi.yaml",
     ):
         contract = yaml.safe_load(path.read_text(encoding="utf-8"))
         expected = contract["components"]["schemas"]["DictionaryItem"]
@@ -122,7 +122,8 @@ def test_t2_and_t5_migrations_have_single_head():
     config = Config(str(BACKEND / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND / "migrations"))
     revisions = ScriptDirectory.from_config(config)
-    assert revisions.get_heads() == ["20261130_01"]
+    assert revisions.get_heads() == ["20261210_01"]
+    assert revisions.get_revision("20261203_01").down_revision == "20261130_01"
     assert revisions.get_revision("20261130_01").down_revision == "7b44e6b809df"
     assert revisions.get_revision("7b44e6b809df").down_revision == "20261127_01"
 

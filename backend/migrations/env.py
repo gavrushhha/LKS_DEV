@@ -8,7 +8,7 @@ from sqlalchemy import pool
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from app.core.config import settings
-from app.models import grading_scale, journal, schedule_dictionary, schedule_snapshot  # noqa: F401  — регистрация моделей
+from app.models import grading_scale, journal, schedule_dictionary, schedule_snapshot, tandem_outbox  # noqa: F401
 from app.models.base import Base
 
 config = context.config
@@ -31,8 +31,18 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
+def include_name(name, type_, parent_names):  # type: ignore[no-untyped-def]
+    """Сравнивать только схему, которой управляют миграции ЛКС."""
+    return type_ != "schema" or name == Base.metadata.schema
+
+
 def do_run_migrations(connection) -> None:  # type: ignore[no-untyped-def]
-    context.configure(connection=connection, target_metadata=target_metadata)
+    context.configure(
+        connection=connection,
+        target_metadata=target_metadata,
+        include_schemas=True,
+        include_name=include_name,
+    )
     with context.begin_transaction():
         context.run_migrations()
 

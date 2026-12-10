@@ -7,12 +7,14 @@ import sys
 from pathlib import Path
 
 import pytest
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.main import app
 from app.models.grading_scale import GradingScale
-from app.models.journal import Attendance, Grade, Lesson, Offering
+from app.models.journal import Attendance, Grade, JournalStudent, Lesson, Offering
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup
 from scripts.seed_t63_journal import (
     DISCIPLINE_ID,
@@ -20,14 +22,15 @@ from scripts.seed_t63_journal import (
     LESSON_IDS,
     OFFERING_ID,
     STUDENT_IDS,
+    STUDENT_NAMES,
     seed_journal,
 )
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("trusted_resource_access")]
 BACKEND = Path(__file__).resolve().parents[2]
 
 
-async def test_journal_seed_can_be_repeated():
+async def test_journal_seed_can_be_repeated(monkeypatch):
     """Один скрипт создаёт ожидаемый набор и не дублирует его при повторе."""
     dsn = os.environ.get("LKS_T63_TEST_DSN", "")
     if not dsn:
@@ -48,6 +51,15 @@ async def test_journal_seed_can_be_repeated():
         async with sessions.begin() as session:
             await seed_journal(session)
         async with engine.connect() as connection:
+            assert dict(
+                (
+                    await connection.execute(
+                        select(JournalStudent.id, JournalStudent.name).where(
+                            JournalStudent.group_id == GROUP_ID
+                        )
+                    )
+                ).all()
+            ) == dict(zip(STUDENT_IDS, STUDENT_NAMES, strict=True))
             assert (
                 await connection.scalar(
                     select(func.count()).select_from(ScheduleGroup).where(ScheduleGroup.source_id == GROUP_ID)
@@ -125,6 +137,31 @@ async def test_journal_seed_can_be_repeated():
                 )
                 == 1
             )
+        # Восстанавливаем состояние T6.3: оценки и исходная таблица seed уже есть,
+        # а справочник T8 ещё не создан. Повторный запуск seed здесь скрыл бы регрессию.
+        for direction, revision in (("downgrade", "20261130_01"), ("upgrade", "head")):
+            await asyncio.to_thread(
+                subprocess.run,
+                [sys.executable, "-m", "alembic", direction, revision],
+                cwd=BACKEND,
+                env=env,
+                check=True,
+            )
+        monkeypatch.setattr(app.state, "db_sessions", sessions, raising=False)
+        route = f"/api/v1/journal/offerings/{OFFERING_ID}/grades"
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test", headers={"Authorization": "Bearer dev"}
+        ) as client:
+            grades = await client.get(route)
+            assert grades.status_code == 200
+            assert {g["student"]["id"]: g["student"]["name"] for g in grades.json()} == {
+                str(s): name for s, name in zip(STUDENT_IDS, STUDENT_NAMES, strict=True)
+            }
+            created = await client.post(
+                route + ":bulk",
+                json={"items": [{"student_id": str(STUDENT_IDS[0]), "grade_type": "exam", "value": "5"}]},
+            )
+            assert created.status_code == 200 and created.json()["created"] == 1
     finally:
         await engine.dispose()
 

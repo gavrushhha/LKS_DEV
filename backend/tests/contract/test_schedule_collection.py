@@ -237,7 +237,7 @@ def test_openapi_operation_matches_both_files():
     actual = app.openapi()
     for path in (
         BACKEND / "openapi/openapi.yaml",
-        BACKEND.parent / "docs/ЛКС_этап1_расписание_журнал.openapi.yaml",
+        BACKEND.parent / "docs/api/ЛКС_этап1_расписание_журнал.openapi.yaml",
     ):
         spec = yaml.safe_load(path.read_text(encoding="utf-8"))
         expected = spec["paths"][URL]["get"]

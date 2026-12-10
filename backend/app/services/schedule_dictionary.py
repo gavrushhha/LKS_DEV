@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal, cast
 
-from sqlalchemy import Table
+from sqlalchemy import Table, text
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -107,6 +107,7 @@ async def sync_dictionary_page(
         raise ValueError("Некорректная страница справочника")
     async with session.begin():
         if entries and isinstance(session, AsyncSession) and session.get_bind().dialect.name == "postgresql":
+            await session.execute(text("SET LOCAL lks.tandem_capture = 'off'"))
             # Одна операция на страницу сохраняет идемпотентность и снижает задержку туннеля.
             models = [_dictionary_model(entry) for entry in entries]
             table = cast(Table, models[0].__table__)

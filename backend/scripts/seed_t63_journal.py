@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from app.core.config import settings
 from app.models.grading_scale import GradingScale
-from app.models.journal import Attendance, Grade, Lesson, Offering
+from app.models.journal import Attendance, Grade, JournalStudent, Lesson, Offering
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup
 from scripts._common import validate_lks_write_dsn
 
@@ -73,6 +73,7 @@ def validate_seed_dsn(dsn: str, app_env: str) -> str:
 
 async def seed_journal(session: AsyncSession) -> None:
     """Добавить группу, дисциплину и записи журнала без перезаписи данных."""
+    await session.execute(text("SET LOCAL lks.tandem_capture = 'off'"))
     existing_group = await session.get(ScheduleGroup, GROUP_ID)
     existing_discipline = await session.get(ScheduleDiscipline, DISCIPLINE_ID)
     if (existing_group is not None and existing_group.title != GROUP_TITLE) or (
@@ -118,6 +119,13 @@ async def seed_journal(session: AsyncSession) -> None:
             "VALUES (:id, :discipline_id) ON CONFLICT (id) DO NOTHING"
         ),
         {"id": fixture_id("curriculum_unit"), "discipline_id": DISCIPLINE_ID},
+    )
+    await session.execute(
+        insert(JournalStudent).on_conflict_do_nothing(index_elements=["id"]),
+        [
+            {"id": sid, "name": name, "group_id": GROUP_ID}
+            for sid, name in zip(STUDENT_IDS, STUDENT_NAMES, strict=True)
+        ],
     )
     teacher_id = fixture_id("teacher")
     grading_scale_id = await session.scalar(

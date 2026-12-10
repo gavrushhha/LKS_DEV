@@ -87,7 +87,9 @@ def upgrade() -> None:
         op.bulk_insert(grading_scale_table, _BASE_GRADING_SCALES)
 
     if dialect == "postgresql":
-        has_trgm = bind.scalar(sa.text("SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm')"))
+        has_trgm = bind.scalar(
+            sa.text("SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm')")
+        )
         if not has_trgm:
             op.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
         _create_trgm_indexes("education")

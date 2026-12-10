@@ -26,6 +26,16 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.models.base import Base
 
 
+class JournalStudent(Base):
+    """Локальная проекция справочника студентов и их текущих академических групп."""
+
+    __tablename__ = "journal_student"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    name: Mapped[str] = mapped_column(String)
+    group_id: Mapped[str | None] = mapped_column(String(64), index=True)
+
+
 class Offering(Base):
     """Дисциплина преподавателя в учебном периоде."""
 
@@ -176,3 +186,31 @@ class AuditRecord(Base):
         JSONB(none_as_null=True).with_variant(JSON(none_as_null=True), "sqlite")
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class BulkRequestRecordBase(Base):
+    """Общие поля результатов идемпотентных операций журнала."""
+
+    __abstract__ = True
+
+    key: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    actor_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    offering_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    request_hash: Mapped[str] = mapped_column(String(64))
+    result: Mapped[dict[str, object] | None] = mapped_column(
+        JSONB(none_as_null=True).with_variant(JSON(none_as_null=True), "sqlite")
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class BulkRequestRecord(BulkRequestRecordBase):
+    """Прежнее хранилище идемпотентных запросов оценок Т8."""
+
+    __tablename__ = "bulk_request"
+    __table_args__ = (Index("ix_education_bulk_request_expires_at", "expires_at"),)
+
+
+class AttendanceBulkRequestRecord(BulkRequestRecordBase):
+    """Отдельная область идемпотентных запросов посещаемости Т9."""
+
+    __tablename__ = "attendance_bulk_request"
