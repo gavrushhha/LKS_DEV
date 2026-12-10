@@ -12,7 +12,7 @@ from app.main import app
 BACKEND = Path(__file__).resolve().parents[1]
 REFERENCE_SPECS = (
     BACKEND / "openapi" / "openapi.yaml",
-    BACKEND.parent / "docs" / "ЛКС_этап1_расписание_журнал.openapi.yaml",
+    BACKEND.parent / "docs" / "api" / "ЛКС_этап1_расписание_журнал.openapi.yaml",
 )
 DICTIONARY_ROUTES = frozenset(
     {
@@ -237,7 +237,7 @@ def verify_openapi_contract(actual: dict[str, Any]) -> None:
     """Сверить две эталонные спеки между собой и сгенерированную схему OpenAPI с ними."""
     spec_bytes = [path.read_bytes() for path in REFERENCE_SPECS]
     if spec_bytes[0] != spec_bytes[1]:
-        raise ValueError("Эталонные OpenAPI-спеки в backend/openapi и docs/ различаются")
+        raise ValueError("Эталонные OpenAPI-спеки в backend/openapi и docs/api различаются")
 
     act_components = actual.get("components", {}).get("schemas", {})
     for spec_path, raw_bytes in zip(REFERENCE_SPECS, spec_bytes, strict=True):
