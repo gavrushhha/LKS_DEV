@@ -18,9 +18,11 @@ docs/       ТЗ, ADR, схемы
 
 Документы этапа:
 
-* ТЗ: `docs/ТЗ_этап1_расписание_журнал.docx`
+* ТЗ: [каноническая Markdown-версия](docs/ТЗ_этап1_расписание_журнал.md), объединяющая исходные DOCX и PDF
 * Контракт: `backend/openapi/openapi.yaml` (OpenAPI 3.1)
-* Бэклог: `docs/backlog/ЛКС_этап1_бэклог.xlsx`
+* Бэклог: `docs/backlog/ЛКС_этап1_бэклог.xlsx` и [актуальные уточнения задач](docs/backlog/clarifications.md)
+* [Права на ведомости и выгрузки](docs/permissions_matrix.md)
+* [БРС и электронные ведомости](docs/grading_and_statements.md) — актуальные уточнения ТЗ в Markdown, с приоритетом над прежними формулировками DOCX/PDF
 * Функции чтения Тандема: `backend/app/source/tandem/README.md`
 
 ## Быстрый старт
