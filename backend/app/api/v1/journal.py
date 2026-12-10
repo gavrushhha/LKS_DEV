@@ -1,21 +1,17 @@
 """Журнал успеваемости (ТЗ, раздел 6)."""
 
-import asyncio
 from datetime import date
 from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
-from httpx import HTTPError
 
-from app.core.config import settings
+from app.core.access_deps import AccessClientDep
 from app.core.deps import CurrentUser, User, grade_actor_id
 from app.core.errors import PROBLEM_CONTENT_TYPE, ApiError, problem_response
-from app.core.journal_deps import AttendanceServiceDep, JournalServiceDep
+from app.core.journal_deps import AttendanceServiceDep, JournalHistoryServiceDep, JournalServiceDep
 from app.core.lks_db import LksSessionDep
 from app.core.schedule_deps import get_schedule_service
-from app.integrations.access import AccessClient
-from app.repositories.journal_repository import JournalRepository
 from app.schemas.attendance import AttendanceBulkRequest
 from app.schemas.journal import (
     BulkResult,
@@ -28,7 +24,9 @@ from app.schemas.journal import (
     LessonResponse,
     OfferingList,
 )
-from app.services.journal_service import JournalService, LessonPreconditionFailed, check_scheduled_lesson
+from app.schemas.journal_history import AuditRecord as AuditRecordResponse
+from app.schemas.journal_history import HistoryFilters
+from app.services.journal_service import LessonPreconditionFailed, check_scheduled_lesson
 from app.services.schedule_service import ScheduleService
 
 router = APIRouter(prefix="/journal", tags=["Journal"])
@@ -74,14 +72,14 @@ def _grade_errors(*codes: int) -> dict[int | str, dict[str, Any]]:
 )
 async def list_offerings(
     user: CurrentUser,
-    session: LksSessionDep,
+    service: JournalServiceDep,
     group_id: Annotated[str | None, Query(pattern=r"^[1-9][0-9]{0,18}$")] = None,
     teacher_id: UUID | None = None,
     period_id: UUID | None = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     cursor: UUID | None = None,
 ) -> OfferingList:
-    return await JournalService(JournalRepository(session)).list_offerings(
+    return await service.list_offerings(
         user, group_id=group_id, teacher_id=teacher_id, period_id=period_id, limit=limit, cursor=cursor
     )
 
@@ -102,13 +100,11 @@ async def list_offerings(
 async def list_lessons(
     offering_id: UUID,
     user: CurrentUser,
-    session: LksSessionDep,
+    service: JournalServiceDep,
     date_from: LessonDate | None = None,
     date_to: LessonDate | None = None,
 ) -> list[LessonResponse]:
-    return await JournalService(JournalRepository(session)).list_lessons(
-        user, offering_id, date_from=date_from, date_to=date_to
-    )
+    return await service.list_lessons(user, offering_id, date_from=date_from, date_to=date_to)
 
 
 @router.post(
@@ -138,9 +134,9 @@ async def create_lesson(
     data: LessonCreate,
     user: CurrentUser,
     session: LksSessionDep,
+    service: JournalServiceDep,
     schedule: Annotated[ScheduleService | None, Depends(get_schedule_service)],
 ) -> LessonResponse:
-    service = JournalService(JournalRepository(session))
     checked_group = None
     if data.schedule_entry_external_id is not None:
         async with session.begin():
@@ -182,15 +178,14 @@ async def patch_lesson(
     data: LessonPatch,
     user: CurrentUser,
     session: LksSessionDep,
+    service: JournalServiceDep,
     if_match: Annotated[str, Header(alias="If-Match", description="Текущий ETag ресурса")],
     request: Request,
     response: Response,
 ) -> LessonResponse | Response:
     try:
         async with session.begin():
-            updated = await JournalService(JournalRepository(session)).patch_lesson(
-                user, lesson_id, data, if_match.strip(" \t")
-            )
+            updated = await service.patch_lesson(user, lesson_id, data, if_match.strip(" \t"))
     except LessonPreconditionFailed as exc:
         problem = problem_response(exc.status_code, exc.code, exc.title, trace_id=request.state.trace_id)
         problem.headers["ETag"] = exc.etag
@@ -199,23 +194,18 @@ async def patch_lesson(
     return updated
 
 
-async def require_grade_read_access(offering_id: UUID, user: CurrentUser) -> User:
+async def require_grade_read_access(offering_id: UUID, user: CurrentUser, access: AccessClientDep) -> User:
+    """Подтвердить роль и ресурсное право чтения оценок."""
     if not set(user.roles) & {"admin", "methodist", "student", "parent", "curator", "teacher"}:
         raise ApiError(403, "insufficient_scope", "Нет прав на чтение оценок")
     if "teacher" in user.roles:
         grade_actor_id(user)
-    await _check_grade_resource(user, offering_id, "read")
+    await _check_grade_resource(user, offering_id, "read", access)
     return user
 
 
-async def _check_grade_resource(user: User, offering_id: UUID, action: str) -> None:
-    if settings.app_env == "dev" and not settings.access_base_url:
-        return
-    try:
-        async with asyncio.timeout(3):
-            allowed = await AccessClient().has_access(user.id, "offering", str(offering_id), action)
-    except (NotImplementedError, OSError, HTTPError) as exc:
-        raise ApiError(503, "access_unavailable", "Сервис прав недоступен") from exc
+async def _check_grade_resource(user: User, offering_id: UUID, action: str, access: AccessClientDep) -> None:
+    allowed = await access.has_access(user.id, "offering", str(offering_id), action)
     if allowed is not True:
         raise ApiError(403, "insufficient_scope", "Нет прав на дисциплину")
 
@@ -243,11 +233,12 @@ async def list_grades(
     )
 
 
-async def require_grade_write_access(offering_id: UUID, user: CurrentUser) -> UUID:
+async def require_grade_write_access(offering_id: UUID, user: CurrentUser, access: AccessClientDep) -> UUID:
+    """Подтвердить автора и ресурсное право записи оценок."""
     if not set(user.roles) & {"teacher", "methodist", "admin"}:
         raise ApiError(403, "insufficient_scope", "Нет прав на запись оценок")
     actor_id = grade_actor_id(user)
-    await _check_grade_resource(user, offering_id, "write")
+    await _check_grade_resource(user, offering_id, "write", access)
     return actor_id
 
 
@@ -367,7 +358,36 @@ async def get_summary(offering_id: str) -> dict[str, object]:
     raise NotImplementedError(offering_id)
 
 
-@router.get("/offerings/{offering_id}/history", summary="История изменений")
-async def get_history(offering_id: str) -> list[dict[str, object]]:
-    """TODO(T10.3)."""
-    raise NotImplementedError(offering_id)
+@router.get(
+    "/offerings/{offering_id}/history",
+    operation_id="getJournalHistory",
+    summary="История изменений журнала",
+    description=(
+        "История своей дисциплины для преподавателя, своих групп для куратора, "
+        "а также для методиста и администратора. Сортировка по времени и UUID от новых к старым. "
+        "Период задаётся включительно по UTC. Курсор следующей страницы — в заголовке X-Next-Cursor."
+    ),
+    responses={
+        200: {"headers": {"X-Next-Cursor": {"schema": {"type": "string"}}}},
+        **_READ_ERRORS,
+        **{
+            code: {
+                "description": title,
+                "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
+            }
+            for code, title in ((400, "Некорректные фильтры или курсор"), (404, "Дисциплина не найдена"))
+        },
+    },
+)
+async def get_history(
+    offering_id: UUID,
+    user: CurrentUser,
+    service: JournalHistoryServiceDep,
+    response: Response,
+    filters: Annotated[HistoryFilters, Query()],
+) -> list[AuditRecordResponse]:
+    """Получить страницу истории после проверки дисциплины и области групп."""
+    page = await service.read(user, offering_id, filters)
+    if page.next_cursor is not None:
+        response.headers["X-Next-Cursor"] = page.next_cursor
+    return page.items

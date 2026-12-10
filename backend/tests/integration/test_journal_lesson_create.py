@@ -39,7 +39,7 @@ from app.services.journal_service import JournalService
 from app.services.lks_schedule_source import LksScheduleSource
 from app.services.schedule_service import ScheduleService, ScheduleSource
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("trusted_resource_access")]
 BACKEND = Path(__file__).resolve().parents[2]
 
 
@@ -203,7 +203,8 @@ async def test_post_lesson_checks_schedule_and_commits_audit(client, journal_pos
         ).one()
         assert (audit.action, audit.before, audit.actor_id) == ("create", None, offering.teacher_id)
         assert audit.after == {
-            key: value for key, value in created.json().items() if key not in {"closed", "etag"}
+            **{key: value for key, value in created.json().items() if key not in {"closed", "etag"}},
+            "group_id": offering.group_id,
         }
         session.add(
             Statement(
@@ -301,11 +302,15 @@ async def test_lesson_patch_edit_window_and_audit(journal_postgres, monkeypatch,
             actor.id,
             now,
         )
-        assert entry.before == {"topic": None, "lesson_type": "practice"}
+        assert entry.before["topic"] is None and entry.before["lesson_type"] == "practice"
+        assert (
+            entry.before["offering_id"] == str(offering.id) and entry.before["group_id"] == offering.group_id
+        )
         after = {"topic": "Новая тема", "lesson_type": "lab"}
         if days == 31:
             after["comment"] = "Уточнение темы"
-        assert entry.after == after
+        assert all(entry.after[field] == value for field, value in after.items())
+        assert entry.after["id"] == str(lesson.id)
 
 
 async def test_patch_lesson_api_and_concurrent_etags(client, journal_postgres, monkeypatch):
@@ -360,7 +365,8 @@ async def test_patch_lesson_api_and_concurrent_etags(client, journal_postgres, m
 
     async with sessions.begin() as session:
         audit = (await session.scalars(select(AuditRecord).where(AuditRecord.entity_id == lesson.id))).one()
-        assert audit.after == change
+        assert all(audit.after[field] == value for field, value in change.items())
+        assert audit.after["offering_id"] == str(offering.id)
         session.add(
             Statement(
                 offering_id=offering.id, period_id=offering.period_id, version=1, status="signed", rows=[]
@@ -392,6 +398,7 @@ async def test_extra_requires_audited_reason(client, journal_postgres, monkeypat
         ) == {
             **{key: value for key, value in response.json().items() if key not in {"closed", "etag"}},
             "comment": "Причина",
+            "group_id": offering.group_id,
         }
 
 

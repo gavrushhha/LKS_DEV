@@ -351,6 +351,11 @@ async def test_patch_always_changes_version_when_clock_is_equal(monkeypatch) -> 
 async def test_patch_route_runs_service_and_repository(client: AsyncClient, monkeypatch) -> None:
     """Проверить связку HTTP, сервиса, репозитория и аудита на синтетических данных."""
     _, session, grade, actor = setup_repository()
+    session.execute = AsyncMock(
+        return_value=MagicMock(
+            one_or_none=lambda: Offering(id=grade.offering_id, teacher_id=actor, group_id="1")
+        )
+    )
     session.begin.return_value.__aenter__ = AsyncMock()
     session.begin.return_value.__aexit__ = AsyncMock(return_value=False)
     user = User(id=str(actor), login="test", roles=("teacher",))
@@ -382,3 +387,6 @@ async def test_patch_route_runs_service_and_repository(client: AsyncClient, monk
     finally:
         app.dependency_overrides.pop(get_current_user, None)
         app.dependency_overrides.pop(get_lks_session, None)
+
+
+pytestmark = pytest.mark.usefixtures("trusted_resource_access")

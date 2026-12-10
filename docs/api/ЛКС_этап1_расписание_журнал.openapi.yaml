@@ -744,20 +744,130 @@ paths:
 
   /api/v1/journal/offerings/{offering_id}/history:
     parameters:
-      - $ref: "#/components/parameters/OfferingId"
+    - $ref: '#/components/parameters/OfferingId'
     get:
-      tags: [Journal]
+      tags:
+      - Journal
+      summary: История изменений журнала
+      description: История своей дисциплины для преподавателя, своих групп для куратора,
+        а также для методиста и администратора. Сортировка по времени и UUID от новых
+        к старым. Период задаётся включительно по UTC. Курсор следующей страницы — в
+        заголовке X-Next-Cursor.
       operationId: getJournalHistory
-      summary: "История изменений оценок и посещаемости"
-      description: "Доступно teacher (своя дисциплина), methodist, admin и curator."
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: entity
+        in: query
+        required: false
+        schema:
+          enum:
+          - lesson
+          - grade
+          - attendance
+          type: string
+        description: Вид изменённой сущности журнала
+      - name: action
+        in: query
+        required: false
+        schema:
+          enum:
+          - create
+          - update
+          - delete
+          type: string
+        description: Создание, изменение или удаление
+      - name: actor_id
+        in: query
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: UUID автора изменения
+      - name: student_id
+        in: query
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: UUID студента для оценок и посещаемости
+      - name: date_from
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date
+        description: Первая дата изменения в UTC, включительно
+      - name: date_to
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date
+        description: Последняя дата изменения в UTC, включительно
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          description: Количество записей на странице
+          default: 50
+          title: Limit
+        description: Количество записей на странице
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 768
+        description: Курсор из X-Next-Cursor предыдущей страницы с теми же фильтрами
       responses:
-        "200":
-          description: "Записи аудита"
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
                 type: array
-                items: {$ref: "#/components/schemas/AuditRecord"}
+                items:
+                  $ref: '#/components/schemas/AuditRecord'
+                title: Response Getjournalhistory
+          headers:
+            X-Next-Cursor:
+              schema:
+                type: string
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Сервис недоступен
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '400':
+          description: Некорректные фильтры или курсор
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Дисциплина не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
 
   /api/v1/statements:
     post:
@@ -1463,16 +1573,59 @@ components:
         include_students_without_grades: {type: boolean, default: true}
 
     AuditRecord:
-      type: object
       properties:
-        id: {type: string, format: uuid}
-        entity: {type: string, example: grade}
-        entity_id: {type: string, format: uuid}
-        action: {type: string, enum: [create, update, delete]}
-        actor: {$ref: "#/components/schemas/Ref"}
-        before: {type: object, nullable: true}
-        after: {type: object, nullable: true}
-        created_at: {type: string, format: date-time}
+        id:
+          type: string
+          format: uuid
+          title: Id
+        entity:
+          type: string
+          enum:
+          - lesson
+          - grade
+          - attendance
+          title: Entity
+        entity_id:
+          type: string
+          format: uuid
+          title: Entity Id
+        action:
+          type: string
+          enum:
+          - create
+          - update
+          - delete
+          title: Action
+        actor:
+          $ref: '#/components/schemas/Ref'
+        before:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Before
+        after:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: After
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+      type: object
+      required:
+      - id
+      - entity
+      - entity_id
+      - action
+      - actor
+      - before
+      - after
+      - created_at
+      title: AuditRecord
+      description: Публичная запись истории без изменения сохранённого аудита.
 
     DictionaryItem:
       type: object

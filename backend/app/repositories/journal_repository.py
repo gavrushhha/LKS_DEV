@@ -20,6 +20,7 @@ from app.domain.rules import (
     is_grade_lower,
     within_edit_window,
 )
+from app.integrations.access import AccessClient
 from app.models.base import Base
 from app.models.grading_scale import GradingScale
 from app.models.journal import (
@@ -33,6 +34,7 @@ from app.models.journal import (
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleTeacher
 from app.repositories.bulk_idempotency import reserve_bulk_request
 from app.repositories.dictionary_read import dictionary_ids_by_guid
+from app.repositories.journal_audit import snapshot_grade
 from app.schemas.common import Ref
 from app.schemas.journal import BulkError, BulkResult, GradeBulkItem, OfferingResponse
 
@@ -44,11 +46,31 @@ class OfferingReadScope:
     unrestricted: bool = False
     teacher_id: UUID | None = None
     group_ids: frozenset[str] = frozenset()
+    offering_ids: frozenset[UUID] | None = None
 
-    def predicate(self) -> ColumnElement[bool]:
-        if self.unrestricted:
-            return true()
-        return or_(Offering.teacher_id == self.teacher_id, Offering.group_id.in_(self.group_ids))
+    def predicate(
+        self,
+        *,
+        group_id: str | None = None,
+        teacher_id: UUID | None = None,
+        period_id: UUID | None = None,
+    ) -> ColumnElement[bool]:
+        """Пересечь серверную область и ресурсные права с фильтрами запроса."""
+        local = (
+            true()
+            if self.unrestricted
+            else or_(Offering.teacher_id == self.teacher_id, Offering.group_id.in_(self.group_ids))
+        )
+        filters = [local]
+        if self.offering_ids is not None:
+            filters.append(Offering.id.in_(self.offering_ids))
+        if group_id is not None:
+            filters.append(Offering.group_id == group_id)
+        if teacher_id is not None:
+            filters.append(Offering.teacher_id == teacher_id)
+        if period_id is not None:
+            filters.append(Offering.period_id == period_id)
+        return and_(*filters)
 
 
 @dataclass(frozen=True)
@@ -90,8 +112,9 @@ def _offering_closed() -> ColumnElement[bool]:
 
 
 class JournalRepository:
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(self, session: AsyncSession, access: AccessClient | None = None) -> None:
         self._session = session
+        self._access = access
 
     async def list_offerings(
         self,
@@ -123,16 +146,9 @@ class JournalRepository:
             .outerjoin(teacher_model, teacher_model.source_id == teachers.c.source_id)
             .order_by(Offering.id)
         )
-        filters = [scope.predicate()]
-        if group_id is not None:
-            filters.append(Offering.group_id == group_id)
-        if teacher_id is not None:
-            filters.append(Offering.teacher_id == teacher_id)
-        if period_id is not None:
-            filters.append(Offering.period_id == period_id)
-
-        statement = statement.where(*filters)
-        count = select(func.count()).select_from(Offering).where(*filters)
+        predicate = scope.predicate(group_id=group_id, teacher_id=teacher_id, period_id=period_id)
+        statement = statement.where(predicate)
+        count = select(func.count()).select_from(Offering).where(predicate)
         total = (await self._session.execute(count)).scalar_one()
         if cursor is not None:
             statement = statement.where(Offering.id > cursor)
@@ -390,7 +406,7 @@ class JournalRepository:
         late = (now - grade.created_at).total_seconds() > COMMENT_REQUIRED_AFTER_HOURS * 3600
         if (lowering or late) and len((comment or "").strip()) < MIN_COMMENT_LENGTH:
             raise ApiError(422, "business_rule_violation", "Нужен комментарий не короче 10 символов")
-        before = {"value": grade.value, "comment": grade.comment}
+        before = snapshot_grade(grade, group_id=offering.group_id)
         new_comment = comment if comment_provided else grade.comment
         # Версия должна измениться даже при совпадении времени с предыдущей правкой.
         next_version_time = max(now, grade.updated_at + timedelta(microseconds=1))
@@ -403,8 +419,8 @@ class JournalRepository:
                 action="updated",
                 actor_id=actor_id,
                 before=before,
-                after={"value": value, "comment": new_comment},
-                created_at=now,
+                after=snapshot_grade(grade, group_id=offering.group_id),
+                created_at=next_version_time,
             )
         )
         await self._session.flush()
@@ -448,16 +464,7 @@ class JournalRepository:
             if not within_edit_window(lesson.date, now.date()):
                 if "methodist" not in roles:
                     raise ApiError(403, "edit_window_expired", "Удаление доступно только методисту")
-        before = {
-            "offering_id": str(grade.offering_id),
-            "student_id": str(grade.student_id),
-            "lesson_id": str(grade.lesson_id) if grade.lesson_id else None,
-            "value": grade.value,
-            "grade_type": grade.grade_type,
-            "weight": str(grade.weight),
-            "comment": grade.comment,
-            "deleted_at": None,
-        }
+        before = snapshot_grade(grade, group_id=offering.group_id)
         grade.deleted_at = now
         grade.updated_at = max(now, grade.updated_at + timedelta(microseconds=1))
         self._session.add(
@@ -468,8 +475,8 @@ class JournalRepository:
                 action="deleted",
                 actor_id=actor_id,
                 before=before,
-                after={"deleted_at": now.isoformat(), "reason": reason},
-                created_at=now,
+                after={**snapshot_grade(grade, group_id=offering.group_id), "reason": reason},
+                created_at=grade.updated_at,
             )
         )
         # TODO(T13.1): добавить grade.updated в transactional outbox той же транзакции.
@@ -499,6 +506,10 @@ class JournalRepository:
             ):
                 raise ApiError(403, "insufficient_scope", "Нет прав на дисциплину")
             now = datetime.now(UTC)
+            if self._access is not None:
+                for kind, identifier in (("offering", str(offering.id)), ("group", offering.group_id)):
+                    if not await self._access.has_access(str(actor_id), kind, identifier, "write"):
+                        raise ApiError(403, "insufficient_scope", "Нет доступа к дисциплине или группе")
             record = None
             if key is not None:
                 record, reserved = await reserve_bulk_request(
@@ -630,11 +641,7 @@ class JournalRepository:
                             )
                         )
                         continue
-                    before = {
-                        "value": existing.value,
-                        "weight": str(existing.weight),
-                        "comment": existing.comment,
-                    }
+                    before = snapshot_grade(existing, group_id=offering.group_id)
                     existing.value = item.value
                     existing.weight = item.weight
                     existing.comment = item.comment
@@ -648,8 +655,8 @@ class JournalRepository:
                             action="updated",
                             actor_id=actor_id,
                             before=before,
-                            after={"value": item.value, "weight": str(item.weight), "comment": item.comment},
-                            created_at=now,
+                            after=snapshot_grade(existing, group_id=offering.group_id),
+                            created_at=existing.updated_at,
                         )
                     )
                     result.applied += 1
@@ -676,15 +683,7 @@ class JournalRepository:
                     action="created",
                     actor_id=actor_id,
                     before=None,
-                    after={
-                        "value": item.value,
-                        "grade_type": item.grade_type,
-                        "student_id": str(item.student_id),
-                        "offering_id": str(offering_id),
-                        "lesson_id": str(item.lesson_id) if item.lesson_id else None,
-                        "weight": str(item.weight),
-                        "comment": item.comment,
-                    },
+                    after=snapshot_grade(grade, group_id=offering.group_id),
                     created_at=now,
                 )
                 self._session.add_all([grade, audit])

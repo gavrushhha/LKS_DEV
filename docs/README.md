@@ -11,7 +11,7 @@
 | Контракт API | [Эталон OpenAPI](api/ЛКС_этап1_расписание_журнал.openapi.yaml), идентичная [backend-копия](../backend/openapi/openapi.yaml) |
 | Задачи | [Локальный XLSX](backlog/ЛКС_этап1_бэклог.xlsx) и [приоритетные уточнения постановок](backlog/clarifications.md) |
 | Расписание | [Снимки](schedule/schedule_snapshot_design.md), [локальная схема БД](schedule/schedule_local_db.md) |
-| Журнал | [БРС и ведомости](journal/grading_and_statements.md), [реализация доступа посещаемости](journal/attendance-access.md), [массовая посещаемость](journal/T9.1-attendance-bulk.md) |
+| Журнал | [БРС и ведомости](journal/grading_and_statements.md), [ресурсные права журнала](journal-access.md), [аудит](journal-audit.md), [история](journal-history.md), [реализация доступа посещаемости](journal/attendance-access.md), [массовая посещаемость](journal/T9.1-attendance-bulk.md) |
 | Тандем | [Чтение источника](integrations/tandem/tandem_read_interface.md), [исходящая шина](integrations/tandem/tandem_bus.md), [outbox](integrations/tandem/tandem_outbox.md), [планы SQL](integrations/tandem/tandem_explain_analyze.md), [пример bindings](integrations/tandem/tandem-bindings.example.json) |
 | Архитектурные решения | [Read-only расписание](adr/0001-schedule-read-only.md), [режим доступа](adr/0002-tandem-access-mode.md), [мастер-система БРС/ведомостей](adr/0003-grading-statements-master.md) |
 | История реализации | [Инфраструктура](file_reference/m1.md), [оценки](file_reference/t8.md) — исторические отчёты, не источники новых прав |

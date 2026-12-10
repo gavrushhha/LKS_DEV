@@ -17,7 +17,7 @@ from app.main import app
 from app.models.journal import Grade, JournalStudent, Lesson, Offering
 from app.models.schedule_dictionary import ScheduleGroup
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("trusted_resource_access")]
 
 
 async def test_grades_filtering_on_postgres() -> None:

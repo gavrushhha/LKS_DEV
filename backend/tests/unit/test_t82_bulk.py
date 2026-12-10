@@ -385,3 +385,6 @@ async def test_bulk_rejects_only_rows_with_unstorable_text():
     args = repository.bulk_create_grades.await_args.args
     assert [index for index, _ in args[4]] == [2]
     assert [error.index for error in args[5]] == [0, 1]
+
+
+pytestmark = pytest.mark.usefixtures("trusted_resource_access")
