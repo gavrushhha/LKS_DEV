@@ -61,19 +61,18 @@ class BrsThreshold(BaseModel):
     grade: str = Field(min_length=1)
 
 
-class GradingScale(BaseModel):
-    """Шкала оценивания с необязательными проходной оценкой и порогами."""
+class GradingScaleFields(BaseModel):
+    """Поля и общие правила проверки шаблона шкалы оценивания."""
 
     model_config = ConfigDict(from_attributes=True)
 
-    id: UUID
     name: str = Field(min_length=1)
     values: list[Annotated[str, Field(min_length=1)]] = Field(min_length=1)
     pass_value: str | None = None
     brs_thresholds: list[BrsThreshold] | None = None
 
     @model_validator(mode="after")
-    def validate_scale_values(self) -> "GradingScale":
+    def validate_scale_values(self) -> "GradingScaleFields":
         """Проверить, что проходная оценка и пороги БРС соответствуют допустимым значениям."""
         allowed = set(self.values)
         if self.pass_value is not None and self.pass_value not in allowed:
@@ -81,6 +80,18 @@ class GradingScale(BaseModel):
         if self.brs_thresholds is not None and any(item.grade not in allowed for item in self.brs_thresholds):
             raise ValueError("Оценка порога БРС должна входить в список значений шкалы")
         return self
+
+
+class GradingScale(GradingScaleFields):
+    """Сохранённая шкала с идентификатором."""
+
+    id: UUID
+
+
+class GradingScaleCreate(GradingScaleFields):
+    """Данные нового локального шаблона без назначаемого клиентом идентификатора."""
+
+    model_config = ConfigDict(extra="forbid")
 
 
 class DictionaryPage(BaseModel):
