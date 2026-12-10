@@ -1,13 +1,39 @@
 name: Frontend CI
+run-name: "PR #${{ github.event.pull_request.number }} base ${{ github.event.pull_request.base.sha }}"
 
 on:
   pull_request:
     paths:
       - "**/*.dart"
+      - "frontend/**"
       - ".github/workflows/**"
+      - ".github/scripts/**"
+      - "!**/*.md"
+      - "!backend/openapi/openapi.yaml"
+      - "!docs/api/ЛКС_этап1_расписание_журнал.openapi.yaml"
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.select.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Select checks for changed code
+        id: select
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/ci_changes.py frontend
+
   frontend:
+    needs: changes
+    # Ошибка gate не должна превращать непроверенный код в зелёный skip.
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
