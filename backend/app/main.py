@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager, suppress
 from typing import Any
 from uuid import uuid4
 
+import httpx
 import structlog
 from fastapi import FastAPI, Request
 from pydantic import BaseModel
@@ -31,6 +32,8 @@ from app.core.schedule_cache import ScheduleCache
 from app.core.schedule_snapshot_store import RedisScheduleSnapshotStore
 from app.core.schedule_source_status_store import RedisScheduleSourceStatusStore
 from app.integrations.access import AccessClient
+from app.integrations.http import ExternalHttpClient
+from app.integrations.identity import IdentityClient
 from app.models.journal import AttendanceBulkRequestRecord, BulkRequestRecord
 from app.repositories.dictionary_repository import DictionaryRepository
 from app.repositories.lks_dictionaries import LksDictionarySource
@@ -100,6 +103,9 @@ async def _maintain_bulk_results(sessions: async_sessionmaker[AsyncSession]) -> 
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Открыть общие ресурсы приложения и освободить их при остановке."""
     logger.info("app_started", env=settings.app_env, tandem_mode=settings.tandem_mode)
+    app.state.external_http = httpx.AsyncClient()
+    app.state.external_transport = ExternalHttpClient(app.state.external_http)
+    app.state.identity_client = IdentityClient(app.state.external_transport)
     app.state.access_client = AccessClient()
     app.state.rabbitmq = None
     app.state.rabbitmq_lock = asyncio.Lock()
@@ -186,6 +192,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await cleanup
         if app.state.rabbitmq is not None:
             await app.state.rabbitmq.close()
+        await app.state.external_http.aclose()
         await app.state.redis.aclose()
         await app.state.db.dispose()
         await app.state.tandem_client.close()
