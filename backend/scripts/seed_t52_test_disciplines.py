@@ -5,7 +5,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from sqlalchemy import delete
+from sqlalchemy import delete, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -20,6 +20,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 async def seed_test_disciplines(sessions: async_sessionmaker[AsyncSession]) -> None:
     """Пересоздать контрольный набор из 10 003 дисциплин в тестовой БД."""
     async with sessions.begin() as session:
+        await session.execute(text("SET LOCAL lks.tandem_capture = 'off'"))
         await session.execute(delete(ScheduleDiscipline))
         session.add_all(
             ScheduleDiscipline(source_id=str(i), title=f"Дисциплина {i}", number=str(i), user_code=None)

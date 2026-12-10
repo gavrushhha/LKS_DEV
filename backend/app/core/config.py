@@ -32,6 +32,15 @@ class Settings(BaseSettings):
     tandem_statement_timeout_ms: int = 5000
     tandem_budget_rpm: int = 60
 
+    # REST-адаптер мастер-системы для исходящих изменений ЛКС.
+    tandem_bus_url: str = ""
+    tandem_bus_username: str = ""
+    tandem_bus_password: SecretStr = Field(default=SecretStr(""), repr=False)
+    tandem_bus_source: str = "dev_api"
+    tandem_bus_destination: str = "nsi"
+    tandem_bus_bindings_file: str | None = None
+    tandem_bus_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+
     redis_dsn: SecretStr = SecretStr("redis://localhost:6379/0")
     rabbitmq_dsn: SecretStr = SecretStr("amqp://guest:guest@localhost:5672/")
     schedule_cache_ttl_seconds: int = Field(default=60, ge=1, le=60)
@@ -46,12 +55,15 @@ class Settings(BaseSettings):
 
     identity_jwks_url: str = ""
     access_base_url: str = ""
+    access_stub_policy_file: str = ""
     files_base_url: str = ""
 
     allowed_period_days: int = Field(default=92, description="Максимальный период выборки расписания")
 
     @model_validator(mode="after")
     def validate_environment(self) -> "Settings":
+        if self.access_stub_policy_file and self.app_env != "dev":
+            raise ValueError("ACCESS_STUB_POLICY_FILE разрешён только для dev")
         if self.app_env in {"stage", "prod"}:
             dsn = self.lks_db_dsn.get_secret_value()
             if not dsn or "localhost" in dsn or ":lks@" in dsn:

@@ -8,7 +8,14 @@ from sqlalchemy import pool
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from app.core.config import settings
-from app.models import grading_scale, journal, outbox, schedule_dictionary, schedule_snapshot  # noqa: F401  — регистрация моделей
+from app.models import (  # noqa: F401
+    grading_scale,
+    journal,
+    outbox,
+    schedule_dictionary,
+    schedule_snapshot,
+    tandem_outbox,
+)
 from app.models.base import Base
 
 config = context.config

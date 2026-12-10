@@ -40,6 +40,9 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools.packages.find]
 include = ["app*"]
 
+[tool.setuptools.package-data]
+"app.integrations.tandem" = ["writable_catalog.json"]
+
 [tool.ruff]
 line-length = 110
 target-version = "py312"

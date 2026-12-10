@@ -12,7 +12,7 @@ from app.main import app
 BACKEND = Path(__file__).resolve().parents[1]
 REFERENCE_SPECS = (
     BACKEND / "openapi" / "openapi.yaml",
-    BACKEND.parent / "docs" / "ЛКС_этап1_расписание_журнал.openapi.yaml",
+    BACKEND.parent / "docs" / "api" / "ЛКС_этап1_расписание_журнал.openapi.yaml",
 )
 DICTIONARY_ROUTES = frozenset(
     {
@@ -34,6 +34,7 @@ SCHEDULE_ROUTES = frozenset(
 IMPLEMENTED_ROUTES = DICTIONARY_ROUTES | SCHEDULE_ROUTES | frozenset({"/health", "/ready"})
 CREATE_LESSON_ROUTE = "/api/v1/journal/offerings/{offering_id}/lessons"
 PATCH_LESSON_ROUTE = "/api/v1/journal/lessons/{lesson_id}"
+HISTORY_ROUTE = "/api/v1/journal/offerings/{offering_id}/history"
 GRADE_OPERATIONS = {
     ("/api/v1/journal/offerings/{offering_id}/grades", "get"),
     ("/api/v1/journal/offerings/{offering_id}/grades:bulk", "post"),
@@ -41,6 +42,7 @@ GRADE_OPERATIONS = {
     ("/api/v1/journal/grades/{grade_id}", "delete"),
 }
 JOURNAL_EXTRA_STATUSES = {
+    (HISTORY_ROUTE, "get"): set(),
     **{operation: {"400"} for operation in GRADE_OPERATIONS},
     ("/api/v1/journal/offerings/{offering_id}/attendance:bulk", "post"): {
         "400",
@@ -231,13 +233,17 @@ def _verify_journal_contract(expected: dict[str, Any], actual: dict[str, Any]) -
             etag = {"schema": {"type": "string"}}
             if any(responses[status].get("headers", {}).get("ETag") != etag for status in ("200", "412")):
                 raise ValueError(f"{label}: ответы 200 и 412 должны содержать ETag")
+        if route == HISTORY_ROUTE and responses["200"].get("headers") != ref_op["responses"]["200"].get(
+            "headers"
+        ):
+            raise ValueError(f"{label}: заголовок курсора не соответствует контракту")
 
 
 def verify_openapi_contract(actual: dict[str, Any]) -> None:
     """Сверить две эталонные спеки между собой и сгенерированную схему OpenAPI с ними."""
     spec_bytes = [path.read_bytes() for path in REFERENCE_SPECS]
     if spec_bytes[0] != spec_bytes[1]:
-        raise ValueError("Эталонные OpenAPI-спеки в backend/openapi и docs/ различаются")
+        raise ValueError("Эталонные OpenAPI-спеки в backend/openapi и docs/api различаются")
 
     act_components = actual.get("components", {}).get("schemas", {})
     for spec_path, raw_bytes in zip(REFERENCE_SPECS, spec_bytes, strict=True):

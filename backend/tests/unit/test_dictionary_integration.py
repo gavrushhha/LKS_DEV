@@ -100,7 +100,7 @@ def test_contract_accepts_t2_id_and_preserves_demo_uuid():
     assert "format" not in item["properties"]["id"]
     for path in (
         BACKEND / "openapi/openapi.yaml",
-        BACKEND.parent / "docs/ЛКС_этап1_расписание_журнал.openapi.yaml",
+        BACKEND.parent / "docs/api/ЛКС_этап1_расписание_журнал.openapi.yaml",
     ):
         contract = yaml.safe_load(path.read_text(encoding="utf-8"))
         expected = contract["components"]["schemas"]["DictionaryItem"]

@@ -1,7 +1,7 @@
 """Хранилище событий для транзакционной публикации.
 
 Revision ID: 20261207_01
-Revises: 20261206_03
+Revises: 20261208_01
 """
 
 import sqlalchemy as sa
@@ -9,7 +9,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "20261207_01"
-down_revision = "20261206_03"
+down_revision = "20261208_01"
 branch_labels = None
 depends_on = None
 

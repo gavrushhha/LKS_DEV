@@ -1,0 +1,918 @@
+{
+  "academicDegree": {
+    "name": "string (1200)",
+    "typeID": "scienceDegreeType"
+  },
+  "academicGroup": {
+    "name": "string (255)",
+    "number": "integer",
+    "archival": "boolean",
+    "archiveDate": "date",
+    "yearBegin": "integer",
+    "yearEnd": "integer",
+    "creationDate": "date",
+    "description": "string (4000)",
+    "departmentID": "department",
+    "educationalProgramID": "educationalProgram",
+    "courseID": "course",
+    "employeeID": "employee",
+    "captainStudentID": "student"
+  },
+  "academicStatus": {
+    "name": "string (255)",
+    "typeID": "scienceStatusType"
+  },
+  "addEventType": {
+    "name": "string (1200)",
+    "abbreviation": "string (255)"
+  },
+  "compensationType": {
+    "name": "string (255)",
+    "nameShort": "string (255)",
+    "group": "string (255)"
+  },
+  "course": {
+    "number": "integer",
+    "name": "string (1200)"
+  },
+  "department": {
+    "oKATOCode": "string (255)",
+    "okonh": "string (255)",
+    "okpo": "string (255)",
+    "okved": "string (255)",
+    "ogrn": "string (255)",
+    "oktmo": "string (255)",
+    "okogu": "string (255)",
+    "okfs": "string (255)",
+    "okopf": "string (255)",
+    "soato": "string (255)",
+    "kbk": "string (255)",
+    "registryNumber": "string (4)",
+    "kPP": "string (255)",
+    "inn": "string (255)",
+    "curAccount": "string (255)",
+    "perAccount": "string (255)",
+    "bank": "string (255)",
+    "bankBranch": "string (255)",
+    "bic": "string (255)",
+    "corAccount": "string (255)",
+    "payee": "string (255)",
+    "name": "string (1024)",
+    "nameShort": "string (255)",
+    "fullName": "string (1024)",
+    "isArchive": "boolean",
+    "isTopOrgUnit": "boolean",
+    "phone": "string (255)",
+    "internalPhone": "string (255)",
+    "fax": "string (255)",
+    "email": "string (255)",
+    "nominativeCaseName": "string (1024)",
+    "genitiveCaseName": "string (1024)",
+    "dativeCaseName": "string (1024)",
+    "accusativeCaseName": "string (1024)",
+    "prepositionalCaseName": "string (1024)",
+    "instrumentalCaseName": "string (1024)",
+    "webpage": "string (255)",
+    "contactData": "string (255)",
+    "rosobrId": "string (255)",
+    "upperID": "department",
+    "organizationID": "organization",
+    "typeID": "departmentType",
+    "postalAddressID": "addressRU",
+    "postalAddressFiasID": "addressFias",
+    "legalAddressID": "addressRU",
+    "legalAddressFiasID": "addressFias",
+    "factAddressID": "addressRU",
+    "factAddressFiasID": "addressFias",
+    "municipalityID": "municipality"
+  },
+  "departmentType": {
+    "name": "string (255)"
+  },
+  "developForm": {
+    "name": "string (1200)",
+    "nameShort": "string (255)",
+    "group": "string (255)"
+  },
+  "developPeriod": {
+    "name": "string (1200)",
+    "lastCourse": "integer",
+    "priority": "integer",
+    "numberOfHours": "integer",
+    "numberOfMonths": "integer",
+    "numberOfYears": "integer"
+  },
+  "eduLevel": {
+    "name": "string (1200)",
+    "nameShort": "string (255)",
+    "level": "boolean",
+    "parentEduLevelID": "eduLevel"
+  },
+  "eduPlanBlock": {
+    "common": "boolean",
+    "profileName": "string (255)",
+    "eduPlanVersionID": "eduPlanVersion"
+  },
+  "eduPlanRow": {
+    "iga": "boolean",
+    "lineNumber": "integer",
+    "number": "string (255)",
+    "name": "string (1000)",
+    "storedIndex": "string (255)",
+    "userIndex": "string (255)",
+    "totalLabor": "long",
+    "size": "integer",
+    "actionsName": "string (255)",
+    "totalWeeks": "long",
+    "childEntityCode": "string (255)",
+    "eduPlanBlockID": "eduPlanBlock",
+    "parentEduPlanRowID": "eduPlanRow",
+    "registryDisciplineID": "registryDiscipline",
+    "eppRegistryStructureID": "eppRegistryStructure"
+  },
+  "eduPlanRowLoad": {
+    "priority": "integer",
+    "loadTypeCode": "string (255)",
+    "loadTypeCatalogCode": "string (255)",
+    "loadTypeName": "string (255)",
+    "loadTypeShortName": "string (255)",
+    "loadTypeAbbreviation": "string (255)",
+    "hours": "long",
+    "hoursI": "long",
+    "hoursE": "long",
+    "eduPlanRowID": "eduPlanRow"
+  },
+  "eduPlanRowTerm": {
+    "termName": "string (255)",
+    "termIntValue": "integer",
+    "labor": "long",
+    "weeks": "long",
+    "eduPlanRowID": "eduPlanRow"
+  },
+  "eduPlanRowTermAction": {
+    "priority": "integer",
+    "actionTypeName": "string (255)",
+    "actionTypeShortName": "string (255)",
+    "actionTypeAbbreviation": "string (255)",
+    "eduPlanRowTermID": "eduPlanRowTerm",
+    "controlActionTypeID": "eppControlActionType",
+    "size": "integer"
+  },
+  "eduPlanRowTermLoad": {
+    "priority": "integer",
+    "loadTypeCode": "string (255)",
+    "loadTypeCatalogCode": "string (255)",
+    "loadTypeName": "string (255)",
+    "loadTypeShortName": "string (255)",
+    "loadTypeAbbreviation": "string (255)",
+    "hours": "long",
+    "hoursI": "long",
+    "hoursE": "long",
+    "eduPlanRowTermID": "eduPlanRowTerm"
+  },
+  "eduPlanVersion": {
+    "number": "string (255)",
+    "confirmDate": "date",
+    "gosName": "string (255)",
+    "name": "text",
+    "baseLevelName": "string (255)",
+    "programSubjectName": "string (255)",
+    "programSubjectOKSO": "string (255)",
+    "developConditionName": "string (255)",
+    "programFormName": "string (255)",
+    "standardProgramDurationName": "string (255)",
+    "developPeriodName": "string (255)",
+    "programQualificationName": "string (255)",
+    "yearsStr": "string (255)",
+    "startYear": "integer",
+    "endYear": "integer",
+    "lastNumberTerm": "integer",
+    "developPeriodID": "developPeriod",
+    "fileFileName": "string (255)",
+    "fileURL": "URL"
+  },
+  "eduProgramQualification": {
+    "name": "string (1200)",
+    "subjectIndex": "string (255)",
+    "qualificationLevelCode": "string (255)"
+  },
+  "eduProgramSubject": {
+    "name": "string (255)",
+    "nameShort": "string (255)",
+    "subjectIndex": "string (255)",
+    "subjectCode": "string (255)",
+    "outOfSyncDate": "timestamp",
+    "item": "string (255)",
+    "eduGroupID": "eduProgramSubjectGroup"
+  },
+  "eduSpecializationBase": {
+    "name": "string (255)",
+    "nameShort": "string (255)",
+    "root": "boolean",
+    "eduProgramSubjectID": "eduProgramSubject"
+  },
+  "educationLevelsHighSchool": {
+    "nameShort": "string (255)",
+    "fullName": "string (1024)",
+    "name": "string (1200)",
+    "fullTitleWithoutSubjectIndex": "string (1024)",
+    "fullTitleExtended": "string (1024)",
+    "allowStudents": "boolean",
+    "highSchoolCode": "string (255)",
+    "openDate": "date",
+    "closeDate": "date",
+    "inDepthStudy": "boolean",
+    "okso": "string (255)",
+    "yearPlusOkso": "string (255)",
+    "subjectID": "eduProgramSubject",
+    "eduLevelID": "eduLevel",
+    "topDepartmentID": "department"
+  },
+  "educationYear": {
+    "name": "string (1200)",
+    "number": "integer",
+    "current": "boolean"
+  },
+  "educationalProgram": {
+    "name": "string (255)",
+    "oKSO": "string (255)",
+    "profileOKSO": "string (255)",
+    "programBachelorDegree": "boolean",
+    "programSpecialistDegree": "boolean",
+    "programMasterDegree": "boolean",
+    "programPostgraduate": "boolean",
+    "programTraineeship": "boolean",
+    "programInternship": "boolean",
+    "programBasic": "boolean",
+    "programProf": "boolean",
+    "programSecondaryProf": "boolean",
+    "programHigherProf": "boolean",
+    "programHigherQual": "boolean",
+    "programAdditional": "boolean",
+    "programAdditionalProf": "boolean",
+    "programAdditionalChildAdults": "boolean",
+    "inDepthStudy": "boolean",
+    "isUsed": "boolean",
+    "ovzProf": "boolean",
+    "developPeriodCode": "string (255)",
+    "professionalitetSPO": "boolean",
+    "settlementFiasGuid": "string (36)",
+    "idPath": "string (255)",
+    "branchSettlementID": "address",
+    "developFormID": "developForm",
+    "developPeriodID": "developPeriod",
+    "developConditionID": "developCondition",
+    "developTechID": "developTech",
+    "departmentID": "department",
+    "territorialDepartmentID": "department",
+    "productiveDepartmentID": "department",
+    "deansOfficeID": "department",
+    "responsibleDepartmentID": "department",
+    "institutionDepartmentID": "department",
+    "eduProgramQualificationID": "eduProgramQualification",
+    "targetEduLevelID": "eduLevel",
+    "eduLevelID": "eduLevel",
+    "educationLevelsHighSchoolID": "educationLevelsHighSchool"
+  },
+  "employee": {
+    "postCode": "string (255)",
+    "contractKind": "string (255)",
+    "employmentKind": "string (255)",
+    "rate": "double",
+    "employmentDate": "date",
+    "dischargeDate": "date",
+    "phoneNumber": "string (255)",
+    "mobilePhoneNumber": "string (255)",
+    "workWeekDuration": "integer",
+    "weekWorkLoad": "integer",
+    "profession": "string (255)",
+    "mainJob": "boolean",
+    "departmentType2PostID": "departmentType2Post",
+    "salaryRaisingCoefficientID": "salaryRaisingCoefficient",
+    "weekWorkLoadID": "employeeWeekWorkLoad",
+    "humanID": "human",
+    "postID": "post",
+    "departmentID": "department",
+    "topOrgUnitID": "department",
+    "organizationID": "organization",
+    "statusID": "employeeStatus",
+    "employmentTypeID": "employmentType",
+    "gradeID": "grade"
+  },
+  "employeeDepartmentHead": {
+    "employeeID": "employee",
+    "departmentID": "department"
+  },
+  "employeeForPpsEntry": {
+    "removalDate": "timestamp",
+    "employeeID": "employee",
+    "ppsEntryID": "ppsEntryByEmployee"
+  },
+  "employeeStatus": {
+    "name": "string (1200)",
+    "nameShort": "string (255)",
+    "active": "boolean"
+  },
+  "employmentType": {
+    "name": "string (255)"
+  },
+  "enrEnrollmentExtract": {
+    "number": "integer",
+    "cancelled": "boolean",
+    "studentID": "student",
+    "enrRequestedCompetitionID": "enrRequestedCompetition",
+    "eduProgramSubjectID": "eduProgramSubject",
+    "developFormID": "developForm",
+    "enrOrderID": "enrOrder",
+    "extractStateID": "extractStates"
+  },
+  "enrOrder": {
+    "number": "string (255)",
+    "commitDate": "date",
+    "actionDate": "date",
+    "enrEnrollmentCampaignID": "enrEnrollmentCampaign",
+    "orderStateID": "orderStates",
+    "typeID": "enrOrderType"
+  },
+  "enrOrderType": {
+    "nameShort": "string (255)",
+    "name": "string (255)"
+  },
+  "eppControlActionType": {
+    "catalogCode": "string (255)",
+    "childEntityCode": "string (255)",
+    "name": "string (255)",
+    "priority": "integer",
+    "nameShort": "string (255)",
+    "abbreviation": "string (255)",
+    "organizationID": "department",
+    "defaultGroupTypeID": "eppGroupType",
+    "eppGroupTypeID": "eppGroupType"
+  },
+  "eppGroupType": {
+    "name": "string (255)",
+    "nameShort": "string (255)",
+    "abbreviation": "string (255)",
+    "priority": "integer",
+    "userCode": "string (255)"
+  },
+  "eppRealEduGroup": {
+    "activityPartID": "eppRegistryElementPart",
+    "typeID": "eppGroupType",
+    "name": "string (1200)",
+    "childEntityCode": "string (255)",
+    "groupTypeCode": "string (255)",
+    "fromWorkPlan": "boolean",
+    "yearPartID": "eppYearPart",
+    "profModuleID": "registryDiscipline",
+    "educationalProgramID": "educationalProgram"
+  },
+  "eppRealEduGroupRow": {
+    "groupID": "eppRealEduGroup",
+    "studentID": "student",
+    "removalDate": "date",
+    "studentEducationOrgUnitID": "department",
+    "studentGroupName": "string (255)"
+  },
+  "eppRegistryElementPart": {
+    "registryElementID": "registryDiscipline",
+    "number": "integer",
+    "labor": "long",
+    "size": "long",
+    "weeks": "long",
+    "userCode": "string (255)"
+  },
+  "eppRegistryElementPartFControlAction": {
+    "partID": "eppRegistryElementPart",
+    "controlActionID": "eppControlActionType"
+  },
+  "eppRegistryStructure": {
+    "nameShort": "string (255)",
+    "abbreviation": "string (255)",
+    "themeRequired": "boolean",
+    "name": "string (1200)",
+    "electivitySign": "boolean",
+    "parentID": "eppRegistryStructure"
+  },
+  "eppStudentWorkPlanElement": {
+    "studentID": "student",
+    "registryElementPartID": "eppRegistryElementPart",
+    "yearID": "eppYearEducationProcess",
+    "courseID": "course",
+    "partID": "yearDistributionPart",
+    "profModuleID": "registryDiscipline",
+    "term": "integer",
+    "removalDate": "timestamp",
+    "sourceRowID": "eppWorkPlanRegistryElementRow"
+  },
+  "eppYearEducationProcess": {
+    "educationYearID": "educationYear",
+    "name": "string (255)",
+    "startEducationDate": "date"
+  },
+  "eppYearPart": {
+    "startDate": "date",
+    "endDate": "date",
+    "yearID": "eppYearEducationProcess",
+    "partID": "yearDistributionPart"
+  },
+  "extractStates": {
+    "name": "string (1200)"
+  },
+  "foreignLanguage": {
+    "name": "string (1200)"
+  },
+  "foreignLanguageSkill": {
+    "name": "string (1200)"
+  },
+  "grade": {
+    "name": "string (1200)"
+  },
+  "hourlyPaidEmployee": {
+    "regDate": "date",
+    "beginDate": "date",
+    "endDate": "date",
+    "load": "long",
+    "archival": "boolean",
+    "number": "string (255)",
+    "humanID": "human",
+    "departmentID": "department",
+    "educationYearID": "educationYear",
+    "hourRateID": "snppsSettingsHourRate"
+  },
+  "hourlyPaidEmployeeForPpsEntry": {
+    "removalDate": "timestamp",
+    "hourlyPaidEmployeeID": "hourlyPaidEmployee",
+    "ppsEntryID": "ppsEntryByHourlyPaidEmployee"
+  },
+  "human": {
+    "name": "string (255)",
+    "lastName": "string (255)",
+    "firstName": "string (255)",
+    "middleName": "string (255)",
+    "login": "string (255)",
+    "birthDate": "date",
+    "basicEmail": "string (255)",
+    "iNN": "string (255)",
+    "sNILS": "string (255)",
+    "birthPlace": "string (255)",
+    "birthPlaceOKATO": "string (255)",
+    "sex": "string (255)",
+    "needDormitory": "boolean",
+    "citizenshipID": "oksm",
+    "addressRuID": "addressRU",
+    "addressFiasID": "addressFias",
+    "addressStringID": "addressString",
+    "principalID": "principal",
+    "photoContentFileName": "string (255)",
+    "photoContentURL": "URL"
+  },
+  "humanAcademicDegree": {
+    "date": "date",
+    "diplomaNumber": "string (255)",
+    "organization": "string (255)",
+    "scienceID": "string (255)",
+    "dSID": "string (255)",
+    "humanID": "human",
+    "academicDegreeID": "academicDegree"
+  },
+  "humanAcademicStatus": {
+    "date": "date",
+    "diplomaNumber": "string (255)",
+    "organization": "string (255)",
+    "humanID": "human",
+    "academicStatusID": "academicStatus"
+  },
+  "humanContactData": {
+    "phoneReg": "string (255)",
+    "phoneRegTemp": "string (255)",
+    "phoneFact": "string (255)",
+    "phoneDefault": "string (255)",
+    "phoneWork": "string (255)",
+    "phoneMobile": "string (255)",
+    "phoneRelatives": "string (255)",
+    "email": "string (255)",
+    "other": "string (255)",
+    "humanID": "human"
+  },
+  "identityCard": {
+    "main": "boolean",
+    "lastName": "string (255)",
+    "firstName": "string (255)",
+    "middleName": "string (255)",
+    "birthDate": "date",
+    "birthPlace": "string (255)",
+    "series": "string (255)",
+    "number": "string (255)",
+    "dateGive": "date",
+    "departmentCode": "string (255)",
+    "whoGive": "string (255)",
+    "periodFrom": "date",
+    "periodTo": "date",
+    "dayOfEntryFrom": "date",
+    "dayOfEntryTo": "date",
+    "nationality": "string (255)",
+    "humanID": "human",
+    "kindID": "identityCardKind",
+    "addressID": "addressRU",
+    "addressFiasID": "addressFias",
+    "addressStringID": "addressString"
+  },
+  "identityCardKind": {
+    "name": "string (1200)",
+    "iFNS": "string (255)",
+    "pFR": "string (255)"
+  },
+  "lksStudentPortfolioElement": {
+    "name": "string (1200)",
+    "conActionType": "string (255)",
+    "marks": "string (255)",
+    "dateFinish": "date",
+    "contentFileName": "string (255)",
+    "contentURL": "URL",
+    "studentID": "student",
+    "nsiLksStudentPortfolioElementStatusID": "lksStudentPortfolioElementStatus",
+    "nsiLksStudentPortfolioElementKindID": "lksStudentPortfolioElementKind",
+    "programFocusID": "inlearnoProgramFocus",
+    "competitionLevelID": "inlearnoCompetitionLevel",
+    "competitionKindID": "inlearnoCompetitionKind",
+    "educationLevelsHighSchoolID": "educationLevelsHighSchool",
+    "departmentID": "department"
+  },
+  "lksStudentPortfolioElementKind": {
+    "name": "string (1200)",
+    "nameShort": "string (255)",
+    "priority": "integer",
+    "isUsed": "boolean"
+  },
+  "lksStudentPortfolioElementStatus": {
+    "name": "string (1200)",
+    "nameShort": "string (255)"
+  },
+  "orderStates": {
+    "name": "string (1200)"
+  },
+  "organization": {
+    "name": "string (255)",
+    "prefix": "string (255)",
+    "dateReg": "timestamp",
+    "iNN": "string (255)",
+    "subscriber": "string (255)",
+    "iFNS": "string (255)",
+    "oKOPF": "string (255)",
+    "kFS": "string (255)",
+    "oKATO": "string (255)",
+    "oKVED": "string (255)",
+    "oKPO": "string (255)",
+    "oKONH": "string (255)",
+    "pFR": "string (255)",
+    "kPP": "string (255)",
+    "nameIFNS": "string (255)",
+    "oPF": "string (255)",
+    "nameKFS": "string (255)",
+    "nameOKVED": "string (255)",
+    "namePFR": "string (255)",
+    "nameFSS": "string (255)",
+    "nameFull": "string (255)",
+    "nameShort": "string (255)",
+    "oGRN": "string (255)",
+    "regPFR": "string (255)",
+    "regFSS": "string (255)",
+    "upperID": "organization",
+    "legalAddressID": "addressFias",
+    "factAddressID": "addressFias"
+  },
+  "personForeignLanguage": {
+    "main": "boolean",
+    "languageName": "string (255)",
+    "humanID": "human",
+    "foreignLanguageID": "foreignLanguage",
+    "foreignLanguageSkillID": "foreignLanguageSkill"
+  },
+  "place": {
+    "name": "string (255)",
+    "floor": "string (255)",
+    "buildingStr": "string (255)",
+    "area": "long",
+    "capacity": "integer",
+    "height": "long",
+    "length": "long",
+    "width": "long",
+    "windowNumber": "integer",
+    "number": "string (255)",
+    "cadastreRecordNumber": "string (255)",
+    "responsibleOrgUnitID": "department",
+    "purposeID": "placePurpose",
+    "classroomKindID": "classroomKind",
+    "conditionID": "placeCondition",
+    "floorAsEntityID": "floor",
+    "buildingID": "building"
+  },
+  "post": {
+    "name": "string (255)",
+    "aUP": "boolean",
+    "pPS": "boolean",
+    "kind": "string (255)",
+    "position": "string (255)",
+    "vUS": "string (255)",
+    "militaryDiscountCategory": "string (255)",
+    "okpdtr": "string (255)",
+    "gradeOfPost": "string (255)",
+    "qualificationGroupName": "string (255)",
+    "profQualificationGroupID": "profQualificationGroup",
+    "qualificationLevelID": "qualificationLevel",
+    "employeePostID": "employeePost",
+    "scienceDegreeTypeID": "scienceDegreeType",
+    "scienceStatusTypeID": "scienceStatusType"
+  },
+  "ppsEntryByEmployee": {
+    "creationDate": "timestamp",
+    "removalDate": "timestamp",
+    "employeeCode": "string (255)",
+    "departmentID": "department",
+    "postID": "post",
+    "personID": "human",
+    "orgUnitID": "department"
+  },
+  "realEduGroup2PpsEntry": {
+    "employeeID": "employeeForPpsEntry",
+    "hourlyPaidEmployeeID": "hourlyPaidEmployeeForPpsEntry",
+    "eppRealEduGroupID": "eppRealEduGroup",
+    "ppsEntryByEmployeeID": "ppsEntryByEmployee",
+    "ppsEntryByHourlyPaidEmployeeID": "ppsEntryByHourlyPaidEmployee"
+  },
+  "registryDiscipline": {
+    "userCode": "string (255)",
+    "name": "string (1000)",
+    "nameFull": "string (1000)",
+    "nameShort": "string (255)",
+    "loadTotal": "integer",
+    "loadTeaching": "integer",
+    "loadSelfEducation": "integer",
+    "loadLectures": "integer",
+    "loadPractice": "integer",
+    "loadLab": "integer",
+    "labour": "integer",
+    "moodleId": "long",
+    "state": "integer",
+    "subjectIndexCode": "string (255)",
+    "childEntityCode": "string (255)",
+    "comment": "text",
+    "parts": "integer",
+    "rootID": "rootRegistryElement",
+    "eppRegistryStructureID": "eppRegistryStructure",
+    "educationalOrganizationID": "department",
+    "eduProgramFileFileName": "string (255)",
+    "eduProgramFileURL": "URL",
+    "eduProgramAnnotationFileFileName": "string (255)",
+    "eduProgramAnnotationFileURL": "URL",
+    "ownerID": "department"
+  },
+  "scheduleEventPlace": {
+    "scheduleEventID": "timeTableEventReal",
+    "placeID": "place",
+    "principalLogin": "string (255)",
+    "principalName": "string (255)",
+    "createDate": "timestamp"
+  },
+  "sessionSlotLinkMark": {
+    "performDate": "date",
+    "themeCache": "string (1024)",
+    "ppsComissions": "string (2048)",
+    "documentName": "string (255)",
+    "documentShortName": "string (255)",
+    "inSession": "boolean",
+    "studentWorkPlanElementID": "eppStudentWorkPlanElement",
+    "eppGroupTypeID": "eppGroupType",
+    "mark": "string (255)",
+    "ratingMark": "double",
+    "positiveStatus": "boolean",
+    "markAsInt": "integer",
+    "scaleCatalogItemCode": "string (255)",
+    "commissionID": "sessionCommission"
+  },
+  "student": {
+    "courseNumber": "integer",
+    "termNumber": "integer",
+    "personalNumber": "string (255)",
+    "personalAccount": "string (20)",
+    "bookNumber": "string (255)",
+    "privacyNumber": "string (255)",
+    "archivePrivacyNumber": "string (255)",
+    "entranceYear": "integer",
+    "individualTraining": "boolean",
+    "target": "boolean",
+    "economicGroup": "boolean",
+    "yearEnd": "integer",
+    "archival": "boolean",
+    "personalDataProcessingAgree": "boolean",
+    "archiveDate": "date",
+    "finalQualifiyngWorkTheme": "string (1024)",
+    "finalQualifiyngWorkAdvisor": "string (255)",
+    "practicePlace": "string (255)",
+    "employment": "string (255)",
+    "enrollmentOrderDate": "date",
+    "enrollmentOrderNumber": "string (255)",
+    "enrollmentOrderEnrDate": "date",
+    "accountExpirationDate": "date",
+    "dischargeOrderDate": "date",
+    "dischargeOrderNumber": "string (255)",
+    "dischargeOrderDischargeDate": "timestamp",
+    "startDate": "date",
+    "endDate": "date",
+    "annotation": "text",
+    "comment": "text",
+    "targetContractNumber": "string (255)",
+    "targetContractDate": "date",
+    "educationalOrganizationID": "department",
+    "humanID": "human",
+    "academicGroupID": "academicGroup",
+    "educationalProgramID": "educationalProgram",
+    "compensationTypeID": "compensationType",
+    "statusID": "studentStatus",
+    "courseID": "course",
+    "categoryID": "studentCategory",
+    "programQualificationID": "eduProgramQualification",
+    "foreignLanguageID": "foreignLanguage",
+    "levelBudgetFinancingID": "budgetLevelKind",
+    "targetAdmissionOrgUnitID": "organization",
+    "targetEmployerOrgUnitID": "organization"
+  },
+  "student2EduPlanBlock": {
+    "confirmDate": "date",
+    "removalDate": "date",
+    "studentID": "student",
+    "eduPlanBlockID": "eduPlanBlock",
+    "customEduPlanID": "eppCustomEduPlan"
+  },
+  "studentCategory": {
+    "name": "string (1200)"
+  },
+  "studentOrder": {
+    "regDate": "date",
+    "number": "string (255)",
+    "comment": "text",
+    "orderTypeID": "studentOrderType",
+    "orderStatesID": "orderStates",
+    "studentID": "student"
+  },
+  "studentOrderChangeFioExtract": {
+    "changeFioDate": "date",
+    "nameOld": "string (255)",
+    "lastNameNew": "string (255)",
+    "firstNameNew": "string (255)",
+    "middleNameNew": "string (255)",
+    "basis": "string (255)",
+    "extractID": "studentOrderExtract"
+  },
+  "studentOrderExtract": {
+    "beginDate": "timestamp",
+    "endDate": "timestamp",
+    "reason": "string (255)",
+    "commited": "boolean",
+    "comment": "text",
+    "extractTypeID": "studentOrderType",
+    "extractStatesID": "extractStates",
+    "orderID": "studentOrder",
+    "studentID": "student",
+    "reasonLnkID": "studentExtractReason"
+  },
+  "studentOrderMoveExtract": {
+    "courseNumber": "integer",
+    "groupNumber": "string (255)",
+    "courseNumberNew": "integer",
+    "groupNumberNew": "string (255)",
+    "extractID": "studentOrderExtract",
+    "statusID": "studentStatus",
+    "categoryID": "studentCategory",
+    "compensationTypeID": "compensationType",
+    "eduProgramID": "educationalProgram",
+    "statusNewID": "studentStatus",
+    "categoryNewID": "studentCategory",
+    "compensationTypeNewID": "compensationType",
+    "eduProgramNewID": "educationalProgram"
+  },
+  "studentOrderType": {
+    "name": "string (255)"
+  },
+  "studentStatus": {
+    "name": "string (1200)",
+    "nameShort": "string (255)",
+    "active": "boolean",
+    "usedAsAcademicLeave": "boolean"
+  },
+  "timeTableEventReal": {
+    "comment": "text",
+    "timeTableVersionID": "timeTableVersion",
+    "bellID": "scheduleBell",
+    "bellEntryID": "scheduleBellEntry",
+    "date": "timestamp",
+    "startTime": "integer",
+    "endTime": "integer",
+    "activity": "string (255)",
+    "place": "string (255)",
+    "pps": "string (255)",
+    "students": "string (255)",
+    "onlineEventLink": "string (2048)",
+    "principalLogin": "string (255)",
+    "principalName": "string (255)",
+    "createDate": "timestamp",
+    "updateDate": "timestamp"
+  },
+  "timeTableVersion": {
+    "name": "string (255)",
+    "institutionOrgUnitID": "department",
+    "dateFrom": "timestamp",
+    "dateTo": "timestamp",
+    "primary": "boolean"
+  },
+  "trAbsenceReason": {
+    "name": "string (1200)",
+    "valid": "boolean"
+  },
+  "trJournal": {
+    "name": "string (1000)",
+    "beginDate": "date",
+    "endDate": "date",
+    "markEditEnabled": "boolean",
+    "hideAttendanceForControlEvents": "boolean",
+    "eppRegistryElementPartID": "eppRegistryElementPart"
+  },
+  "trJournalEvent": {
+    "theme": "text",
+    "comment": "text",
+    "number": "integer",
+    "eventTypeID": "addEventType",
+    "eppControlActionTypeID": "eppControlActionType",
+    "journalPartID": "trJournalPart",
+    "eppGroupTypeID": "eppGroupType"
+  },
+  "trJournalGroup": {
+    "name": "string (1200)",
+    "groupTypeID": "eppGroupType",
+    "groupID": "eppRealEduGroup",
+    "journalID": "trJournal",
+    "removalDate": "timestamp"
+  },
+  "trJournalGroupEmployee": {
+    "employeeID": "employeeForPpsEntry",
+    "hourlyPaidEmployeeID": "hourlyPaidEmployeeForPpsEntry",
+    "journalGroupID": "trJournalGroup",
+    "eppRealEduGroupID": "eppRealEduGroup",
+    "ppsEntryByEmployeeID": "ppsEntryByEmployee",
+    "ppsEntryByHourlyPaidEmployeeID": "ppsEntryByHourlyPaidEmployee"
+  },
+  "trJournalGroupEvent": {
+    "name": "text",
+    "comment": "text",
+    "startDate": "timestamp",
+    "endDate": "timestamp",
+    "eventDate": "date",
+    "journalGroupID": "trJournalGroup",
+    "bellEntryID": "scheduleBellEntry",
+    "journalEventID": "trJournalEvent",
+    "scheduleEventID": "scheduleEvent"
+  },
+  "trJournalGroupEventStudentResult": {
+    "absent": "boolean",
+    "comment": "text",
+    "gradeAsLong": "long",
+    "hourlyPaidEmployeeID": "hourlyPaidEmployeeForPpsEntry",
+    "studentID": "trJournalGroupStudent",
+    "eventID": "trJournalGroupEvent",
+    "absenceReasonID": "trAbsenceReason",
+    "employeeID": "employeeForPpsEntry",
+    "removalDate": "timestamp",
+    "gradingDate": "timestamp",
+    "gradingError": "text"
+  },
+  "trJournalGroupStudent": {
+    "studentID": "student",
+    "studentWpeID": "eppStudentWorkPlanElement",
+    "journalGroupID": "trJournalGroup",
+    "removalDate": "timestamp"
+  },
+  "trJournalPart": {
+    "number": "integer",
+    "name": "string (1200)",
+    "nsiTrJournalID": "trJournal"
+  },
+  "ttEvent2Pps": {
+    "eventID": "timeTableEventReal",
+    "ppsEntryByEmployeeID": "ppsEntryByEmployee",
+    "ppsEntryByHourlyPaidEmployeeID": "ppsEntryByHourlyPaidEmployee",
+    "principalLogin": "string (255)",
+    "principalName": "string (255)",
+    "createDate": "timestamp"
+  },
+  "yearDistribution": {
+    "name": "string (1200)",
+    "amount": "integer",
+    "inUse": "boolean"
+  },
+  "yearDistributionPart": {
+    "yearDistributionID": "yearDistribution",
+    "number": "integer",
+    "nameShort": "string (255)"
+  }
+}

@@ -1,6 +1,6 @@
 """Транзакционная запись посещаемости в БД ЛКС."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from sqlalchemy import select
@@ -9,8 +9,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import ApiError
 from app.events.outbox import publish
 from app.events.types import ATTENDANCE_MARKED
+from app.integrations.access import AccessClient
 from app.models.journal import Attendance, AuditRecord, Lesson, Offering, Statement
 from app.repositories.bulk_idempotency import reserve_bulk_request
+from app.repositories.journal_audit import snapshot_attendance
 from app.schemas.attendance import AttendanceBulkItem
 from app.schemas.journal import BulkError, BulkResult
 
@@ -18,9 +20,10 @@ from app.schemas.journal import BulkError, BulkResult
 class AttendanceRepository:
     """Массовое создание и обновление отметок одного занятия."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(self, session: AsyncSession, access: AccessClient | None = None) -> None:
         """Использовать сессию общего пула ЛКС."""
         self._session = session
+        self._access = access
 
     async def bulk_upsert(
         self,
@@ -34,7 +37,6 @@ class AttendanceRepository:
         errors: list[BulkError],
     ) -> BulkResult:
         """Применить допустимые отметки и аудит атомарно вместе с результатом запроса."""
-        now = datetime.now(UTC)
         async with self._session.begin():
             # Общий порядок блокировок журнала: дисциплина, затем занятие.
             offering = await self._session.scalar(
@@ -57,6 +59,12 @@ class AttendanceRepository:
             )
             if lesson is None:
                 raise ApiError(404, "lesson_not_found", "Занятие дисциплины не найдено")
+            if self._access is not None:
+                # Проверка использует группу обновлённой и заблокированной дисциплины.
+                for kind, identifier in (("offering", str(offering.id)), ("group", offering.group_id)):
+                    if not await self._access.has_access(str(actor_id), kind, identifier, "write"):
+                        raise ApiError(403, "insufficient_scope", "Нет доступа к дисциплине или группе")
+            now = datetime.now(UTC)
             record, reserved = await reserve_bulk_request(
                 self._session, key, actor_id, offering_id, "attendance:bulk", fingerprint, now
             )
@@ -88,7 +96,11 @@ class AttendanceRepository:
                 if mark is not None and mark.status == item.status:
                     result.skipped += 1
                     continue
-                before = {"status": mark.status} if mark is not None else None
+                before = (
+                    snapshot_attendance(mark, offering_id=str(offering_id), group_id=offering.group_id)
+                    if mark is not None
+                    else None
+                )
                 created = mark is None
                 if mark is None:
                     mark = Attendance(
@@ -106,12 +118,11 @@ class AttendanceRepository:
                         action="created" if created else "updated",
                         actor_id=actor_id,
                         before=before,
-                        after={
-                            "lesson_id": str(lesson_id),
-                            "student_id": str(item.student_id),
-                            "status": item.status,
-                        },
-                        created_at=now,
+                        after=snapshot_attendance(
+                            mark, offering_id=str(offering_id), group_id=offering.group_id
+                        ),
+                        # Порядок применённых строк пакета должен сохраняться в истории.
+                        created_at=now + timedelta(microseconds=result.applied),
                     )
                 )
                 await publish(self._session, ATTENDANCE_MARKED, str(mark.id), {
