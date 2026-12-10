@@ -48,14 +48,29 @@ class OfferingReadScope:
     group_ids: frozenset[str] = frozenset()
     offering_ids: frozenset[UUID] | None = None
 
-    def predicate(self) -> ColumnElement[bool]:
-        """Собрать ограничения группы, преподавателя и ресурсных прав."""
+    def predicate(
+        self,
+        *,
+        group_id: str | None = None,
+        teacher_id: UUID | None = None,
+        period_id: UUID | None = None,
+    ) -> ColumnElement[bool]:
+        """Пересечь серверную область и ресурсные права с фильтрами запроса."""
         local = (
             true()
             if self.unrestricted
             else or_(Offering.teacher_id == self.teacher_id, Offering.group_id.in_(self.group_ids))
         )
-        return local if self.offering_ids is None else and_(local, Offering.id.in_(self.offering_ids))
+        filters = [local]
+        if self.offering_ids is not None:
+            filters.append(Offering.id.in_(self.offering_ids))
+        if group_id is not None:
+            filters.append(Offering.group_id == group_id)
+        if teacher_id is not None:
+            filters.append(Offering.teacher_id == teacher_id)
+        if period_id is not None:
+            filters.append(Offering.period_id == period_id)
+        return and_(*filters)
 
 
 @dataclass(frozen=True)
@@ -131,16 +146,9 @@ class JournalRepository:
             .outerjoin(teacher_model, teacher_model.source_id == teachers.c.source_id)
             .order_by(Offering.id)
         )
-        filters = [scope.predicate()]
-        if group_id is not None:
-            filters.append(Offering.group_id == group_id)
-        if teacher_id is not None:
-            filters.append(Offering.teacher_id == teacher_id)
-        if period_id is not None:
-            filters.append(Offering.period_id == period_id)
-
-        statement = statement.where(*filters)
-        count = select(func.count()).select_from(Offering).where(*filters)
+        predicate = scope.predicate(group_id=group_id, teacher_id=teacher_id, period_id=period_id)
+        statement = statement.where(predicate)
+        count = select(func.count()).select_from(Offering).where(predicate)
         total = (await self._session.execute(count)).scalar_one()
         if cursor is not None:
             statement = statement.where(Offering.id > cursor)

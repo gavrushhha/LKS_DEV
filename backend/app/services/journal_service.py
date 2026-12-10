@@ -145,7 +145,9 @@ class JournalService:
         """Получить страницу разрешённых дисциплин с корректным общим количеством."""
         scope = offering_read_scope(user)
         if self._access is not None:
-            scope = await self._access.read_scope(user, scope)
+            scope = await self._access.read_scope(
+                user, scope, group_id=group_id, teacher_id=teacher_id, period_id=period_id
+            )
         items, total = await self._repository.list_offerings(
             scope,
             group_id=group_id,

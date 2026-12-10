@@ -3,7 +3,7 @@
 from datetime import UTC, date, datetime
 from hashlib import sha256
 from unittest.mock import AsyncMock, MagicMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import create_engine
@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.deps import User
+from app.core.deps import User, get_current_user
 from app.core.errors import ApiError
 from app.core.lks_db import get_lks_session
 from app.integrations.access import AccessClient
@@ -194,3 +194,149 @@ async def test_offering_totals_and_pagination_exclude_denied_resources(client, j
     assert [item["id"] for item in body["items"]] == [str(offering)]
     assert body["meta"]["total"] == 1
     assert body["meta"]["next_cursor"] is None
+
+
+@pytest.fixture
+def offering_list_http(monkeypatch):
+    """Подготовить пересекающиеся фильтры списка и настоящий SQL без внешних сервисов."""
+    monkeypatch.setattr(settings, "dictionary_db_schema", "education")
+    engine = create_engine("sqlite://").execution_options(schema_translate_map={"education": None})
+    Base.metadata.create_all(engine)
+    with Session(engine, expire_on_commit=False) as session:
+        teacher, other_teacher, period, other_period = [uuid4() for _ in range(4)]
+        rows = [
+            Offering(
+                id=UUID(int=index),
+                curriculum_unit_id=uuid4(),
+                teacher_id=row_teacher,
+                period_id=row_period,
+                group_id=group,
+            )
+            for index, (group, row_teacher, row_period) in enumerate(
+                [
+                    ("101", teacher, period),
+                    ("101", teacher, period),
+                    ("101", teacher, period),
+                    ("202", teacher, period),
+                    ("101", other_teacher, period),
+                    ("101", teacher, other_period),
+                    ("202", other_teacher, other_period),
+                ],
+                start=1,
+            )
+        ]
+        session.add_all(rows)
+        session.commit()
+        db = AsyncMock(spec=AsyncSession)
+        db.in_transaction = MagicMock(return_value=True)
+        db.execute.side_effect = session.execute
+        provider = AsyncMock(has_access=AsyncMock(return_value=True))
+        app.state.access_client = AccessClient(provider)
+        user = User(str(teacher), "methodist", ("methodist",))
+        monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: user)
+        monkeypatch.setitem(app.dependency_overrides, get_lks_session, lambda: db)
+        yield rows, provider
+    engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "filter_names",
+    [
+        ("group_id",),
+        ("teacher_id",),
+        ("period_id",),
+        ("group_id", "teacher_id"),
+        ("group_id", "period_id"),
+        ("teacher_id", "period_id"),
+        ("group_id", "teacher_id", "period_id"),
+    ],
+)
+async def test_offering_filters_exclude_unrelated_access_failures(client, offering_list_http, filter_names):
+    """Проверять только кандидатов фильтра, сохраняя total независимо от размера страницы."""
+    rows, provider = offering_list_http
+    filters = {name: str(getattr(rows[0], name)) for name in filter_names}
+    candidates = [row for row in rows if all(str(getattr(row, k)) == v for k, v in filters.items())]
+    expected_calls = {
+        (kind, identifier)
+        for row in candidates
+        for kind, identifier in (("offering", str(row.id)), ("group", row.group_id))
+    }
+
+    async def decision(user_id, resource, resource_id, action):
+        if (resource, resource_id) not in expected_calls:
+            raise ConnectionError("Решение по исключённому ресурсу недоступно")
+        return True
+
+    provider.has_access.side_effect = decision
+    response = await client.get("/api/v1/journal/offerings", params={**filters, "limit": 1})
+    assert response.status_code == 200
+    body = response.json()
+    assert [item["id"] for item in body["items"]] == [str(candidates[0].id)]
+    assert body["meta"]["total"] == len(candidates)
+    assert body["meta"]["next_cursor"] == str(candidates[0].id)
+    calls = provider.has_access.await_args_list
+    assert {(call.args[1], call.args[2]) for call in calls} == expected_calls
+    assert len(calls) == 2 * len(candidates)
+
+
+async def test_filtered_offering_pages_count_all_allowed_candidates(client, offering_list_http):
+    """Исключить отказ до LIMIT, сохраняя total на последней странице с курсором."""
+    rows, provider = offering_list_http
+    filters = {name: str(getattr(rows[0], name)) for name in ("group_id", "teacher_id", "period_id")}
+    provider.has_access.side_effect = lambda user, resource, identifier, action: (
+        resource != "offering" or identifier != str(rows[0].id)
+    )
+    first = await client.get("/api/v1/journal/offerings", params={**filters, "limit": 1})
+    assert first.status_code == 200
+    assert [item["id"] for item in first.json()["items"]] == [str(rows[1].id)]
+    assert first.json()["meta"] == {"total": 2, "limit": 1, "next_cursor": str(rows[1].id)}
+    second = await client.get(
+        "/api/v1/journal/offerings",
+        params={**filters, "limit": 1, "cursor": first.json()["meta"]["next_cursor"]},
+    )
+    assert second.status_code == 200
+    assert [item["id"] for item in second.json()["items"]] == [str(rows[2].id)]
+    assert second.json()["meta"] == {"total": 2, "limit": 1, "next_cursor": None}
+
+
+@pytest.mark.parametrize("resource", ["offering", "group"])
+@pytest.mark.parametrize("unavailable", [False, True])
+async def test_filtered_offerings_keep_target_access_failures_closed(
+    client, offering_list_http, resource, unavailable
+):
+    """Не подавлять отказ либо недоступность решения по запрошенной дисциплине или группе."""
+    rows, provider = offering_list_http
+    filters = {name: str(getattr(rows[0], name)) for name in ("group_id", "teacher_id", "period_id")}
+
+    async def decision(user_id, kind, identifier, action):
+        if kind == resource:
+            if unavailable:
+                raise ConnectionError("Решение по целевому ресурсу недоступно")
+            return False
+        return True
+
+    provider.has_access.side_effect = decision
+    response = await client.get("/api/v1/journal/offerings", params=filters)
+    if unavailable:
+        assert response.status_code == 503
+        assert response.json()["code"] == "access_unavailable"
+    else:
+        assert response.status_code == 200
+        assert response.json()["items"] == []
+        assert response.json()["meta"]["total"] == 0
+
+
+@pytest.mark.parametrize("role,filter_name", [("teacher", "teacher_id"), ("curator", "group_id")])
+async def test_offering_filters_cannot_widen_local_scope(
+    client, offering_list_http, monkeypatch, role, filter_name
+):
+    """Пересекать фильтр с серверной областью, не заменяя ограничения пользователя."""
+    rows, provider = offering_list_http
+    user = User(str(rows[0].teacher_id), role, (role,), schedule_group_ids=("101",))
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: user)
+    value = str(rows[4].teacher_id) if filter_name == "teacher_id" else "202"
+    response = await client.get("/api/v1/journal/offerings", params={filter_name: value})
+    assert response.status_code == 200
+    assert response.json()["items"] == []
+    assert response.json()["meta"]["total"] == 0
+    provider.has_access.assert_not_awaited()

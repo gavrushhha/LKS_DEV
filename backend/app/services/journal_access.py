@@ -109,9 +109,19 @@ class JournalAccess:
         """Проверить отдельное разрешение на чтение указанной группы."""
         return await self._access.has_access(user.id, "group", group_id, "read")
 
-    async def read_scope(self, user: User, scope: OfferingReadScope) -> OfferingReadScope:
-        """Ограничить SQL-выборку разрешёнными дисциплинами до подсчёта и пагинации."""
-        query = select(Offering.id, Offering.teacher_id, Offering.group_id).where(scope.predicate())
+    async def read_scope(
+        self,
+        user: User,
+        scope: OfferingReadScope,
+        *,
+        group_id: str | None = None,
+        teacher_id: UUID | None = None,
+        period_id: UUID | None = None,
+    ) -> OfferingReadScope:
+        """Проверить права на кандидатов фильтра до подсчёта и пагинации."""
+        query = select(Offering.id, Offering.teacher_id, Offering.group_id).where(
+            scope.predicate(group_id=group_id, teacher_id=teacher_id, period_id=period_id)
+        )
         if self._session.in_transaction():
             rows = (await self._session.execute(query)).all()
         else:
