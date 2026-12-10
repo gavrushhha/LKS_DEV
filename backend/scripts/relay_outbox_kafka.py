@@ -43,7 +43,10 @@ async def run(bootstrap: str, topic: str, interval: float) -> None:
                 logger.warning("outbox_kafka_relay_failed", error_type=type(exc).__name__)
                 await asyncio.sleep(interval)
             finally:
-                await producer.stop()
+                try:
+                    await producer.stop()
+                except Exception as exc:
+                    logger.warning("outbox_kafka_close_failed", error_type=type(exc).__name__)
     finally:
         await engine.dispose()
 

@@ -1,5 +1,6 @@
 """Проверки формата событий и подтверждений отправки."""
 
+import asyncio
 import json
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
@@ -11,6 +12,7 @@ from sqlalchemy.dialects import postgresql
 
 from app.events.relay import cloud_event, relay_one
 from app.models.outbox import OutboxEvent
+from scripts.relay_outbox_kafka import run as run_kafka
 from scripts.relay_outbox_kafka import send_to_kafka
 from scripts.relay_outbox_rabbitmq import send_to_rabbit
 
@@ -77,3 +79,26 @@ async def test_kafka_send_waits_for_confirmation_and_preserves_id() -> None:
     producer.send_and_wait.side_effect = TimeoutError
     with pytest.raises(TimeoutError):
         await send_to_kafka(producer, "education", event)
+
+
+async def test_kafka_restarts_after_producer_close_error(monkeypatch) -> None:
+    """Ошибка закрытия не должна останавливать последующие попытки подключения."""
+    engine = MagicMock()
+    engine.dispose = AsyncMock()
+    first = MagicMock()
+    first.start = AsyncMock(side_effect=ConnectionError("connection failed"))
+    first.stop = AsyncMock(side_effect=RuntimeError("close failed"))
+    second = MagicMock()
+    second.start = AsyncMock(side_effect=asyncio.CancelledError())
+    second.stop = AsyncMock()
+    factory = MagicMock(side_effect=[first, second])
+    monkeypatch.setattr("scripts.relay_outbox_kafka.create_lks_engine", lambda *_: engine)
+    monkeypatch.setattr("scripts.relay_outbox_kafka.async_sessionmaker", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("scripts.relay_outbox_kafka.AIOKafkaProducer", factory)
+    monkeypatch.setattr("scripts.relay_outbox_kafka.asyncio.sleep", AsyncMock())
+    with pytest.raises(asyncio.CancelledError):
+        await run_kafka("localhost:9092", "events", 0.1)
+    assert factory.call_count == 2
+    first.stop.assert_awaited_once()
+    second.stop.assert_awaited_once()
+    engine.dispose.assert_awaited_once()
