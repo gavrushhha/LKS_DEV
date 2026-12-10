@@ -1,18 +1,26 @@
 # Документы проекта
 
-* `ТЗ_этап1_расписание_журнал.docx` — техническое задание этапа 1
-* `ЛКС_этап1_расписание_журнал.openapi.yaml` — контракт API
-* `backlog/ЛКС_этап1_бэклог.xlsx` — задачи и подзадачи с оценками
-* `adr/` — архитектурные решения
-* [coding_standards.md](coding_standards.md) — стандарты оформления кода и Git-процесса (backend, frontend)
-* [schedule_snapshot_design.md](schedule_snapshot_design.md) — проект и реализация локальных снимков расписания
-* [schedule_local_db.md](schedule_local_db.md) — схема локальной БД расписания и справочников
-* [tandem_read_interface.md](tandem_read_interface.md) — интерфейс чтения данных Тандема (справочники, расписание, открытые расхождения с OpenAPI)
-* [tandem_bus.md](tandem_bus.md) — исходящие изменения через шину Тандем, настройка маршрутов и проверка доставки
-* [tandem_explain_analyze.md](tandem_explain_analyze.md) — планы выполнения (`EXPLAIN ANALYZE`) SQL-запросов Т2 на БД Тандема
+Начните с [канонического ТЗ](requirements/ТЗ_этап1_расписание_журнал.md),
+[единой матрицы прав](permissions_matrix.md) и [стандартов разработки](coding_standards.md).
+Только матрица определяет права; при пробеле или конфликте сначала нужно решение
+Софьи, записанное в матрице. Состояние реализации и нерешённые вопросы приведены там же.
+
+| Раздел | Документы |
+| --- | --- |
+| Требования | [ТЗ в Markdown](requirements/ТЗ_этап1_расписание_журнал.md), исходные [DOCX](requirements/sources/ТЗ_этап1_расписание_журнал.docx) и [PDF](requirements/sources/ТЗ_этап1_расписание_журнал.pdf) |
+| Контракт API | [Эталон OpenAPI](api/ЛКС_этап1_расписание_журнал.openapi.yaml), идентичная [backend-копия](../backend/openapi/openapi.yaml) |
+| Задачи | [Локальный XLSX](backlog/ЛКС_этап1_бэклог.xlsx) и [приоритетные уточнения постановок](backlog/clarifications.md) |
+| Расписание | [Снимки](schedule/schedule_snapshot_design.md), [локальная схема БД](schedule/schedule_local_db.md) |
+| Журнал | [БРС и ведомости](journal/grading_and_statements.md), [реализация доступа посещаемости](journal/attendance-access.md), [массовая посещаемость](journal/T9.1-attendance-bulk.md) |
+| Тандем | [Чтение источника](integrations/tandem/tandem_read_interface.md), [исходящая шина](integrations/tandem/tandem_bus.md), [outbox](integrations/tandem/tandem_outbox.md), [планы SQL](integrations/tandem/tandem_explain_analyze.md), [пример bindings](integrations/tandem/tandem-bindings.example.json) |
+| Архитектурные решения | [Read-only расписание](adr/0001-schedule-read-only.md), [режим доступа](adr/0002-tandem-access-mode.md), [мастер-система БРС/ведомостей](adr/0003-grading-statements-master.md) |
+| История реализации | [Инфраструктура](file_reference/m1.md), [оценки](file_reference/t8.md) — исторические отчёты, не источники новых прав |
 
 ## Как обновлять
 
-ТЗ и бэклог ведутся как артефакты: при изменении модели данных или контракта
-обновляется сначала OpenAPI-спека, затем ТЗ, затем задачи в Трекере.
-
+Актуальное ТЗ и предметные правила ведутся в Markdown. При расхождении с прежними
+DOCX/PDF применяются Markdown-требования; для прав всегда первична матрица.
+Исходники сохранены без изменений, различия DOCX/PDF описаны в конце ТЗ.
+Локальный XLSX сохраняет исходные ID, сроки и оценки; поправки к задачам находятся
+в `backlog/clarifications.md`. После изменения прав по решению Софьи обновляются
+матрица, производные описания, обе копии OpenAPI и соответствующие проверки.

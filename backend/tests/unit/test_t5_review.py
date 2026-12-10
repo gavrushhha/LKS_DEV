@@ -73,7 +73,7 @@ def test_all_five_routes_match_reference_contract():
     actual = app.openapi()
     for path in (
         BACKEND / "openapi/openapi.yaml",
-        BACKEND.parent / "docs/ЛКС_этап1_расписание_журнал.openapi.yaml",
+        BACKEND.parent / "docs/api/ЛКС_этап1_расписание_журнал.openapi.yaml",
     ):
         contract = yaml.safe_load(path.read_text(encoding="utf-8"))
         for endpoint in ENDPOINTS:

@@ -18,9 +18,11 @@ docs/       ТЗ, ADR, схемы
 
 Документы этапа:
 
-* ТЗ: `docs/ТЗ_этап1_расписание_журнал.docx`
+* ТЗ: [каноническая Markdown-версия](docs/requirements/ТЗ_этап1_расписание_журнал.md), объединяющая исходные DOCX и PDF
 * Контракт: `backend/openapi/openapi.yaml` (OpenAPI 3.1)
-* Бэклог: `docs/backlog/ЛКС_этап1_бэклог.xlsx`
+* Бэклог: `docs/backlog/ЛКС_этап1_бэклог.xlsx` и [актуальные уточнения задач](docs/backlog/clarifications.md)
+* [Единая матрица всех прав](docs/permissions_matrix.md)
+* [БРС и электронные ведомости](docs/journal/grading_and_statements.md) — актуальные уточнения ТЗ в Markdown, с приоритетом над прежними формулировками DOCX/PDF
 * Функции чтения Тандема: `backend/app/source/tandem/README.md`
 
 ## Быстрый старт
@@ -43,7 +45,7 @@ uvicorn app.main:app --reload --port 8000 --env-file ../.env
 
 * Ветки короткоживущие, PR до 400 строк, обязательный ревью.
 * `ruff`, `mypy --strict`, `pytest` — обязательны до пуша (pre-commit + CI).
-* Запись в схему источника расписания (Тандем) запрещена: только SELECT. См. `docs/adr/0001`.
+* Запись в схему источника расписания (Тандем) запрещена: только SELECT. См. [ADR](docs/adr/0001-schedule-read-only.md).
 
 ## Статус и резервная выдача расписания в режиме snapshot
 
