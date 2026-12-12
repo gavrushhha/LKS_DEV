@@ -54,11 +54,15 @@ class DictionaryItem(BaseModel):
         return self
 
 
+# PostgreSQL не представляет нулевой символ в text, text[] и строках JSONB.
+GradingScaleText = Annotated[str, Field(pattern=r"^[^\u0000]*$")]
+
+
 class BrsThreshold(BaseModel):
     """Соответствие минимального числа баллов оценке."""
 
     min_points: StrictInt | Annotated[StrictFloat, Field(allow_inf_nan=False)]
-    grade: str = Field(min_length=1)
+    grade: GradingScaleText = Field(min_length=1)
 
 
 class GradingScaleFields(BaseModel):
@@ -66,9 +70,9 @@ class GradingScaleFields(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
-    name: str = Field(min_length=1)
-    values: list[Annotated[str, Field(min_length=1)]] = Field(min_length=1)
-    pass_value: str | None = None
+    name: GradingScaleText = Field(min_length=1)
+    values: list[Annotated[GradingScaleText, Field(min_length=1)]] = Field(min_length=1)
+    pass_value: GradingScaleText | None = None
     brs_thresholds: list[BrsThreshold] | None = None
 
     @model_validator(mode="after")

@@ -163,6 +163,10 @@ async def test_nonfinite_or_nonnumeric_brs_threshold_returns_controlled_error(cl
         {"name": "Шкала", "values": ["4"], "pass_value": "3"},
         {"name": "Шкала", "values": ["4"], "brs_thresholds": [{"min_points": 60, "grade": ""}]},
         {"name": "Шкала", "values": ["4"], "brs_thresholds": [{"min_points": 60, "grade": "5"}]},
+        {"name": "Шка\x00ла", "values": ["3"]},
+        {"name": "Шкала", "values": ["\x00"]},
+        {"name": "Шкала", "values": ["\x00"], "pass_value": "\x00"},
+        {"name": "Шкала", "values": ["\x00"], "brs_thresholds": [{"min_points": 0, "grade": "\x00"}]},
     ],
 )
 def test_grading_scale_schema_validates_values_and_consistency(bad_payload):
