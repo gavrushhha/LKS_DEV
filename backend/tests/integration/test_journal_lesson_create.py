@@ -22,6 +22,7 @@ from app.core.lks_db import get_lks_session
 from app.core.schedule_cache import ScheduleCache
 from app.main import app
 from app.models.journal import AuditRecord, Lesson, Offering, Statement
+from app.models.outbox import OutboxEvent
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleTeacher
 from app.models.schedule_snapshot import (
     ActiveScheduleSnapshot,
@@ -121,6 +122,10 @@ async def test_concurrent_lesson_create_writes_only_one_row(journal_postgres):
         await assert_duplicate(session, make_lesson(offering, external_id="source-1", pair_number=2))
         lessons = (await session.scalars(select(Lesson).where(Lesson.offering_id == offering.id))).all()
         assert len(lessons) == 1 and lessons[0].schedule_entry_external_id == "source-1"
+        events = list(
+            await session.scalars(select(OutboxEvent).where(OutboxEvent.subject == str(lessons[0].id)))
+        )
+        assert len(events) == 1 and events[0].event_type == "lesson.created"
 
 
 async def test_create_checks_latest_statement_in_offering_period(journal_postgres):
@@ -245,6 +250,11 @@ async def test_lesson_mutations_roll_back_if_audit_insert_fails(client, journal_
     )
     assert_problem(edited, 500, "internal_error")
     assert (await client.get(url)).json() == [original]
+    async with sessions() as session:
+        events = list(await session.scalars(
+            select(OutboxEvent).where(OutboxEvent.data["offering_id"].as_string() == str(offering.id))
+        ))
+        assert len(events) == 1 and events[0].subject == str(lesson.id)
 
 
 @pytest.mark.parametrize("days", [30, 31])

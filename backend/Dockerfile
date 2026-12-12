@@ -11,6 +11,7 @@ RUN groupadd --system lks && useradd --system --gid lks --home-dir /app --no-cre
 COPY --from=deps /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
 COPY --from=deps /usr/local/bin /usr/local/bin
 COPY app ./app
+COPY scripts ./scripts
 COPY migrations ./migrations
 COPY alembic.ini ./
 USER lks

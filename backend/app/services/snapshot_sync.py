@@ -15,6 +15,8 @@ from app.core.config import settings
 from app.core.logging import get_logger
 from app.core.schedule_cache import ScheduleCache
 from app.core.schedule_source_status_store import RedisScheduleSourceStatusStore
+from app.events.outbox import publish
+from app.events.types import SCHEDULE_SYNC_COMPLETED
 from app.models.schedule_snapshot import (
     ActiveScheduleSnapshot,
     ScheduleSnapshot,
@@ -237,9 +239,13 @@ async def sync_schedule_snapshot(
     scope = f"{kind}:{source_id}:{date_from.isoformat()}:{date_to.isoformat()}"
     async with session.begin():
         snapshot_id = await session.run_sync(_write_snapshot, scope, entries, links, started_at)
-        published = cache is not None and await session.scalar(
+        published = await session.scalar(
             select(ActiveScheduleSnapshot.snapshot_id).where(ActiveScheduleSnapshot.scope == scope)
         ) == UUID(snapshot_id)
+        if published:
+            await publish(session, SCHEDULE_SYNC_COMPLETED, snapshot_id, {
+                "mode": "snapshot", "rows": len(entries), "lag_seconds": None,
+            })
     if published and cache is not None:
         await cache.invalidate_all()
     logger.info("schedule_snapshot_synced", filter_kind=kind, entries_count=len(entries))
@@ -273,6 +279,7 @@ async def sync_all_schedule_snapshot(
         "academic_group": (SnapshotEntryAcademicGroup, "group_id"),
         "discipline": (SnapshotEntryDiscipline, "discipline_id"),
     }
+    rows_count = 0
     buffered_entries: list[dict[str, Any]] = []
     buffered_links: dict[str, list[dict[str, Any]]] = {kind: [] for kind in link_models}
 
@@ -302,6 +309,7 @@ async def sync_all_schedule_snapshot(
                 await save_buffer()
                 break
             items = [_entry(row, datetime.now(UTC)) for row in rows]
+            rows_count += len(items)
             keys = [(item.lesson_date, int(item.source_id)) for item in items]
             if (
                 len(rows) > _LIMIT
@@ -362,17 +370,17 @@ async def sync_all_schedule_snapshot(
                     current = await session.get(ScheduleSnapshot, active.snapshot_id)
                     if _is_newer_snapshot(current, snapshot):
                         active.snapshot_id = snapshot_id
-            published = False
-            if cache is not None or status_store is not None:
-                await session.flush()
-                published = (
-                    await session.scalar(
-                        select(ActiveScheduleSnapshot.snapshot_id).where(
-                            ActiveScheduleSnapshot.scope == scope
-                        )
-                    )
-                    == snapshot_id
+            await session.flush()
+            published = (
+                await session.scalar(
+                    select(ActiveScheduleSnapshot.snapshot_id).where(ActiveScheduleSnapshot.scope == scope)
                 )
+                == snapshot_id
+            )
+            if published:
+                await publish(session, SCHEDULE_SYNC_COMPLETED, str(snapshot_id), {
+                    "mode": "snapshot", "rows": rows_count, "lag_seconds": None,
+                })
     except BaseException:
 
         async def _mark_failed() -> None:

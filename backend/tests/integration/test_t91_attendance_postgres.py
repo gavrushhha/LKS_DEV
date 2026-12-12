@@ -29,6 +29,7 @@ from app.models.journal import (
     Offering,
     Statement,
 )
+from app.models.outbox import OutboxEvent
 from app.models.schedule_dictionary import ScheduleGroup
 from app.repositories.attendance_repository import AttendanceRepository
 from app.schemas.attendance import AttendanceBulkRequest
@@ -138,6 +139,11 @@ async def test_upsert_defaults_partial_errors_audit_and_replay(stand):
             await s.scalars(select(AuditRecord).where(AuditRecord.entity_id.in_([a.id for a in marks])))
         )
         assert len(audit) == 7
+        events = list(await s.scalars(
+            select(OutboxEvent).where(OutboxEvent.data["lesson_id"].as_string() == str(lesson))
+        ))
+        assert len(events) == 7
+        assert all(event.event_type == "attendance.marked" for event in events)
         update = next(a for a in audit if a.action == "updated")
         assert update.before["status"] == "present"
         assert update.before["lesson_id"] == str(lesson)
@@ -158,6 +164,11 @@ async def test_concurrent_replays_and_distinct_keys_do_not_duplicate(stand):
     c, d = await asyncio.gather(apply(body), apply(body))
     assert c.skipped == d.skipped == 1
     async with sessions() as s:
+        assert await s.scalar(
+            select(func.count()).select_from(OutboxEvent).where(
+                OutboxEvent.data["lesson_id"].as_string() == str(lesson)
+            )
+        ) == 0
         assert (
             await s.scalar(select(func.count()).select_from(Attendance).where(Attendance.lesson_id == lesson))
             == 1
