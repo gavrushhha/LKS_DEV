@@ -28,7 +28,7 @@ class StubGrant(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
     user_id: UUID
-    resource: Literal["offering", "group"]
+    resource: Literal["offering", "group", "grading_scale"]
     resource_id: str
     actions: tuple[Literal["read", "write"], ...]
 

@@ -27,6 +27,11 @@ info:
     или изменение мастер-правил Тандема. Права схем offerings и настройки БРС,
     методы и DTO требуют согласования контракта.
 
+    Student, parent, teacher и curator читают через resource API только связанные
+    с ними локальные шаблоны шкал; сервер подтверждает связь и область данных.
+    Для parent область определяется через ребёнка, для curator — через свои группы.
+    Действующие права methodist/admin определены матрицей доступа.
+
     Соглашения:
     * формат данных — JSON, UTF-8, даты ISO 8601, время с часовым поясом;
     * ошибки — RFC 9457, тип содержимого application/problem+json;
@@ -62,6 +67,69 @@ security:
 
 paths:
   /api/v1/grading-scales:
+    get:
+      tags:
+      - Grading scales
+      summary: Связанные локальные шаблоны шкал
+      description: Student/parent/teacher/curator читают только связанные шкалы; parent через ребёнка, curator
+        через свои группы. Methodist/admin читают все локальные шаблоны. Учебная связь и ресурсные права проверяются
+        сервером; фильтры только сужают область.
+      operationId: listResourceGradingScales
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: offering_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Offering Id
+      - name: scale_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Scale Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/GradingScale'
+                title: Response Listresourcegradingscales
+        '400':
+          description: Некорректные фильтры
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Проверка прав или БД недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
     post:
       tags: [Grading scales]
       operationId: createGradingScale
@@ -756,32 +824,86 @@ paths:
 
   /api/v1/journal/offerings/{offering_id}/summary:
     parameters:
-      - $ref: "#/components/parameters/OfferingId"
+    - $ref: '#/components/parameters/OfferingId'
     get:
-      tags: [Journal]
-      operationId: getJournalSummary
-      summary: "Сводка по дисциплине — БРС, пропуски, текущий рейтинг"
-      description: |
+      tags:
+      - Journal
+      summary: Сводка и БРС
+      description: 'Student читает только свою сводку, parent — только сводку ребёнка.
+
+        Curator читает все данные сводки своих групп; teacher — свои offerings,
+
+        methodist/admin — все. Личная проекция не раскрывает чужие строки или сводку группы.
+
+        Области и связи проверяются сервером по единой матрице прав.
+
         Правила БРС берутся из скрипта Тандема; универсальное средневзвешенное их не заменяет.
+
         Изменение рейтинга журнала не обновляет рейтинг ведомости автоматически.
+
         ППА2 и экзаменационный лист академической разницы не учитывают текущий рейтинг.
-        Формат получения правил и контрольные примеры требуют согласования.
+
+        Выбор применимых настроек и соответствие контрольным примерам источника ещё проверяются.
+
         Risk выставляется при пропуске более 25% занятий ИЛИ балле ниже порога допуска
+
         из согласованных правил источника. Возможное расхождение с Тандемом нужно сверить;
+
         оба условия действуют до явного пересмотра требования.
+
+
+        Авторизация и SQL-проекция реализованы. Штатный расчётный провайдер пока возвращает 501 после проверки
+        доступа; нулевые значения вместо неподключённых правил не возвращаются.'
+      operationId: getJournalSummary
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: student_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Student Id
       responses:
-        "200":
-          description: "Сводка по студентам"
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  offering_id: {type: string, format: uuid}
-                  grading_scale: {$ref: "#/components/schemas/GradingScale"}
-                  students:
-                    type: array
-                    items: {$ref: "#/components/schemas/StudentSummary"}
+                $ref: '#/components/schemas/JournalSummary'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Сервис недоступен
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '501':
+          description: Расчётные правила ещё не подключены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
 
   /api/v1/journal/offerings/{offering_id}/history:
     parameters:
@@ -1541,20 +1663,70 @@ components:
               message: {type: string}
 
     StudentSummary:
-      type: object
       properties:
-        student: {$ref: "#/components/schemas/Ref"}
-        avg: {type: number, nullable: true}
-        brs_points: {type: number, nullable: true}
-        grades_count: {type: integer}
-        absences: {type: integer}
-        lates: {type: integer}
+        student:
+          $ref: '#/components/schemas/Ref'
+        avg:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Avg
+        brs_points:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Brs Points
+        grades_count:
+          type: integer
+          title: Grades Count
+        absences:
+          type: integer
+          title: Absences
+        lates:
+          type: integer
+          title: Lates
         risk:
           type: boolean
-          description: |-
-            true, если пропущено более 25% занятий ИЛИ балл ниже порога допуска
+          title: Risk
+          description: 'true, если пропущено более 25% занятий ИЛИ балл ниже порога допуска
+
             к аттестации из согласованных правил источника. Возможное расхождение
-            с Тандемом подлежит сверке; требование действует до явного пересмотра.
+
+            с Тандемом подлежит сверке; требование действует до явного пересмотра.'
+      additionalProperties: false
+      type: object
+      required:
+      - student
+      - avg
+      - brs_points
+      - grades_count
+      - absences
+      - lates
+      - risk
+      title: StudentSummary
+      description: Результат расчётного провайдера для одной разрешённой строки.
+    JournalSummary:
+      properties:
+        offering_id:
+          type: string
+          format: uuid
+          title: Offering Id
+        grading_scale:
+          anyOf:
+          - $ref: '#/components/schemas/GradingScale'
+          - type: 'null'
+        students:
+          items:
+            $ref: '#/components/schemas/StudentSummary'
+          type: array
+          title: Students
+      type: object
+      required:
+      - offering_id
+      - grading_scale
+      - students
+      title: JournalSummary
+      description: Сводка без чужих строк и неописанных полей групповых агрегатов.
 
     GradingScale:
       type: object

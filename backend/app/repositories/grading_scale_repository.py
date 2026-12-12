@@ -1,6 +1,7 @@
 """Чтение шкал оценивания из БД ЛКС через ORM-модель с обработкой отказов источника."""
 
 import asyncio
+from uuid import UUID
 
 from pydantic import ValidationError
 from sqlalchemy import select, text
@@ -10,6 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import ApiError
 from app.core.logging import get_logger
 from app.models.grading_scale import GradingScale as GradingScaleModel
+from app.models.journal import Offering
+from app.repositories.journal_read_scope import JournalReadScope
 from app.schemas.dictionaries import GradingScale, GradingScaleCreate
 
 logger = get_logger(__name__)
@@ -36,9 +39,32 @@ class GradingScaleRepository:
 
     async def list_all(self) -> list[GradingScale]:
         """Прочитать и проверить шкалы либо вернуть управляемую ошибку источника."""
+        return await self._list()
+
+    async def resource_ids(
+        self, scope: JournalReadScope, *, offering_id: UUID | None = None, scale_id: UUID | None = None
+    ) -> frozenset[UUID]:
+        """Прочитать только идентификаторы кандидатов в серверной области."""
+        query = select(GradingScaleModel.id)
+        if not scope.unrestricted or offering_id is not None:
+            linked = select(Offering.grading_scale_id).where(scope.offering_predicate())
+            if offering_id is not None:
+                linked = linked.where(Offering.id == offering_id)
+            query = query.where(GradingScaleModel.id.in_(linked))
+        if scale_id is not None:
+            query = query.where(GradingScaleModel.id == scale_id)
+        return frozenset((await self._session.scalars(query)).all())
+
+    async def list_authorized(self, scale_ids: frozenset[UUID]) -> list[GradingScale]:
+        """Прочитать содержимое только после подтверждения ресурсных разрешений."""
+        return await self._list(scale_ids)
+
+    async def _list(self, scale_ids: frozenset[UUID] | None = None) -> list[GradingScale]:
         try:
             async with asyncio.timeout(self._timeout_seconds):
                 statement = select(GradingScaleModel).order_by(GradingScaleModel.name, GradingScaleModel.id)
+                if scale_ids is not None:
+                    statement = statement.where(GradingScaleModel.id.in_(scale_ids))
                 rows = (await self._session.scalars(statement)).all()
                 return [GradingScale.model_validate(row) for row in rows]
         except (SQLAlchemyError, OSError, TimeoutError) as exc:

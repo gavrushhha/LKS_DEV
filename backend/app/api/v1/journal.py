@@ -12,6 +12,7 @@ from app.core.errors import PROBLEM_CONTENT_TYPE, ApiError, problem_response
 from app.core.journal_deps import AttendanceServiceDep, JournalHistoryServiceDep, JournalServiceDep
 from app.core.lks_db import LksSessionDep
 from app.core.schedule_deps import get_schedule_service
+from app.core.summary_deps import JournalSummaryServiceDep
 from app.schemas.attendance import AttendanceBulkRequest
 from app.schemas.journal import (
     BulkResult,
@@ -26,6 +27,7 @@ from app.schemas.journal import (
 )
 from app.schemas.journal_history import AuditRecord as AuditRecordResponse
 from app.schemas.journal_history import HistoryFilters
+from app.schemas.summary import JournalSummary
 from app.services.journal_service import LessonPreconditionFailed, check_scheduled_lesson
 from app.services.schedule_service import ScheduleService
 
@@ -352,10 +354,27 @@ async def bulk_upsert_attendance(
     return await service.bulk_upsert(offering_id, user, idempotency_key, request)
 
 
-@router.get("/offerings/{offering_id}/summary", summary="Сводка и БРС")
-async def get_summary(offering_id: str) -> dict[str, object]:
-    """TODO(T11.3)."""
-    raise NotImplementedError(offering_id)
+@router.get(
+    "/offerings/{offering_id}/summary",
+    operation_id="getJournalSummary",
+    summary="Сводка и БРС",
+    responses={
+        **_READ_ERRORS,
+        **_grade_errors(400),
+        501: {
+            "description": "Расчётные правила ещё не подключены",
+            "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
+        },
+    },
+)
+async def get_summary(
+    offering_id: UUID,
+    user: CurrentUser,
+    service: JournalSummaryServiceDep,
+    student_id: UUID | None = None,
+) -> JournalSummary:
+    """Авторизовать личную или групповую проекцию до обращения к расчёту."""
+    return await service.read(user, offering_id, student_id)
 
 
 @router.get(
