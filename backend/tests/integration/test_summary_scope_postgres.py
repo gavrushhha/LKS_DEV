@@ -192,8 +192,8 @@ async def world(monkeypatch):
                 def authenticate(role, **kwargs):
                     """Подключить общую dev identity и access из одной серверной политики."""
                     provider = policy_for(role, **kwargs)
-                    monkeypatch.setattr(app.state, "access_stub", provider, raising=False)
-                    monkeypatch.setattr(app.state, "access_client", AccessClient(provider), raising=False)
+                    app.state.access_stub = provider
+                    app.state.access_client = AccessClient(provider)
 
                 monkeypatch.setattr(app.state, "db_sessions", sessions, raising=False)
                 calculation = CaptureCalculation()
@@ -417,8 +417,8 @@ async def test_offering_group_change_cannot_reuse_previous_group_decision(world)
 
 
 async def test_unavailable_calculation_is_after_authorization(client, world, monkeypatch):
-    """Сохранить честную 501 для разрешённого запроса при отсутствии правил расчёта."""
+    """Отличить отсутствие конкретного снимка правил от неготовности всего обработчика."""
     world.authenticate("student")
     monkeypatch.delitem(app.dependency_overrides, get_summary_calculation)
     response = await client.get(f"/api/v1/journal/offerings/{world.offerings[0]}/summary", headers=HEADERS)
-    assert response.status_code == 501 and response.json()["code"] == "not_implemented"
+    assert response.status_code == 503 and response.json()["code"] == "brs_rules_unavailable"

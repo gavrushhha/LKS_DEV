@@ -5,10 +5,13 @@ from uuid import UUID
 
 from app.core.deps import User
 from app.core.errors import ApiError
+from app.core.logging import get_logger
 from app.repositories.journal_summary import JournalSummaryRepository, SummaryInputs
 from app.schemas.common import Ref
 from app.schemas.summary import JournalSummary, StudentSummary
 from app.services.journal_read_access import JournalReadAccess
+
+logger = get_logger(__name__)
 
 
 class SummaryCalculationProvider(Protocol):
@@ -17,14 +20,6 @@ class SummaryCalculationProvider(Protocol):
     async def calculate(self, inputs: SummaryInputs) -> list[StudentSummary]:
         """Вычислить показатели только переданных студентов."""
         ...
-
-
-class UnavailableSummaryCalculation:
-    """Явная граница до подключения проверенных правил Тандема."""
-
-    async def calculate(self, inputs: SummaryInputs) -> list[StudentSummary]:
-        """Вернуть неготовность расчёта, не подменяя его нулевой сводкой."""
-        raise ApiError(501, "not_implemented", "Правила расчёта сводки ещё не подключены")
 
 
 class JournalSummaryService:
@@ -44,8 +39,13 @@ class JournalSummaryService:
     async def read(self, user: User, offering_id: UUID, student_id: UUID | None = None) -> JournalSummary:
         """Авторизовать запрос до чтения и ограничить входы и выходные строки."""
         scope = await self._access.authorize(user, offering_id)
-        inputs = await self._repository.read(scope, offering_id, student_id)
-        rows = await self._calculation.calculate(inputs)
+        try:
+            inputs = await self._repository.read(scope, offering_id, student_id)
+            rows = await self._calculation.calculate(inputs)
+        except ApiError as exc:
+            if exc.code.startswith("brs_"):
+                logger.warning("brs_summary_unavailable", code=exc.code)
+            raise
         students = {str(student.id): student for student in inputs.students}
         projected = [
             row.model_copy(update={"student": Ref(id=row.student.id, name=students[row.student.id].name)})

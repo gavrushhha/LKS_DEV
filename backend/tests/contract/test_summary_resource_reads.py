@@ -3,8 +3,11 @@
 from copy import deepcopy
 
 import pytest
+from pydantic import ValidationError
 
 from app.main import app
+from app.schemas.common import Ref
+from app.schemas.summary import StudentSummary
 from scripts.export_openapi import verify_openapi_contract
 
 
@@ -23,3 +26,19 @@ def test_contract_rejects_unprotected_or_widened_read(route, field):
     schema["paths"][route]["get"][field] = [] if field != "responses" else {}
     with pytest.raises(ValueError):
         verify_openapi_contract(schema)
+
+
+@pytest.mark.parametrize("risk", [None, False])
+def test_risk_cannot_silently_change_known_state(risk):
+    """Запретить молчаливый null и ложное unknown у достоверного boolean результата."""
+    with pytest.raises(ValidationError, match="риска|риск"):
+        StudentSummary(
+            student=Ref(id="1", name="Студент"),
+            avg=None,
+            brs_points=None,
+            grades_count=0,
+            absences=0,
+            lates=0,
+            risk=risk,
+            risk_status="known" if risk is None else "unknown",
+        )

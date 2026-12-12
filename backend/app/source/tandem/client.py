@@ -2,6 +2,8 @@
 
 import asyncio
 from collections import deque
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from threading import Lock
 from time import monotonic
 from typing import Any
@@ -111,6 +113,15 @@ class TandemClient:
                     )
                 return [dict(row) for row in rows]
 
+    @asynccontextmanager
+    async def read_snapshot(self) -> AsyncIterator["TandemReadSnapshot"]:
+        """Удержать единый read-only снимок для согласованного импорта нескольких связанных выборок."""
+        if self._pool is None:
+            raise RuntimeError("Пул Тандема не подключён")
+        async with self._pool.acquire(timeout=2) as connection:
+            async with connection.transaction(isolation="repeatable_read", readonly=True):
+                yield TandemReadSnapshot(connection)
+
     @property
     def mode(self) -> str:
         """Получить режим источника расписания."""
@@ -123,3 +134,21 @@ class TandemClient:
                 pool = self._pool
                 await pool.close()
                 self._pool = None
+
+
+class TandemReadSnapshot:
+    """Ограниченный транспорт внутри одной транзакции REPEATABLE READ READ ONLY."""
+
+    def __init__(self, connection: Any) -> None:
+        """Принять соединение из общего пула, не создавая нового клиента."""
+        self._connection = connection
+
+    async def fetch(self, query: str, *args: Any) -> list[dict[str, Any]]:
+        """Прочитать связанную выборку с общим бюджетом и исходным таймаутом."""
+        while True:
+            await _wait_for_capacity()
+            if _try_reserve_request():
+                rows = await self._connection.fetch(
+                    query, *args, timeout=settings.tandem_statement_timeout_ms / 1000
+                )
+                return [dict(row) for row in rows]

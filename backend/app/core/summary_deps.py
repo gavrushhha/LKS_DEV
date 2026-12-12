@@ -7,17 +7,17 @@ from fastapi import Depends
 from app.core.access_deps import AccessClientDep
 from app.core.lks_db import LksSessionDep
 from app.repositories.journal_summary import JournalSummaryRepository
+from app.services.brs_calculation import TandemSummaryCalculation
 from app.services.journal_read_access import JournalReadAccess
 from app.services.journal_summary import (
     JournalSummaryService,
     SummaryCalculationProvider,
-    UnavailableSummaryCalculation,
 )
 
 
 def get_summary_calculation() -> SummaryCalculationProvider:
-    """Предоставить явную границу до подключения проверенного расчёта источника."""
-    return UnavailableSummaryCalculation()
+    """Предоставить штатный расчёт двух поддерживаемых вариантов Тандема."""
+    return TandemSummaryCalculation()
 
 
 async def get_summary_service(

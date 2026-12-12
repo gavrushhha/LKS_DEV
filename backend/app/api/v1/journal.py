@@ -358,13 +358,15 @@ async def bulk_upsert_attendance(
     "/offerings/{offering_id}/summary",
     operation_id="getJournalSummary",
     summary="Сводка и БРС",
+    description=(
+        "Рассчитать текущие показатели по проверенным правилам Тандема и текущим локальным "
+        "оценкам/посещаемости после серверного ограничения области. Неизвестный risk возвращается "
+        "как null с явными risk_status/risk_reasons; это предложение уточнения DTO, "
+        "а не согласование бизнес-правила. Отсутствующие или несовместимые правила дают отдельную ошибку 503."
+    ),
     responses={
         **_READ_ERRORS,
         **_grade_errors(400),
-        501: {
-            "description": "Расчётные правила ещё не подключены",
-            "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
-        },
     },
 )
 async def get_summary(

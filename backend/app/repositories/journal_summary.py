@@ -6,8 +6,10 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.grading_rules import GradingStudentSource
 from app.models.grading_scale import GradingScale as GradingScaleModel
 from app.models.journal import Attendance, Grade, JournalStudent, Lesson, Offering
+from app.repositories.grading_rules import CheckedRules, GradingRuleRepository
 from app.repositories.journal_read_scope import JournalReadScope
 from app.schemas.dictionaries import GradingScale
 
@@ -23,6 +25,8 @@ class SummaryInputs:
     attendance: tuple[Attendance, ...]
     lessons: tuple[Lesson, ...]
     whole_group: bool
+    rules: CheckedRules | None = None
+    student_links: tuple[GradingStudentSource, ...] = ()
 
 
 class JournalSummaryRepository:
@@ -91,6 +95,20 @@ class JournalSummaryRepository:
             .join(Offering, Offering.grading_scale_id == GradingScaleModel.id)
             .where(Offering.id == offering_id, scope.offering_predicate())
         )
+        offering = await self._session.scalar(
+            select(Offering).where(Offering.id == offering_id, scope.offering_predicate())
+        )
+        rules = await GradingRuleRepository(self._session).read(offering) if offering is not None else None
+        links = tuple(
+            (
+                await self._session.scalars(
+                    select(GradingStudentSource).where(
+                        GradingStudentSource.offering_id == offering_id,
+                        GradingStudentSource.student_id.in_(visible),
+                    )
+                )
+            ).all()
+        )
         return SummaryInputs(
             offering_id,
             GradingScale.model_validate(scale) if scale else None,
@@ -99,4 +117,6 @@ class JournalSummaryRepository:
             attendance,
             lessons,
             whole_group,
+            rules,
+            links,
         )

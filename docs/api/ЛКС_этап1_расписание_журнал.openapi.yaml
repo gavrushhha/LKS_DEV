@@ -829,35 +829,21 @@ paths:
       tags:
       - Journal
       summary: Сводка и БРС
-      description: 'Student читает только свою сводку, parent — только сводку ребёнка.
-
-        Curator читает все данные сводки своих групп; teacher — свои offerings,
-
-        methodist/admin — все. Личная проекция не раскрывает чужие строки или сводку группы.
-
-        Области и связи проверяются сервером по единой матрице прав.
-
-        Правила БРС берутся из скрипта Тандема; универсальное средневзвешенное их не заменяет.
-
-        Изменение рейтинга журнала не обновляет рейтинг ведомости автоматически.
-
-        ППА2 и экзаменационный лист академической разницы не учитывают текущий рейтинг.
-
-        Выбор применимых настроек и соответствие контрольным примерам источника ещё проверяются.
-
-        Risk выставляется при пропуске более 25% занятий ИЛИ балле ниже порога допуска
-
-        из согласованных правил источника. Возможное расхождение с Тандемом нужно сверить;
-
-        оба условия действуют до явного пересмотра требования.
-
-
-        Авторизация и SQL-проекция реализованы. Штатный расчётный провайдер пока возвращает 501 после проверки
-        доступа; нулевые значения вместо неподключённых правил не возвращаются.'
+      description: Рассчитать текущие показатели по проверенным правилам Тандема и текущим локальным оценкам/посещаемости
+        после серверного ограничения области. Неизвестный risk возвращается как null с явными risk_status/risk_reasons;
+        это предложение уточнения DTO, а не согласование бизнес-правила. Отсутствующие или несовместимые правила
+        дают отдельную ошибку 503.
       operationId: getJournalSummary
       security:
       - bearerAuth: []
       parameters:
+      - name: offering_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Offering Id
       - name: student_id
         in: query
         required: false
@@ -898,13 +884,6 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-        '501':
-          description: Расчётные правила ещё не подключены
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-
   /api/v1/journal/offerings/{offering_id}/history:
     parameters:
     - $ref: '#/components/parameters/OfferingId'
@@ -1686,13 +1665,75 @@ components:
           type: integer
           title: Lates
         risk:
-          type: boolean
+          anyOf:
+          - type: boolean
+          - type: 'null'
           title: Risk
-          description: 'true, если пропущено более 25% занятий ИЛИ балл ниже порога допуска
-
-            к аттестации из согласованных правил источника. Возможное расхождение
-
-            с Тандемом подлежит сверке; требование действует до явного пересмотра.'
+          description: Трёхзначный OR условий допуска и пропусков. null означает unknown только вместе с risk_status
+            и risk_reasons. Множество занятий, N/D, обработка отметок, уважительных причин и D=0 для бизнес-ветки
+            пропусков ещё не согласованы.
+        risk_status:
+          type: string
+          enum:
+          - known
+          - unknown
+          title: Risk Status
+          default: known
+        risk_reasons:
+          items:
+            type: string
+            enum:
+            - absence_basis_unconfirmed
+            - absence_denominator_zero
+            - admission_policy_unconfirmed
+            - empty_average_policy_unconfirmed
+          type: array
+          title: Risk Reasons
+        calculation_status:
+          type: string
+          enum:
+          - calculated
+          - partial
+          title: Calculation Status
+          default: calculated
+        source_allowed:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Source Allowed
+        script_hash:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Script Hash
+        rule_revision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Rule Revision
+        rule_imported_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Rule Imported At
+        module_ratings:
+          additionalProperties:
+            anyOf:
+            - type: number
+            - type: 'null'
+          type: object
+          title: Module Ratings
+        attendance_points:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Attendance Points
+        attendance_percent:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Attendance Percent
       additionalProperties: false
       type: object
       required:
@@ -1727,7 +1768,6 @@ components:
       - students
       title: JournalSummary
       description: Сводка без чужих строк и неописанных полей групповых агрегатов.
-
     GradingScale:
       type: object
       required: [id, name, values]
