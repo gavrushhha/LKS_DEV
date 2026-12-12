@@ -622,3 +622,36 @@ async def test_agreed_mutation_invariants_cannot_be_bypassed_by_test_policy(stat
         response = await getattr(ctx.client, method)(path + action, json={"revision": 1})
         assert response.status_code == 403 and response.json()["code"] == "statement_closed"
         assert await state(ctx, first["id"]) == before
+
+
+@pytest.mark.parametrize("action", ["sign", "close"])
+@pytest.mark.parametrize("field,value", [("current_rating", "1"), ("final_mark", "2"), ("total", "2")])
+async def test_sign_and_close_cannot_change_frozen_results(statements_api, action, field, value):
+    """Отклонить изменение зафиксированных результатов до записи и обеих очередей."""
+    ctx = statements_api
+    ctx.source.snapshot.source_status = "formed" if action == "sign" else "signed"
+    ctx.source.snapshot.fixed_at = datetime.now(UTC)
+    if action == "close":
+        ctx.source.snapshot.signed_at = datetime.now(UTC)
+        ctx.source.snapshot.signature_observed = True
+        ctx.user["current"] = User(str(ctx.actor), "test", ("admin",))
+    row = ctx.source.snapshot.rows[0]
+    row.current_rating, row.final_mark, row.total = "4", "5", "8"
+    first = await prepare(ctx)
+    before = await state(ctx, first["id"])
+
+    async def apply(user, current, requested_action, data):
+        decision = await ExplicitTestPolicy().apply(user, current, requested_action, data)
+        setattr(decision.snapshot.rows[0], field, value)
+        return decision
+
+    app.state.statement_policy = SimpleNamespace(apply=apply)
+    response = await ctx.client.post(f"/api/v1/statements/{first['id']}/{action}", json={"revision": 1})
+    assert response.status_code == 503 and response.json()["code"] == "statement_policy_invalid"
+    assert await state(ctx, first["id"]) == before
+    # Тот же переход без побочной правки результатов остаётся доступен.
+    app.state.statement_policy = ExplicitTestPolicy()
+    response = await ctx.client.post(f"/api/v1/statements/{first['id']}/{action}", json={"revision": 1})
+    assert response.status_code == 200, response.text
+    assert response.json()["rows"] == first["rows"]
+    assert response.json()["signed_at" if action == "sign" else "closed_at"] is not None

@@ -201,6 +201,8 @@ class StatementService:
                         snapshot.model_copy(deep=True), session=self._repository.session
                     ),
                 )
+            if action in {"sign", "close"} and snapshot.rows != current.rows:
+                raise ApiError(503, "statement_policy_invalid", "После фиксации строки ведомости неизменяемы")
             if action == "sign" and not fixed:
                 raise ApiError(503, "statement_policy_invalid", "Подпись требует предыдущей фиксации")
             if action != "close" and (
