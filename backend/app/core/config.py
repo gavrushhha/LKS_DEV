@@ -59,6 +59,7 @@ class Settings(BaseSettings):
     access_stub_policy_file: str = ""
     files_base_url: str = ""
     statement_bindings_file: str | None = None
+    statement_rating_bindings_file: str | None = None
     statement_pdf_font_path: str = ""
     statement_s3_bucket: str = ""
     statement_files_directory: str = ""

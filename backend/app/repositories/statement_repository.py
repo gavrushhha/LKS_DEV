@@ -148,6 +148,14 @@ class StatementRepository:
             select(Statement).where(Statement.source_guid == snapshot.source_guid).with_for_update()
         )
         before = statement_snapshot(record).model_dump(mode="json") if record else None
+        was_closed = record is not None and (record.closed_at is not None or record.status == "closed")
+        is_closed = snapshot.closed_at is not None or snapshot.source_status == "closed"
+        if event_type not in {None, "statement.formed", "statement.closed"}:
+            raise ApiError(503, "statement_event_unavailable", "Тип события не согласован")
+        if (imported and event_type is not None) or (
+            not imported and ((event_type == "statement.closed") != (is_closed and not was_closed))
+        ):
+            raise ApiError(503, "statement_event_unavailable", "Событие не соответствует переходу")
         if imported and record is not None:
             previous_signature = (record.signed_at, record.signed_by, record.signature_stub)
             incoming_signature = (snapshot.signed_at, snapshot.signed_by, snapshot.signature_stub)

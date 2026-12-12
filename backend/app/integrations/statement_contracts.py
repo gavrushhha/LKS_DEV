@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from typing import Protocol
 from uuid import UUID
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.core.deps import User
 from app.core.errors import ApiError
 from app.schemas.statements import SourceStatement, StatementAction, StatementMutation
@@ -12,7 +14,7 @@ from app.schemas.statements import SourceStatement, StatementAction, StatementMu
 class StatementSource(Protocol):
     """Чтение проверенного представления мастер-системы."""
 
-    async def get(self, source_guid: UUID) -> SourceStatement:
+    async def get(self, source_guid: UUID, *, session: AsyncSession) -> SourceStatement:
         """Получить ведомость с подтверждёнными связями и версией."""
         ...
 
@@ -48,7 +50,7 @@ class UnconfiguredStatementPolicy:
 class StatementRating(Protocol):
     """Применимый расчёт рейтинга и итогов из общей реализации БРС."""
 
-    async def refresh(self, current: SourceStatement) -> SourceStatement:
+    async def refresh(self, current: SourceStatement, *, session: AsyncSession) -> SourceStatement:
         """Явно обновить рейтинг по правилам мастер-системы."""
         ...
 
@@ -56,7 +58,7 @@ class StatementRating(Protocol):
 class UnconfiguredStatementRating:
     """Недоступный общий расчёт без фиктивной формулы."""
 
-    async def refresh(self, current: SourceStatement) -> SourceStatement:
+    async def refresh(self, current: SourceStatement, *, session: AsyncSession) -> SourceStatement:
         """Сообщить о неподключённом расчёте БРС."""
         raise ApiError(503, "statement_rating_unavailable", "Расчёт рейтинга ведомости не подключён")
 

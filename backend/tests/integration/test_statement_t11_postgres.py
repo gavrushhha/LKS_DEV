@@ -1,0 +1,425 @@
+"""Регрессии интеграции ведомостей после подключения общей реализации БРС."""
+
+import asyncio
+import json
+from datetime import UTC, date, datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from uuid import UUID, uuid4
+
+import pytest
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from test_brs_summary_postgres import MetadataSource
+from test_statements_postgres import ExplicitTestPolicy, prepare
+from test_statements_postgres import statements_api as _statements_api
+
+from app.core.deps import User
+from app.domain.brs import AVERAGE_SCRIPT, WEIGHTED_SCRIPT
+from app.integrations.statement_contracts import StatementDecision
+from app.main import app
+from app.models.grading_rules import GradingRuleSnapshot, GradingStudentSource
+from app.models.journal import Attendance, AuditRecord, Grade, Lesson, Offering, Statement
+from app.models.statement_support import StatementEvent, StatementImportRequest
+from app.models.tandem_outbox import TandemOutbox
+from app.repositories.statement_repository import statement_snapshot
+from app.services.grading_rule_import import GradingRuleImporter
+from app.services.statement_rating import TandemStatementRating
+from app.source.tandem.grading_rules import GradingRuleSource
+from app.source.tandem.statement_reader import TandemStatementSource
+
+statements_api = _statements_api
+pytestmark = pytest.mark.integration
+
+
+async def state(ctx, statement_id):
+    """Прочитать снимок и объёмы атомарных хранилищ до/после отвергнутого перехода."""
+    async with ctx.sessions() as session:
+        record = await session.get(Statement, UUID(statement_id))
+        counts = tuple(
+            [
+                await session.scalar(select(func.count()).select_from(table))
+                for table in (AuditRecord, StatementEvent, TandemOutbox)
+            ]
+        )
+        return statement_snapshot(record).model_dump(), counts
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "closed_at",
+        "source_status",
+        "version",
+        "source_guid",
+        "slot",
+        "student",
+        "group",
+        "name",
+        "kind",
+        "unfixed_close",
+    ],
+)
+async def test_mutable_policy_cannot_rewrite_original_baseline(statements_api, mutation):
+    ctx = statements_api
+    first = await prepare(ctx)
+    before = await state(ctx, first["id"])
+    action = "close" if mutation == "unfixed_close" else "sign"
+    if action == "close":
+        ctx.user["current"] = User(str(ctx.outsider), "test", ("admin",))
+
+    async def apply(user, current, action, data):
+        if mutation == "unfixed_close":
+            current.fixed_at = datetime.now(UTC)
+            current.closed_at = datetime.now(UTC)
+        elif mutation == "closed_at":
+            current.closed_at = datetime.now(UTC)
+        elif mutation == "source_status":
+            current.source_status = "closed"
+        elif mutation == "version":
+            current.version += 1
+        elif mutation == "source_guid":
+            current.source_guid = uuid4()
+        elif mutation == "kind":
+            current.kind = "individual"
+        else:
+            setattr(
+                current.rows[0],
+                {
+                    "slot": "source_slot_id",
+                    "student": "student_id",
+                    "group": "group_id",
+                    "name": "student_name",
+                }[mutation],
+                uuid4() if mutation == "student" else "подмена",
+            )
+        return StatementDecision(current)
+
+    app.state.statement_policy = SimpleNamespace(apply=apply)
+    response = await ctx.client.post(f"/api/v1/statements/{first['id']}/{action}", json={"revision": 1})
+    assert response.status_code == 503 and response.json()["code"] == "statement_policy_invalid"
+    assert await state(ctx, first["id"]) == before
+
+
+async def test_close_derives_one_event_and_rejects_false_event(statements_api):
+    ctx = statements_api
+    first = await prepare(ctx)
+    before = await state(ctx, first["id"])
+    app.state.statement_policy = SimpleNamespace(
+        apply=AsyncMock(
+            side_effect=lambda user, current, action, data: StatementDecision(
+                current.model_copy(update={"fixed_at": datetime.now(UTC)}), "statement.closed"
+            )
+        )
+    )
+    path = f"/api/v1/statements/{first['id']}"
+    response = await ctx.client.post(path + "/sign", json={"revision": 1})
+    assert response.status_code == 503 and response.json()["code"] == "statement_policy_invalid"
+    assert await state(ctx, first["id"]) == before
+    app.state.statement_policy = ExplicitTestPolicy()
+    assert (await ctx.client.post(path + "/submit", json={"revision": 1})).status_code == 200
+    ctx.user["current"] = User(str(ctx.outsider), "test", ("admin",))
+    app.state.statement_policy = SimpleNamespace(
+        apply=AsyncMock(
+            side_effect=lambda user, current, action, data: StatementDecision(
+                current.model_copy(update={"closed_at": datetime.now(UTC)})
+            )
+        )
+    )
+    assert (await ctx.client.post(path + "/close", json={"revision": 1})).status_code == 200
+    after = await state(ctx, first["id"])
+    assert after[1][0] == before[1][0] + 2 and after[1][1] == before[1][1] + 2
+    async with ctx.sessions() as session:
+        events = list(
+            await session.scalars(
+                select(StatementEvent).where(StatementEvent.statement_id == UUID(first["id"]))
+            )
+        )
+        assert [event.event_type for event in events].count("statement.closed") == 1
+    assert (await ctx.client.post(path + "/close", json={"revision": 1})).status_code == 409
+    assert await state(ctx, first["id"]) == after
+
+
+@pytest.fixture
+async def rating_world(statements_api, tmp_path, monkeypatch, request):
+    """Связать реальный импортёр правил, локальные данные и проверяемый manifest строк."""
+    ctx = statements_api
+    now = datetime.now(UTC)
+    async with ctx.sessions.begin() as session:
+        offering = await session.get(Offering, ctx.offering_id)
+        lessons = [uuid4(), uuid4()]
+        session.add_all(
+            [
+                Lesson(
+                    id=id_,
+                    offering_id=offering.id,
+                    date=date.today(),
+                    pair_number=index + 1,
+                    lesson_type="practice",
+                )
+                for index, id_ in enumerate(lessons)
+            ]
+        )
+        await session.flush()
+        session.add_all(
+            [
+                Grade(
+                    id=uuid4(),
+                    offering_id=offering.id,
+                    lesson_id=id_,
+                    student_id=ctx.student_id,
+                    value="4",
+                    grade_type="current",
+                    created_by=ctx.actor,
+                    created_at=now,
+                    updated_at=now,
+                )
+                for id_ in lessons
+            ]
+        )
+        session.add(
+            Attendance(
+                id=uuid4(),
+                lesson_id=lessons[1],
+                student_id=ctx.student_id,
+                status="absent",
+                absence_valid=False,
+            )
+        )
+        await session.flush()
+        source = MetadataSource(offering, *lessons, getattr(request, "param", WEIGHTED_SCRIPT))
+        checked = await GradingRuleImporter(session, GradingRuleSource(source)).import_rules(
+            offering.id, source.guid, source.links
+        )
+        link = await session.get(GradingStudentSource, (offering.id, ctx.student_id))
+        manifest = {
+            "source_statement_guid": str(ctx.source.snapshot.source_guid),
+            "statement_version": 1,
+            "offering_id": str(ctx.offering_id),
+            "period_id": str(ctx.period),
+            "source_journal_guid": str(source.guid),
+            "source_period_guid": str(ctx.period),
+            "rule_revision": checked.revision,
+            "slots": {
+                "10": {
+                    "student_id": str(ctx.student_id),
+                    "group_id": ctx.group,
+                    "source_wpe_id": link.source_wpe_id,
+                    "source_wpe_guid": str(link.source_wpe_guid),
+                    "final_points": 6.0,
+                }
+            },
+        }
+    file = tmp_path / "rating.json"
+    file.write_text(json.dumps({str(ctx.source.snapshot.source_guid): manifest}), encoding="utf-8")
+    app.state.statement_rating = TandemStatementRating(str(file))
+    app.state.statement_policy = ExplicitTestPolicy()
+    return SimpleNamespace(ctx=ctx, file=file, manifest=manifest, lessons=lessons, checked=checked)
+
+
+@pytest.mark.parametrize("rating_world", [WEIGHTED_SCRIPT, AVERAGE_SCRIPT], indirect=True)
+async def test_refresh_uses_current_t11_only_after_command(rating_world):
+    w, ctx = rating_world, rating_world.ctx
+    first = await prepare(ctx)
+    path = f"/api/v1/statements/{first['id']}"
+    response = await ctx.client.post(path + "/refresh-rating", json={"revision": 1})
+    assert response.status_code == 200, response.text
+    initial = response.json()
+    expected = ("2.4", "5.0", "3") if w.checked.rules.script_hash == WEIGHTED_SCRIPT else ("4.0", "6.0", "5")
+    assert initial["version"] == 1
+    assert tuple(initial["rows"][0][key] for key in ("current_rating", "total", "final_mark")) == expected
+    async with ctx.sessions.begin() as session:
+        await session.execute(update(Grade).where(Grade.offering_id == ctx.offering_id).values(value="5"))
+        await session.execute(
+            update(Attendance).where(Attendance.lesson_id == w.lessons[1]).values(status="present")
+        )
+    assert (await ctx.client.get(path)).json() == initial
+    response = await ctx.client.post(path + "/refresh-rating", json={"revision": 1})
+    assert response.status_code == 200, response.text
+    assert response.json()["rows"][0]["current_rating"] != initial["rows"][0]["current_rating"]
+    assert response.json()["version"] == 1
+    expected = ("6.0", "9.0", "5") if w.checked.rules.script_hash == WEIGHTED_SCRIPT else ("5.0", "6.0", "5")
+    assert (
+        tuple(response.json()["rows"][0][key] for key in ("current_rating", "total", "final_mark"))
+        == expected
+    )
+
+
+@pytest.mark.parametrize(
+    "corruption",
+    [
+        "journal",
+        "period",
+        "fingerprint",
+        "version",
+        "slot",
+        "wpe",
+        "student",
+        "group",
+        "rules",
+        "lesson",
+        "grade",
+        "final_points",
+    ],
+)
+async def test_refresh_rejects_stale_or_substituted_bindings_atomically(rating_world, corruption):
+    w, ctx = rating_world, rating_world.ctx
+    first = await prepare(ctx)
+    if corruption in {"rules", "lesson", "grade"}:
+        async with ctx.sessions.begin() as session:
+            if corruption == "rules":
+                await session.execute(
+                    update(GradingRuleSnapshot)
+                    .where(GradingRuleSnapshot.offering_id == ctx.offering_id)
+                    .values(revision="a" * 64)
+                )
+            elif corruption == "lesson":
+                record = await session.get(GradingRuleSnapshot, ctx.offering_id)
+                payload = dict(record.payload)
+                payload["events"][0]["lesson_id"] = str(uuid4())
+                from app.domain.brs import GradingRules
+                from app.repositories.grading_rules import rule_revision
+
+                rules = GradingRules.model_validate(payload)
+                record.payload, record.revision = payload, rule_revision(rules)
+                w.manifest["rule_revision"] = record.revision
+            else:
+                await session.execute(
+                    update(Grade).where(Grade.offering_id == ctx.offering_id).values(value="н/а")
+                )
+    else:
+        keys = {
+            "journal": "source_journal_guid",
+            "period": "source_period_guid",
+            "fingerprint": "rule_revision",
+            "version": "statement_version",
+        }
+        if corruption in keys:
+            w.manifest[keys[corruption]] = (
+                "a" * 64 if corruption == "fingerprint" else 2 if corruption == "version" else str(uuid4())
+            )
+        elif corruption == "slot":
+            w.manifest["slots"]["11"] = w.manifest["slots"].pop("10")
+        else:
+            key = {
+                "wpe": "source_wpe_guid",
+                "student": "student_id",
+                "group": "group_id",
+                "final_points": "final_points",
+            }[corruption]
+            w.manifest["slots"]["10"][key] = None if corruption == "final_points" else str(uuid4())
+    w.file.write_text(json.dumps({str(ctx.source.snapshot.source_guid): w.manifest}), encoding="utf-8")
+    before = await state(ctx, first["id"])
+    response = await ctx.client.post(f"/api/v1/statements/{first['id']}/refresh-rating", json={"revision": 1})
+    assert response.status_code == 503, response.text
+    assert await state(ctx, first["id"]) == before
+
+
+@pytest.mark.parametrize("kind", ["retake_2", "academic_difference"])
+async def test_refresh_excludes_two_kinds_before_calculation(rating_world, kind):
+    ctx = rating_world.ctx
+    ctx.source.snapshot.kind = kind
+    ctx.source.snapshot.rows[0].current_rating = None
+    first = await prepare(ctx)
+    response = await ctx.client.post(f"/api/v1/statements/{first['id']}/refresh-rating", json={"revision": 1})
+    assert response.status_code == 409 and response.json()["code"] == "statement_rating_not_applicable"
+    assert (await ctx.client.get(f"/api/v1/statements/{first['id']}")).json()["rows"][0][
+        "current_rating"
+    ] is None
+
+
+@pytest.mark.parametrize("pool_size", [1, 2])
+async def test_real_reader_uses_request_connection_under_parallel_pool_limit(
+    statements_api, tmp_path, monkeypatch, pool_size
+):
+    ctx = statements_api
+    engine = create_async_engine(ctx.engine.url, pool_size=pool_size, max_overflow=0, pool_timeout=0.5)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    guid = ctx.source.snapshot.source_guid
+    binding = {
+        "offering_id": str(ctx.offering_id),
+        "period_id": str(ctx.period),
+        "version": 1,
+        "kind": "regular",
+        "discriminator": 664,
+        "discipline": "Алгебра",
+        "period": "Осень",
+        "student_ids": {"20": str(ctx.student_id)},
+        "student_groups": {"20": ctx.group},
+        "source_utc_offset_minutes": 180,
+        "mark_values": {},
+        "rating_part_number": 1,
+        "rating_divisor": "1000",
+        "total_divisor": "1000",
+    }
+    file = tmp_path / "source.json"
+    file.write_text(json.dumps({str(guid): binding}), encoding="utf-8")
+    record = {
+        "discriminator": 664,
+        "source_status": "noMark",
+        "number_p": "42",
+        "formingdate_p": None,
+        "fixationdate_p": None,
+        "closedate_p": None,
+        "slots": [{"slot_id": "10", "student_id": "20", "ratings": [], "marks": []}],
+    }
+
+    async def fetch(*args):
+        await asyncio.sleep(0.05)
+        return [record]
+
+    transport = SimpleNamespace(connect=AsyncMock(), fetch=AsyncMock(side_effect=fetch))
+    app.state.db_sessions = sessions
+    app.state.statement_source = TandemStatementSource(transport, str(file))
+    keys = [uuid4() for _ in range(pool_size + 1)]
+
+    async def post(key):
+        return await ctx.client.post(
+            "/api/v1/statements",
+            headers={"Idempotency-Key": str(key)},
+            json={"source_guid": str(guid), "revision": 1},
+        )
+
+    try:
+        responses = await asyncio.wait_for(asyncio.gather(*[post(key) for key in keys]), 5)
+        assert all(r.status_code == 201 for r in responses), [r.text for r in responses]
+        assert len({r.json()["id"] for r in responses}) == 1
+        assert transport.fetch.await_count == len(keys)
+        assert (await post(keys[0])).json() == responses[0].json()
+        assert transport.fetch.await_count == len(keys)
+        # Ошибка разрешения студента откатывает резервирование ключа и данные.
+        binding["student_ids"]["20"] = str(uuid4())
+        file.write_text(json.dumps({str(guid): binding}), encoding="utf-8")
+        failed_key = uuid4()
+        before = await state(ctx, responses[0].json()["id"])
+        failed = await post(failed_key)
+        assert failed.status_code == 503 and failed.json()["code"] == "statement_mapping_unavailable"
+        async with sessions() as session:
+            assert (
+                await session.scalar(
+                    select(func.count())
+                    .select_from(StatementImportRequest)
+                    .where(StatementImportRequest.key == failed_key)
+                )
+                == 0
+            )
+        assert await state(ctx, responses[0].json()["id"]) == before
+    finally:
+        await engine.dispose()
+
+
+async def test_rating_cannot_mutate_its_argument_to_replace_row_identity(statements_api):
+    ctx = statements_api
+    first = await prepare(ctx)
+    app.state.statement_policy = ExplicitTestPolicy()
+
+    async def refresh(current, **kwargs):
+        current.rows[0].source_slot_id = "подмена"
+        current.version += 1
+        return current
+
+    app.state.statement_rating = SimpleNamespace(refresh=refresh)
+    before = await state(ctx, first["id"])
+    response = await ctx.client.post(f"/api/v1/statements/{first['id']}/refresh-rating", json={"revision": 1})
+    assert response.status_code == 503 and response.json()["code"] == "statement_policy_invalid"
+    assert await state(ctx, first["id"]) == before

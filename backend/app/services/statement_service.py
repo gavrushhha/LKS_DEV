@@ -129,7 +129,7 @@ class StatementService:
                 if reservation.request_hash != fingerprint:
                     raise ApiError(409, "idempotency_conflict", "Ключ уже использован для другого запроса")
                 return result
-            snapshot = await self._source.get(request.source_guid)
+            snapshot = await self._source.get(request.source_guid, session=self._repository.session)
             try:
                 snapshot = SourceStatement.model_validate(
                     snapshot.model_dump() | {"signature_observed": snapshot.signature_observed}
@@ -177,36 +177,63 @@ class StatementService:
             if request.revision != current.version:
                 raise ApiError(409, "statement_revision_conflict", "Версия ведомости изменилась")
             # Неизвестные зона методиста и состояния остаются решением внешней политики.
-            decision = await self._policy.apply(user, current, action, request)
-            snapshot = decision.snapshot
+            decision = await self._policy.apply(
+                user, current.model_copy(deep=True), action, request.model_copy(deep=True)
+            )
+            snapshot = self._validate_decision(current, decision.snapshot)
             if action == "refresh_rating":
                 if current.kind not in RATING_KINDS:
                     raise ApiError(
                         409, "statement_rating_not_applicable", "Этот вид не учитывает текущий рейтинг"
                     )
-                snapshot = await self._rating.refresh(snapshot)
-            if (snapshot.source_guid, snapshot.offering_id, snapshot.period_id, snapshot.version) != (
-                current.source_guid,
-                current.offering_id,
-                current.period_id,
-                current.version,
-            ):
-                raise ApiError(503, "statement_policy_invalid", "Адаптер изменил идентичность или версию")
-            try:
-                snapshot = SourceStatement.model_validate(snapshot.model_dump())
-            except ValidationError as exc:
-                raise ApiError(503, "statement_policy_invalid", "Адаптер вернул некорректные данные") from exc
+                snapshot = self._validate_decision(
+                    current,
+                    await self._rating.refresh(
+                        snapshot.model_copy(deep=True), session=self._repository.session
+                    ),
+                )
             if action != "close" and (
                 snapshot.closed_at != current.closed_at or snapshot.source_status == "closed"
             ):
                 raise ApiError(503, "statement_policy_invalid", "Закрытие требует отдельного действия")
             if action == "close" and (snapshot.closed_at is None or current.fixed_at is None):
                 raise ApiError(503, "statement_policy_invalid", "Закрытие требует фиксации преподавателем")
+            event_type = decision.event_type
+            if (
+                event_type not in {None, "statement.formed", "statement.closed"}
+                or (action != "close" and event_type == "statement.closed")
+                or (action == "close" and event_type not in {None, "statement.closed"})
+            ):
+                raise ApiError(503, "statement_policy_invalid", "Событие не соответствует действию")
+            if action == "close":
+                event_type = "statement.closed"
             await self._authorize(user, snapshot, offering, write=True)
             saved = await self._repository.save(
-                snapshot, grade_actor_id(user), imported=False, event_type=decision.event_type
+                snapshot, grade_actor_id(user), imported=False, event_type=event_type
             )
             return statement_snapshot(saved)
+
+    @staticmethod
+    def _validate_decision(current: SourceStatement, candidate: SourceStatement) -> SourceStatement:
+        """Сравнить результат с независимым исходным снимком, включая состав строк."""
+        try:
+            snapshot = SourceStatement.model_validate(candidate.model_dump())
+        except ValidationError as exc:
+            raise ApiError(503, "statement_policy_invalid", "Адаптер вернул некорректные данные") from exc
+
+        def identity(value: SourceStatement) -> tuple[object, ...]:
+            return (
+                value.source_guid,
+                value.offering_id,
+                value.period_id,
+                value.kind,
+                value.version,
+                tuple((r.source_slot_id, r.student_id, r.group_id, r.student_name) for r in value.rows),
+            )
+
+        if identity(snapshot) != identity(current):
+            raise ApiError(503, "statement_policy_invalid", "Адаптер изменил идентичность или версию")
+        return snapshot
 
     async def export(self, user: User, statement_id: UUID, extension: str) -> bytes:
         """Авторизовать каждую бинарную выдачу и отрендерить сохранённые данные."""

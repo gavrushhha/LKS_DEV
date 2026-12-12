@@ -15,14 +15,14 @@ from app.source.tandem.statement_reader import TandemStatementSource
 
 
 async def test_reader_requires_verified_bindings():
-    source = TandemStatementSource(MagicMock(), MagicMock(), None)
+    source = TandemStatementSource(MagicMock(), None)
     with pytest.raises(ApiError) as error:
-        await source.get(uuid4())
+        await source.get(uuid4(), session=MagicMock())
     assert error.value.code == "statement_mapping_unavailable"
 
 
 async def test_reader_uses_real_shape_and_explicit_mapping(tmp_path):
-    guid, offering, period, student = [uuid4() for _ in range(4)]
+    guid, offering, period, student = (uuid4() for _ in range(4))
     path = tmp_path / "bindings.json"
     binding = {
         "offering_id": str(offering),
@@ -65,11 +65,9 @@ async def test_reader_uses_real_shape_and_explicit_mapping(tmp_path):
         ),
     )
     session = MagicMock()
-    session.get = AsyncMock(return_value=SimpleNamespace(id=student, name="Студент", group_id="1"))
-    sessions = MagicMock()
-    sessions.return_value.__aenter__ = AsyncMock(return_value=session)
-    reader = TandemStatementSource(client, sessions, str(path))
-    result = await reader.get(guid)
+    session.scalars = AsyncMock(return_value=[SimpleNamespace(id=student, name="Студент", group_id="1")])
+    reader = TandemStatementSource(client, str(path))
+    result = await reader.get(guid, session=session)
     assert result.version == 7 and result.source_guid == guid
     assert result.rows[0].current_rating == "35.5" and result.rows[0].total == "80"
     assert result.rows[0].final_mark == "5"
@@ -77,7 +75,7 @@ async def test_reader_uses_real_shape_and_explicit_mapping(tmp_path):
     assert client.fetch.call_args.args[0].lstrip().startswith("SELECT")
     client.fetch.return_value[0]["slots"][0]["marks"].append({"value_id": "30", "totals": ["1"]})
     with pytest.raises(ApiError) as error:
-        await reader.get(guid)
+        await reader.get(guid, session=session)
     assert error.value.code == "statement_mapping_unavailable"
 
 

@@ -10,7 +10,13 @@ from reportlab.lib.pagesizes import A4, landscape  # type: ignore[import-untyped
 from reportlab.lib.styles import ParagraphStyle  # type: ignore[import-untyped]
 from reportlab.pdfbase import pdfmetrics  # type: ignore[import-untyped]
 from reportlab.pdfbase.ttfonts import TTFont  # type: ignore[import-untyped]
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle  # type: ignore[import-untyped]
+from reportlab.platypus import (  # type: ignore[import-untyped]
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+    Table,
+    TableStyle,
+)
 
 from app.core.config import settings
 from app.core.errors import ApiError
@@ -37,16 +43,27 @@ def _cells(snapshot: StatementResponse) -> list[list[str]]:
 
 
 def _caption(snapshot: StatementResponse) -> list[str]:
+    closure = (
+        snapshot.closed_at.isoformat()
+        if snapshot.closed_at
+        else ("закрыта, дата отсутствует в снимке" if snapshot.source_status == "closed" else "не закрыта")
+    )
+    signature = "Подпись: нет сведений в снимке"
+    if snapshot.signed_at or snapshot.signed_by or snapshot.signature_stub:
+        signed_date = snapshot.signed_at.isoformat() if snapshot.signed_at else "дата отсутствует в снимке"
+        signature = (
+            f"Подпись: {signed_date}; "
+            f"stub: {'да' if snapshot.signature_stub else 'нет'}; "
+            f"подписант: {snapshot.signed_by or 'не указан в снимке'}"
+        )
     return [
         f"Ведомость {snapshot.number or snapshot.source_guid}",
         f"Дисциплина: {snapshot.discipline}",
         f"Период: {snapshot.period}",
         f"Вид: {snapshot.kind}; версия: {snapshot.version}; статус источника: {snapshot.source_status}",
         f"Фиксация: {snapshot.fixed_at.isoformat() if snapshot.fixed_at else 'не зафиксирована'}",
-        f"Подпись: {snapshot.signed_at.isoformat() if snapshot.signed_at else 'нет'}; "
-        f"stub: {'да' if snapshot.signature_stub else 'нет'}; "
-        f"подписант: {snapshot.signed_by or 'не указан'}",
-        f"Закрытие: {snapshot.closed_at.isoformat() if snapshot.closed_at else 'не закрыта'}",
+        signature,
+        f"Закрытие: {closure}",
         "Технический шаблон. Производственный бланк не согласован.",
     ]
 

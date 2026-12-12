@@ -8,7 +8,8 @@ from pathlib import Path
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ApiError
 from app.models.journal import JournalStudent
@@ -69,20 +70,18 @@ def _timestamp(value: date | datetime | None, utc_offset_minutes: int) -> dateti
 class TandemStatementSource:
     """Адаптер реальных структур без угадывания offering, версии и вида пересдачи."""
 
-    def __init__(
-        self, client: TandemClient, sessions: async_sessionmaker[AsyncSession], bindings_file: str | None
-    ) -> None:
+    def __init__(self, client: TandemClient, bindings_file: str | None) -> None:
         """Принять общий read-only клиент и путь к проверенной карте источника."""
-        self._client, self._sessions, self._bindings_file = client, sessions, bindings_file
+        self._client, self._bindings_file = client, bindings_file
 
-    async def get(self, source_guid: UUID) -> SourceStatement:
+    async def get(self, source_guid: UUID, *, session: AsyncSession) -> SourceStatement:
         """Прочитать и проверить шапку, строки и сохранённые результаты источника."""
         try:
-            return await self._get(source_guid)
+            return await self._get(source_guid, session)
         except (ValidationError, InvalidOperation, KeyError, TypeError, ValueError) as exc:
             raise ApiError(503, "statement_source_invalid", "Данные ведомости источника некорректны") from exc
 
-    async def _get(self, source_guid: UUID) -> SourceStatement:
+    async def _get(self, source_guid: UUID, session: AsyncSession) -> SourceStatement:
         if not self._bindings_file:
             raise ApiError(503, "statement_mapping_unavailable", "Привязки ведомостей источника не настроены")
         try:
@@ -110,40 +109,43 @@ class TandemStatementSource:
         if isinstance(slots, str):
             slots = json.loads(slots)
         rows = []
-        async with self._sessions() as session:
-            for slot in slots:
-                student_id = binding.student_ids.get(slot["student_id"])
-                student = await session.get(JournalStudent, student_id) if student_id else None
-                group_id = binding.student_groups.get(slot["student_id"])
-                if student is None or not group_id:
-                    raise ApiError(503, "statement_mapping_unavailable", "Студент источника не связан с ЛКС")
-                ratings = [r for r in slot["ratings"] or [] if r["part_number"] == binding.rating_part_number]
-                marks = slot["marks"] or []
-                if len(ratings) > 1 or len(marks) > 1:
-                    raise ApiError(503, "statement_mapping_unavailable", "Результат строки неоднозначен")
-                rating = ratings[0] if ratings else None
-                mark = marks[0] if marks else None
-                totals = mark["totals"] or [] if mark else []
-                if len(totals) > 1 or (mark and mark["value_id"] not in binding.mark_values):
-                    raise ApiError(503, "statement_mapping_unavailable", "Шкала или итог строки не привязаны")
-                rows.append(
-                    StatementRow(
-                        source_slot_id=slot["slot_id"],
-                        student_id=student.id,
-                        student_name=student.name,
-                        group_id=group_id,
-                        current_rating=(
-                            str(Decimal(rating["rating"]) / binding.rating_divisor)
-                            if binding.kind in RATING_KINDS and rating and rating["rating"] is not None
-                            else None
-                        ),
-                        admitted=rating["admitted"] if rating else None,
-                        final_mark=binding.mark_values[mark["value_id"]] if mark else None,
-                        total=str(Decimal(totals[0]) / binding.total_divisor)
-                        if totals and totals[0]
-                        else None,
-                    )
+        students = {
+            student.id: student
+            for student in await session.scalars(
+                select(JournalStudent).where(JournalStudent.id.in_(tuple(binding.student_ids.values())))
+            )
+        }
+        for slot in slots:
+            student_id = binding.student_ids.get(slot["student_id"])
+            student = students.get(student_id) if student_id else None
+            group_id = binding.student_groups.get(slot["student_id"])
+            if student is None or not group_id:
+                raise ApiError(503, "statement_mapping_unavailable", "Студент источника не связан с ЛКС")
+            ratings = [r for r in slot["ratings"] or [] if r["part_number"] == binding.rating_part_number]
+            marks = slot["marks"] or []
+            if len(ratings) > 1 or len(marks) > 1:
+                raise ApiError(503, "statement_mapping_unavailable", "Результат строки неоднозначен")
+            rating = ratings[0] if ratings else None
+            mark = marks[0] if marks else None
+            totals = mark["totals"] or [] if mark else []
+            if len(totals) > 1 or (mark and mark["value_id"] not in binding.mark_values):
+                raise ApiError(503, "statement_mapping_unavailable", "Шкала или итог строки не привязаны")
+            rows.append(
+                StatementRow(
+                    source_slot_id=slot["slot_id"],
+                    student_id=student.id,
+                    student_name=student.name,
+                    group_id=group_id,
+                    current_rating=(
+                        str(Decimal(rating["rating"]) / binding.rating_divisor)
+                        if binding.kind in RATING_KINDS and rating and rating["rating"] is not None
+                        else None
+                    ),
+                    admitted=rating["admitted"] if rating else None,
+                    final_mark=binding.mark_values[mark["value_id"]] if mark else None,
+                    total=str(Decimal(totals[0]) / binding.total_divisor) if totals and totals[0] else None,
                 )
+            )
         return SourceStatement(
             source_guid=source_guid,
             offering_id=binding.offering_id,

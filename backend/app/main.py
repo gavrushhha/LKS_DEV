@@ -41,7 +41,6 @@ from app.integrations.identity import IdentityProvider
 from app.integrations.statement_contracts import (
     UnconfiguredStatementFiles,
     UnconfiguredStatementPolicy,
-    UnconfiguredStatementRating,
 )
 from app.integrations.statement_files import LocalStatementFiles, S3StatementFiles
 from app.models.journal import AttendanceBulkRequestRecord, BulkRequestRecord
@@ -54,6 +53,7 @@ from app.services.dictionary_service import DictionaryService
 from app.services.lks_schedule_source import LksScheduleSource
 from app.services.schedule_circuit_breaker import ScheduleCircuitBreaker
 from app.services.schedule_service import ScheduleService
+from app.services.statement_rating import TandemStatementRating
 from app.source.mock.schedule import MockScheduleSource
 from app.source.tandem.client import TandemClient
 from app.source.tandem.statement_reader import TandemStatementSource
@@ -177,10 +177,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.schedule_status_repository = ScheduleRepository(app.state.schedule_db_sessions)
     app.state.tandem_client = TandemClient()
     app.state.statement_source = TandemStatementSource(
-        app.state.tandem_client, app.state.db_sessions, settings.statement_bindings_file
+        app.state.tandem_client, settings.statement_bindings_file
     )
     app.state.statement_policy = UnconfiguredStatementPolicy()
-    app.state.statement_rating = UnconfiguredStatementRating()
+    app.state.statement_rating = TandemStatementRating(settings.statement_rating_bindings_file)
     app.state.statement_s3_client = None
     if settings.statement_s3_bucket:
         app.state.statement_s3_client = boto3.client(

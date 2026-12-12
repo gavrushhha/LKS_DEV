@@ -27,6 +27,7 @@ from app.integrations.statement_contracts import (
     UnconfiguredStatementRating,
 )
 from app.main import app
+from app.models.grading_rules import GradingRuleSnapshot, GradingStudentSource
 from app.models.grading_scale import GradingScale
 from app.models.journal import (
     Attendance,
@@ -58,7 +59,7 @@ async def statements_api(monkeypatch):
     assert url.drivername == "postgresql+asyncpg" and url.database.endswith("_test")
     engine = create_async_engine(dsn)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
-    actor, outsider, offering_id, period, student_id, scale_id = [uuid4() for _ in range(6)]
+    actor, outsider, offering_id, period, student_id, scale_id = (uuid4() for _ in range(6))
     group = str(uuid4().int % 10**18)
     async with sessions.begin() as session:
         session.add(ScheduleGroup(source_id=group, title="Синтетическая группа"))
@@ -101,7 +102,7 @@ async def statements_api(monkeypatch):
     )
     source = SimpleNamespace(snapshot=snapshot, calls=0)
 
-    async def source_get(guid):
+    async def source_get(guid, **kwargs):
         source.calls += 1
         assert guid == source.snapshot.source_guid
         return source.snapshot
@@ -159,6 +160,12 @@ async def statements_api(monkeypatch):
             )
             await session.execute(delete(Grade).where(Grade.offering_id == offering_id))
             await session.execute(delete(Lesson).where(Lesson.offering_id == offering_id))
+            await session.execute(
+                delete(GradingStudentSource).where(GradingStudentSource.offering_id == offering_id)
+            )
+            await session.execute(
+                delete(GradingRuleSnapshot).where(GradingRuleSnapshot.offering_id == offering_id)
+            )
             await session.execute(delete(Offering).where(Offering.id == offering_id))
             await session.execute(delete(JournalStudent).where(JournalStudent.id == student_id))
             await session.execute(delete(ScheduleGroup).where(ScheduleGroup.source_id == group))
@@ -649,7 +656,9 @@ async def test_nonclose_adapter_cannot_close_before_any_write(
     app.state.statement_policy = SimpleNamespace(
         apply=AsyncMock(return_value=StatementDecision(bad, "statement.closed"))
     )
-    app.state.statement_rating = SimpleNamespace(refresh=AsyncMock(side_effect=lambda snapshot: snapshot))
+    app.state.statement_rating = SimpleNamespace(
+        refresh=AsyncMock(side_effect=lambda snapshot, **kwargs: snapshot)
+    )
     writer = AsyncMock(side_effect=AssertionError("Адаптер не должен доходить до записи"))
     monkeypatch.setattr(StatementRepository, "save", writer)
     path = f"/api/v1/statements/{first['id']}"
