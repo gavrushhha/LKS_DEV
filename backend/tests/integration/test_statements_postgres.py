@@ -84,7 +84,7 @@ async def statements_api(monkeypatch):
         period_id=period,
         version=1,
         kind="regular",
-        source_status="noMark",
+        source_status="draft",
         discipline="Алгебра",
         period="Осень 2026",
         number="42",
@@ -149,6 +149,9 @@ async def statements_api(monkeypatch):
             lessons = select(Lesson.id).where(Lesson.offering_id == offering_id)
             grades = select(Grade.id).where(Grade.offering_id == offering_id)
             await session.execute(delete(AuditRecord).where(AuditRecord.entity_id.in_(grades)))
+            attendance_ids = select(Attendance.id).where(Attendance.lesson_id.in_(lessons))
+            await session.execute(delete(AuditRecord).where(AuditRecord.entity_id.in_(attendance_ids)))
+            await session.execute(delete(AuditRecord).where(AuditRecord.entity_id.in_(lessons)))
             await session.execute(delete(Attendance).where(Attendance.lesson_id.in_(lessons)))
             await session.execute(
                 delete(AttendanceBulkRequestRecord).where(
@@ -275,7 +278,7 @@ async def test_scope_card_total_and_files(statements_api, roles, own, group, all
     for suffix in ("", "/pdf", "/excel"):
         response = await ctx.client.get(f"/api/v1/statements/{first['id']}" + suffix)
         assert response.status_code == (200 if allowed else 403), response.text
-    page = await ctx.client.get("/api/v1/statements", params={"source_status": "noMark", "limit": 1})
+    page = await ctx.client.get("/api/v1/statements", params={"source_status": "draft", "limit": 1})
     if set(roles) & {"teacher", "curator", "methodist", "admin"}:
         assert page.status_code == 200
         assert page.json()["total"] >= int(allowed)
@@ -370,6 +373,16 @@ class ExplicitTestPolicy:
                 update={"fixed_at": datetime.now(UTC), "formed_at": datetime.now(UTC)}
             )
             return StatementDecision(snapshot, "statement.formed")
+        if action == "sign":
+            return StatementDecision(
+                current.model_copy(
+                    update={
+                        "signed_at": datetime.now(UTC),
+                        "signed_by": UUID(user.id),
+                        "signature_stub": True,
+                    }
+                )
+            )
         if action == "close":
             return StatementDecision(
                 current.model_copy(update={"closed_at": datetime.now(UTC)}), "statement.closed"
@@ -385,6 +398,7 @@ async def test_atomic_events_delivery_and_rating_dependency(statements_api):
     refresh = await ctx.client.post(base + "/refresh-rating", json={"revision": 1})
     assert refresh.status_code == 503 and refresh.json()["code"] == "statement_rating_unavailable"
     assert (await ctx.client.post(base + "/submit", json={"revision": 1})).status_code == 200
+    assert (await ctx.client.post(base + "/sign", json={"revision": 1})).status_code == 200
     ctx.user["current"] = User(str(ctx.outsider), "test", ("admin",))
     assert (await ctx.client.post(base + "/close", json={"revision": 1})).status_code == 200
     async with ctx.sessions() as session:
@@ -405,7 +419,7 @@ async def test_atomic_events_delivery_and_rating_dependency(statements_api):
                 .select_from(AuditRecord)
                 .where(AuditRecord.entity_id == UUID(first["id"]))
             )
-            == 3
+            == 4
         )
     publisher = AsyncMock()
     publisher.publish.side_effect = OSError("нет подтверждения")
@@ -418,7 +432,11 @@ async def test_atomic_events_delivery_and_rating_dependency(statements_api):
     assert (await ctx.client.patch(base, json={"revision": 1})).status_code == 403
 
 
-async def test_closed_period_blocks_grade_attendance_and_replay(statements_api):
+@pytest.mark.parametrize(
+    "locked_state", ["closed", "closed_at", "formed", "fixed_at", "signed", "signed_at", "unknown"]
+)
+@pytest.mark.parametrize("new_version", [1, 2])
+async def test_closed_period_blocks_grade_attendance_and_replay(statements_api, locked_state, new_version):
     ctx = statements_api
     first = await prepare(ctx)
     grade_route = f"/api/v1/journal/offerings/{ctx.offering_id}/grades:bulk"
@@ -445,11 +463,25 @@ async def test_closed_period_blocks_grade_attendance_and_replay(statements_api):
     attendance_key = {"Idempotency-Key": str(uuid4())}
     applied = await ctx.client.post(attendance_route, json=attendance_body, headers=attendance_key)
     assert applied.status_code == 200, applied.text
-    ctx.source.snapshot = ctx.source.snapshot.model_copy(update={"closed_at": datetime.now(UTC)})
+    changes = (
+        {locked_state: datetime.now(UTC)} if locked_state.endswith("_at") else {"source_status": locked_state}
+    )
+    expected_status = 503 if locked_state == "unknown" else 403
+    expected_code = "statement_state_unavailable" if locked_state == "unknown" else "statement_closed"
+    if locked_state == "signed_at":
+        changes["signature_observed"] = True
+    ctx.source.snapshot = ctx.source.snapshot.model_copy(update=changes)
     await prepare(ctx)
     # Новая незакрытая ведомость того же периода не снимает закрытие старой.
     ctx.source.snapshot = ctx.source.snapshot.model_copy(
-        update={"source_guid": uuid4(), "closed_at": None, "version": 2}
+        update={
+            "source_guid": uuid4(),
+            "closed_at": None,
+            "fixed_at": None,
+            "signed_at": None,
+            "source_status": "draft",
+            "version": new_version,
+        }
     )
     await prepare(ctx)
     for role in ("teacher", "methodist", "admin"):
@@ -460,7 +492,7 @@ async def test_closed_period_blocks_grade_attendance_and_replay(statements_api):
         ):
             for headers in (key, {"Idempotency-Key": str(uuid4())}):
                 response = await ctx.client.post(route, json=body, headers=headers)
-                assert response.status_code == 403 and response.json()["code"] == "statement_closed"
+                assert response.status_code == expected_status and response.json()["code"] == expected_code
     ctx.user["current"] = ctx.teacher
     grade_path = f"/api/v1/journal/grades/{grade['id']}"
     for response in (
@@ -484,9 +516,14 @@ async def test_closed_period_blocks_grade_attendance_and_replay(statements_api):
             f"/api/v1/journal/lessons/{lesson.id}", json={"topic": "Изменение"}, headers={"If-Match": '"any"'}
         ),
     ):
-        assert response.status_code == 403 and response.json()["code"] == "statement_closed", response.text
+        assert response.status_code == expected_status, response.text
+        assert response.json()["code"] == expected_code, response.text
     saved = (await ctx.client.get(f"/api/v1/statements/{first['id']}")).json()
-    assert saved["closed_at"] is not None
+    assert all(
+        saved[key] is not None if key.endswith("_at") else saved[key] == value
+        for key, value in changes.items()
+        if key != "signature_observed"
+    )
 
 
 async def test_import_serializes_with_journal_writer(statements_api):
@@ -504,10 +541,11 @@ async def test_import_serializes_with_journal_writer(statements_api):
     assert result["closed_at"] is not None
 
 
-async def test_close_wins_against_waiting_writer(statements_api):
+@pytest.mark.parametrize("state_field", ["closed_at", "fixed_at"])
+async def test_close_wins_against_waiting_writer(statements_api, state_field):
     ctx = statements_api
     await prepare(ctx)
-    closed = ctx.source.snapshot.model_copy(update={"closed_at": datetime.now(UTC)})
+    closed = ctx.source.snapshot.model_copy(update={state_field: datetime.now(UTC)})
     async with ctx.sessions() as session:
         async with session.begin():
             repository = StatementRepository(session)
@@ -670,7 +708,7 @@ async def test_nonclose_adapter_cannot_close_before_any_write(
     assert response.status_code == 503 and response.json()["code"] == "statement_policy_invalid"
     writer.assert_not_awaited()
     saved = (await ctx.client.get(path)).json()
-    assert saved["source_status"] == "noMark" and saved["closed_at"] is None
+    assert saved["source_status"] == "draft" and saved["closed_at"] is None
     async with ctx.sessions() as session:
         assert (
             await session.scalar(
@@ -790,6 +828,7 @@ async def test_unread_signature_survives_reimport_and_confirmed_absence_conflict
     statements_api, exchange_confirmed
 ):
     ctx = statements_api
+    ctx.source.snapshot.fixed_at = datetime.now(UTC)
     first = await prepare(ctx)
     signed_at = datetime.now(UTC)
 

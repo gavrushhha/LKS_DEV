@@ -194,7 +194,7 @@ class JournalService:
             await self._access.require_resource(
                 user, JournalResource(offering.id, offering.teacher_id, offering.group_id), "write"
             )
-        await self._repository.require_open_offering(offering_id)
+        await self._repository.require_open_offering(offering_id, closed_status=403)
         return offering.group_id
 
     async def create_lesson(

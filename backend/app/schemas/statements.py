@@ -34,7 +34,7 @@ class SourceStatement(BaseModel):
     period_id: UUID
     kind: StatementKind
     source_status: str = Field(min_length=1, max_length=64)
-    version: int = Field(ge=1)
+    version: int = Field(ge=1, strict=True)
     number: str | None = Field(default=None, max_length=128)
     discipline: str = Field(min_length=1, max_length=500)
     period: str = Field(min_length=1, max_length=500)
@@ -73,7 +73,7 @@ class StatementImport(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     source_guid: UUID
-    revision: int = Field(ge=1)
+    revision: int = Field(ge=1, strict=True)
 
 
 class StatementResponse(SourceStatement):
@@ -116,5 +116,5 @@ class StatementMutation(BaseModel):
     """Ожидаемая предметная версия и значения для согласованного адаптера."""
 
     model_config = ConfigDict(extra="forbid")
-    revision: int = Field(ge=1)
+    revision: int = Field(ge=1, strict=True)
     values: dict[str, str | None] = Field(default_factory=dict, max_length=1000)

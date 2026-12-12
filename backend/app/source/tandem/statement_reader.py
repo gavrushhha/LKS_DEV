@@ -2,16 +2,18 @@
 
 import asyncio
 import json
+import re
 from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ApiError
+from app.integrations.strict_json import load_unique_json
 from app.models.journal import JournalStudent
 from app.schemas.statements import RATING_KINDS, SourceStatement, StatementKind, StatementRow
 from app.source.tandem.client import TandemClient
@@ -44,18 +46,28 @@ class StatementBinding(BaseModel):
     model_config = ConfigDict(extra="forbid")
     offering_id: UUID
     period_id: UUID
-    version: int = Field(ge=1)
+    version: int = Field(ge=1, strict=True)
     kind: StatementKind
-    discriminator: int
+    discriminator: int = Field(strict=True)
     discipline: str
     period: str
     student_ids: dict[str, UUID]
     student_groups: dict[str, str]
-    source_utc_offset_minutes: int = Field(ge=-840, le=840)
+    source_utc_offset_minutes: int = Field(ge=-840, le=840, strict=True)
     mark_values: dict[str, str]
-    rating_part_number: int
+    rating_part_number: int = Field(strict=True)
     rating_divisor: Decimal = Field(gt=0)
     total_divisor: Decimal = Field(gt=0)
+
+    @field_validator("rating_divisor", "total_divisor", mode="before")
+    @classmethod
+    def validate_divisor(cls, value: object) -> object:
+        """Принять положительное конечное число или десятичную строку без coercion bool."""
+        if type(value) not in {int, float, str}:
+            raise ValueError("Делитель должен быть десятичным числом")
+        if isinstance(value, str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value) is None:
+            raise ValueError("Делитель должен быть обычной десятичной строкой")
+        return value
 
 
 def _timestamp(value: date | datetime | None, utc_offset_minutes: int) -> datetime | None:
@@ -85,7 +97,7 @@ class TandemStatementSource:
         if not self._bindings_file:
             raise ApiError(503, "statement_mapping_unavailable", "Привязки ведомостей источника не настроены")
         try:
-            raw = json.loads(
+            raw = load_unique_json(
                 await asyncio.to_thread(Path(self._bindings_file).read_text, encoding="utf-8-sig")
             )
             binding = StatementBinding.model_validate(raw[str(source_guid)])

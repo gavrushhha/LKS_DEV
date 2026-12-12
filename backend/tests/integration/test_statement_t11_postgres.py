@@ -118,6 +118,7 @@ async def test_close_derives_one_event_and_rejects_false_event(statements_api):
     assert await state(ctx, first["id"]) == before
     app.state.statement_policy = ExplicitTestPolicy()
     assert (await ctx.client.post(path + "/submit", json={"revision": 1})).status_code == 200
+    assert (await ctx.client.post(path + "/sign", json={"revision": 1})).status_code == 200
     ctx.user["current"] = User(str(ctx.outsider), "test", ("admin",))
     app.state.statement_policy = SimpleNamespace(
         apply=AsyncMock(
@@ -128,7 +129,7 @@ async def test_close_derives_one_event_and_rejects_false_event(statements_api):
     )
     assert (await ctx.client.post(path + "/close", json={"revision": 1})).status_code == 200
     after = await state(ctx, first["id"])
-    assert after[1][0] == before[1][0] + 2 and after[1][1] == before[1][1] + 2
+    assert after[1][0] == before[1][0] + 3 and after[1][1] == before[1][1] + 2
     async with ctx.sessions() as session:
         events = list(
             await session.scalars(
@@ -423,3 +424,201 @@ async def test_rating_cannot_mutate_its_argument_to_replace_row_identity(stateme
     response = await ctx.client.post(f"/api/v1/statements/{first['id']}/refresh-rating", json={"revision": 1})
     assert response.status_code == 503 and response.json()["code"] == "statement_policy_invalid"
     assert await state(ctx, first["id"]) == before
+
+
+@pytest.mark.parametrize("existing", [False, True])
+async def test_guid_import_lock_precedes_source_read_and_preserves_latest_snapshot(statements_api, existing):
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+    from pypdf import PdfReader
+
+    ctx = statements_api
+    if existing:
+        await prepare(ctx)
+    entered, release = asyncio.Event(), asyncio.Event()
+    calls = 0
+
+    async def source_get(guid, **kwargs):
+        nonlocal calls
+        calls += 1
+        captured = ctx.source.snapshot.model_copy(deep=True)
+        if calls == 1:
+            entered.set()
+            await release.wait()
+        return captured
+
+    ctx.source.get = source_get
+    first = asyncio.create_task(prepare(ctx))
+    await asyncio.wait_for(entered.wait(), 3)
+    ctx.source.snapshot = ctx.source.snapshot.model_copy(
+        update={"source_status": "fixDocument", "fixed_at": datetime.now(UTC)}, deep=True
+    )
+    ctx.source.snapshot.rows[0].final_mark = "5"
+    second = asyncio.create_task(prepare(ctx))
+    try:
+        await asyncio.sleep(0.1)
+        assert calls == 1 and not second.done()
+    finally:
+        release.set()
+    one, two = await asyncio.wait_for(asyncio.gather(first, second), 5)
+    assert calls == 2 and one["id"] == two["id"]
+    path = f"/api/v1/statements/{two['id']}"
+    saved = (await ctx.client.get(path)).json()
+    assert saved["fixed_at"] is not None and saved["rows"][0]["final_mark"] == "5"
+    assert saved["source_status"] == "fixDocument" and saved["version"] == 1
+    excel = await ctx.client.get(path + "/excel")
+    pdf = await ctx.client.get(path + "/pdf")
+    assert load_workbook(BytesIO(excel.content)).active["D11"].value == "5"
+    assert "fixDocument" in "".join(page.extract_text() for page in PdfReader(BytesIO(pdf.content)).pages)
+    async with ctx.sessions() as session:
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(TandemOutbox)
+                .where(TandemOutbox.source_table == "statement", TandemOutbox.record_id == saved["id"])
+            )
+            == 0
+        )
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(StatementEvent)
+                .where(StatementEvent.statement_id == UUID(saved["id"]))
+            )
+            == 0
+        )
+    ctx.source.snapshot.rows[0].final_mark = "4"
+    sequential = await prepare(ctx)
+    assert sequential["version"] == 1 and sequential["rows"][0]["final_mark"] == "4"
+
+
+@pytest.mark.parametrize("corruption", ["top", "slots", "points", "bool", "string", "version"])
+async def test_bad_raw_rating_map_rolls_back_all_local_writes(rating_world, corruption):
+    ctx, w = rating_world.ctx, rating_world
+    first = await prepare(ctx)
+    raw = json.dumps({str(ctx.source.snapshot.source_guid): w.manifest})
+    if corruption == "top":
+        raw = raw[:-1] + "," + raw[1:]
+    elif corruption == "slots":
+        value = json.dumps(w.manifest["slots"]["10"])
+        raw = raw.replace('"slots": {"10": ' + value, '"slots": {"10": ' + value + ', "10": ' + value)
+    elif corruption == "points":
+        raw = raw.replace('"final_points": 6.0', '"final_points": 6.0, "final_points": 1')
+    elif corruption == "version":
+        raw = raw.replace('"statement_version": 1', '"statement_version": true')
+    else:
+        raw = raw.replace(
+            '"final_points": 6.0', '"final_points": ' + ("true" if corruption == "bool" else '"1"')
+        )
+    w.file.write_text(raw, encoding="utf-8")
+    before = await state(ctx, first["id"])
+    response = await ctx.client.post(f"/api/v1/statements/{first['id']}/refresh-rating", json={"revision": 1})
+    assert response.status_code == 503 and response.json()["code"] == "statement_rating_mapping_unavailable"
+    assert await state(ctx, first["id"]) == before
+
+
+@pytest.mark.parametrize("corruption", ["top", "groups", "students", "version", "part", "offset", "divisor"])
+async def test_bad_raw_source_map_rolls_back_reservation(statements_api, tmp_path, corruption):
+    ctx = statements_api
+    guid = str(ctx.source.snapshot.source_guid)
+    binding = {
+        "offering_id": str(ctx.offering_id),
+        "period_id": str(ctx.period),
+        "version": 1,
+        "kind": "regular",
+        "discriminator": 664,
+        "discipline": "Алгебра",
+        "period": "Осень",
+        "student_ids": {"20": str(ctx.student_id)},
+        "student_groups": {"20": ctx.group},
+        "source_utc_offset_minutes": 180,
+        "mark_values": {},
+        "rating_part_number": 1,
+        "rating_divisor": "1000",
+        "total_divisor": "1000",
+    }
+    raw = json.dumps({guid: binding})
+    if corruption == "top":
+        raw = raw[:-1] + "," + raw[1:]
+    elif corruption == "groups":
+        raw = raw.replace('"student_groups": {"20": ', '"student_groups": {"20": "подмена", "20": ')
+    elif corruption == "students":
+        raw = raw.replace('"student_ids": {"20": ', '"student_ids": {"20": "' + str(uuid4()) + '", "20": ')
+    else:
+        field, old, new = {
+            "version": ("version", "1", "true"),
+            "part": ("rating_part_number", "1", '"1"'),
+            "offset": ("source_utc_offset_minutes", "180", "false"),
+            "divisor": ("rating_divisor", '"1000"', "true"),
+        }[corruption]
+        raw = raw.replace(f'"{field}": {old}', f'"{field}": {new}')
+    file = tmp_path / "source.json"
+    file.write_text(raw, encoding="utf-8")
+    transport = SimpleNamespace(
+        connect=AsyncMock(),
+        fetch=AsyncMock(side_effect=AssertionError("Не читать источник для некорректной карты")),
+    )
+    app.state.statement_source = TandemStatementSource(transport, str(file))
+    key = uuid4()
+    response = await ctx.client.post(
+        "/api/v1/statements", headers={"Idempotency-Key": str(key)}, json={"source_guid": guid, "revision": 1}
+    )
+    assert response.status_code == 503 and response.json()["code"] == "statement_mapping_unavailable"
+    transport.fetch.assert_not_awaited()
+    async with ctx.sessions() as session:
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(StatementImportRequest)
+                .where(StatementImportRequest.key == key)
+            )
+            == 0
+        )
+        assert (
+            await session.scalar(
+                select(func.count()).select_from(Statement).where(Statement.offering_id == ctx.offering_id)
+            )
+            == 0
+        )
+
+
+@pytest.mark.parametrize("rating_world", [WEIGHTED_SCRIPT, AVERAGE_SCRIPT], indirect=True)
+@pytest.mark.parametrize("points", [0, 0.125, None])
+async def test_rating_raw_points_preserve_zero_fraction_and_null(rating_world, points):
+    w, ctx = rating_world, rating_world.ctx
+    first = await prepare(ctx)
+    w.manifest["slots"]["10"]["final_points"] = points
+    w.file.write_text(json.dumps({str(ctx.source.snapshot.source_guid): w.manifest}), encoding="utf-8")
+    before = await state(ctx, first["id"])
+    response = await ctx.client.post(f"/api/v1/statements/{first['id']}/refresh-rating", json={"revision": 1})
+    if points is None and w.checked.rules.script_hash == WEIGHTED_SCRIPT:
+        assert response.status_code == 503
+        assert await state(ctx, first["id"]) == before
+    else:
+        assert response.status_code == 200, response.text
+        expected = (
+            ("4.0" if points is None else str(float(points)))
+            if w.checked.rules.script_hash == AVERAGE_SCRIPT
+            else "2.0"
+        )
+        assert response.json()["rows"][0]["total"] == expected
+
+
+async def test_agreed_mutation_invariants_cannot_be_bypassed_by_test_policy(statements_api):
+    ctx = statements_api
+    app.state.statement_policy = ExplicitTestPolicy()
+    first = await prepare(ctx)
+    path = f"/api/v1/statements/{first['id']}"
+    for action in ("sign", "close"):
+        ctx.user["current"] = User(str(ctx.actor), "test", ("admin",))
+        before = await state(ctx, first["id"])
+        response = await ctx.client.post(path + "/" + action, json={"revision": 1})
+        assert response.status_code == 503 and response.json()["code"] == "statement_policy_invalid"
+        assert await state(ctx, first["id"]) == before
+    assert (await ctx.client.post(path + "/submit", json={"revision": 1})).status_code == 200
+    before = await state(ctx, first["id"])
+    for action, method in [("", "patch"), ("/refresh-rating", "post"), ("/submit", "post")]:
+        response = await getattr(ctx.client, method)(path + action, json={"revision": 1})
+        assert response.status_code == 403 and response.json()["code"] == "statement_closed"
+        assert await state(ctx, first["id"]) == before

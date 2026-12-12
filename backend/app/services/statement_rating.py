@@ -1,15 +1,15 @@
 """Явное обновление ведомости общим ядром БРС по проверенным связям."""
 
 import asyncio
-import json
 from pathlib import Path
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ApiError
 from app.domain.brs import StatementKind, session_rating
+from app.integrations.strict_json import load_unique_json
 from app.repositories.statement_rating import StatementRatingRepository
 from app.schemas.statements import SourceStatement
 from app.services.brs_calculation import TandemSummaryCalculation
@@ -34,13 +34,21 @@ class RatingSlotBinding(BaseModel):
     source_wpe_guid: UUID
     final_points: float | None
 
+    @field_validator("final_points", mode="before")
+    @classmethod
+    def validate_points(cls, value: object) -> object:
+        """Принять только конечное JSON-число или явное отсутствие результата."""
+        if value is not None and type(value) not in {int, float}:
+            raise ValueError("Баллы должны быть JSON-числом или null")
+        return value
+
 
 class StatementRatingBinding(BaseModel):
     """Снимок карты с конкретной предметной версией и отпечатком правил."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
     source_statement_guid: UUID
-    statement_version: int = Field(ge=1)
+    statement_version: int = Field(ge=1, strict=True)
     offering_id: UUID
     period_id: UUID
     source_journal_guid: UUID
@@ -61,7 +69,7 @@ class TandemStatementRating:
         try:
             if not self._bindings_file:
                 raise ValueError("Нет карты")
-            raw = json.loads(
+            raw = load_unique_json(
                 await asyncio.to_thread(Path(self._bindings_file).read_text, encoding="utf-8-sig")
             )
             binding = StatementRatingBinding.model_validate(raw[str(current.source_guid)])

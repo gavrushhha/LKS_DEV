@@ -23,7 +23,7 @@ from app.models.journal import Attendance, AuditRecord, Grade, JournalStudent, L
 from app.repositories.grading_rules import CheckedRules, GradingRuleRepository, rule_revision
 from app.repositories.journal_read_scope import JournalReadScope
 from app.repositories.journal_summary import JournalSummaryRepository
-from app.repositories.statement_state import require_writable_statement
+from app.repositories.statement_state import read_statement_status, require_writable_statement
 from app.schemas.dictionaries import GradingScale as ScaleSchema
 from app.schemas.grading_management import (
     OfferingSchemeResponse,
@@ -85,15 +85,7 @@ class OfferingGradingService:
             user.id, "offering", str(offering_id), action
         ):
             raise ApiError(403, "insufficient_scope", "Нет отдельного полномочия перехода")
-        status = await self._session.scalar(
-            select(Statement.status)
-            .where(
-                Statement.offering_id == offering.id,
-                Statement.period_id == offering.period_id,
-            )
-            .order_by(Statement.version.desc())
-            .limit(1)
-        )
+        status = await read_statement_status(self._session, offering.id)
         require_writable_statement(status)
         if self._session.get_bind().dialect.name == "postgresql":
             await self._session.execute(text("SET LOCAL lks.tandem_capture = 'off'"))

@@ -129,6 +129,7 @@ class StatementService:
                 if reservation.request_hash != fingerprint:
                     raise ApiError(409, "idempotency_conflict", "Ключ уже использован для другого запроса")
                 return result
+            await self._repository.lock_source(request.source_guid)
             snapshot = await self._source.get(request.source_guid, session=self._repository.session)
             try:
                 snapshot = SourceStatement.model_validate(
@@ -176,6 +177,14 @@ class StatementService:
                 raise ApiError(403, "statement_closed", "Ведомость закрыта")
             if request.revision != current.version:
                 raise ApiError(409, "statement_revision_conflict", "Версия ведомости изменилась")
+            fixed = current.fixed_at is not None or current.source_status in {"formed", "signed"}
+            signed = (
+                current.signed_at is not None or current.signature_stub or current.source_status == "signed"
+            )
+            if action in {"fill", "refresh_rating", "submit"} and (fixed or signed):
+                raise ApiError(403, "statement_closed", "После фиксации изменения требуют возврата через УО")
+            if action in {"fill", "refresh_rating", "submit"} and current.source_status != "draft":
+                raise ApiError(503, "statement_state_unavailable", "Черновик источника не сопоставлен")
             # Неизвестные зона методиста и состояния остаются решением внешней политики.
             decision = await self._policy.apply(
                 user, current.model_copy(deep=True), action, request.model_copy(deep=True)
@@ -192,12 +201,14 @@ class StatementService:
                         snapshot.model_copy(deep=True), session=self._repository.session
                     ),
                 )
+            if action == "sign" and not fixed:
+                raise ApiError(503, "statement_policy_invalid", "Подпись требует предыдущей фиксации")
             if action != "close" and (
                 snapshot.closed_at != current.closed_at or snapshot.source_status == "closed"
             ):
                 raise ApiError(503, "statement_policy_invalid", "Закрытие требует отдельного действия")
-            if action == "close" and (snapshot.closed_at is None or current.fixed_at is None):
-                raise ApiError(503, "statement_policy_invalid", "Закрытие требует фиксации преподавателем")
+            if action == "close" and (snapshot.closed_at is None or not signed):
+                raise ApiError(503, "statement_policy_invalid", "Закрытие требует подписанной ведомости")
             event_type = decision.event_type
             if (
                 event_type not in {None, "statement.formed", "statement.closed"}

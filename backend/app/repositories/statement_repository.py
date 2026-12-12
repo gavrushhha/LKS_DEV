@@ -106,6 +106,16 @@ class StatementRepository:
             query = query.where(Statement.source_status == source_status)
         return [(row[0], row[1]) for row in (await self.session.execute(query.order_by(Statement.id))).all()]
 
+    async def lock_source(self, source_guid: UUID) -> None:
+        """Сериализовать чтение и импорт GUID, включая ещё не созданную проекцию."""
+        await self.session.execute(
+            select(
+                func.pg_advisory_xact_lock(
+                    func.hashtextextended("lks.statement.import:" + str(source_guid), 0)
+                )
+            )
+        )
+
     async def reserve_import(
         self, key: UUID, actor_id: UUID, request_hash: str, now: datetime
     ) -> tuple[StatementImportRequest, bool]:

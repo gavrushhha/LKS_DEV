@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import delete, func, select, text, update
-from test_brs_summary_postgres import prepared as prepared
+from test_brs_summary_postgres import prepared as _prepared
 from test_summary_scope_postgres import world as world
 
 from app.core.access_deps import get_access_client
@@ -25,6 +25,7 @@ from app.repositories.grading_rules import GradingRuleRepository
 from app.services.grading_rule_import import GradingRuleImporter
 from app.source.tandem.grading_rules import EVENTS_SQL, SETTINGS_SQL, GradingRuleSource
 
+prepared = _prepared
 pytestmark = pytest.mark.integration
 
 
@@ -184,10 +185,21 @@ async def test_scheme_mutations_do_not_bypass_statement_state(client, management
     async with management.sessions.begin() as session:
         session.add(
             Statement(
+                source_guid=uuid4(),
                 offering_id=management.offering.id,
                 period_id=management.offering.period_id,
                 version=1,
                 status=status,
+                rows=[],
+            )
+        )
+        session.add(
+            Statement(
+                source_guid=uuid4(),
+                offering_id=management.offering.id,
+                period_id=management.offering.period_id,
+                version=2,
+                status="draft",
                 rows=[],
             )
         )

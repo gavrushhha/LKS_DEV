@@ -8,10 +8,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ApiError
 from app.integrations.access import AccessClient
-from app.models.journal import Attendance, AuditRecord, Lesson, Offering, Statement
+from app.models.journal import Attendance, AuditRecord, Lesson, Offering
 from app.repositories.bulk_idempotency import reserve_bulk_request
 from app.repositories.journal_audit import snapshot_attendance
-from app.repositories.statement_state import require_writable_statement
+from app.repositories.statement_state import read_statement_status, require_writable_statement
 from app.schemas.attendance import AttendanceBulkItem
 from app.schemas.journal import BulkError, BulkResult
 
@@ -64,12 +64,7 @@ class AttendanceRepository:
                     if not await self._access.has_access(str(actor_id), kind, identifier, "write"):
                         raise ApiError(403, "insufficient_scope", "Нет доступа к дисциплине или группе")
             now = datetime.now(UTC)
-            status = await self._session.scalar(
-                select(Statement.status)
-                .where(Statement.offering_id == offering_id, Statement.period_id == offering.period_id)
-                .order_by(Statement.version.desc())
-                .limit(1)
-            )
+            status = await read_statement_status(self._session, offering_id)
             require_writable_statement(status)
             record, reserved = await reserve_bulk_request(
                 self._session, key, actor_id, offering_id, "attendance:bulk", fingerprint, now
