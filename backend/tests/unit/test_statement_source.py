@@ -137,3 +137,16 @@ def test_unknown_export_template_is_not_silently_replaced():
     with pytest.raises(ApiError) as error:
         render_statement(snapshot, "pdf")
     assert error.value.status_code == 503 and error.value.code == "statement_template_unavailable"
+
+
+@pytest.mark.parametrize("kind", ["date", "naive", "aware"])
+def test_source_timestamp_normalizes_to_utc(kind):
+    from datetime import UTC, datetime, timedelta, timezone
+
+    from app.source.tandem.statement_reader import _timestamp
+
+    value = date(2026, 12, 12) if kind == "date" else datetime(2026, 12, 12)
+    if kind == "aware":
+        value = value.replace(tzinfo=timezone(timedelta(hours=3)))
+    result = _timestamp(value, 180)
+    assert result == datetime(2026, 12, 11, 21, tzinfo=UTC) and result.tzinfo is UTC

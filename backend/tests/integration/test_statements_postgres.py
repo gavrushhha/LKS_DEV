@@ -2,7 +2,7 @@
 
 import asyncio
 import os
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta, timezone
 from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 import pytest
 from httpx import ASGITransport, AsyncClient
 from openpyxl import load_workbook
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, event, func, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -40,7 +40,7 @@ from app.models.journal import (
     Statement,
 )
 from app.models.schedule_dictionary import ScheduleGroup
-from app.models.statement_support import StatementEvent
+from app.models.statement_support import StatementEvent, StatementImportRequest
 from app.models.tandem_outbox import TandemOutbox
 from app.repositories.statement_repository import StatementRepository
 from app.schemas.statements import RATING_KINDS, SourceStatement, StatementRow
@@ -99,9 +99,10 @@ async def statements_api(monkeypatch):
             )
         ],
     )
-    source = SimpleNamespace(snapshot=snapshot)
+    source = SimpleNamespace(snapshot=snapshot, calls=0)
 
     async def source_get(guid):
+        source.calls += 1
         assert guid == source.snapshot.source_guid
         return source.snapshot
 
@@ -123,6 +124,7 @@ async def statements_api(monkeypatch):
             yield SimpleNamespace(
                 client=client,
                 sessions=sessions,
+                engine=engine,
                 actor=actor,
                 outsider=outsider,
                 offering_id=offering_id,
@@ -137,6 +139,9 @@ async def statements_api(monkeypatch):
     finally:
         async with sessions.begin() as session:
             ids = select(Statement.id).where(Statement.offering_id == offering_id)
+            await session.execute(
+                delete(StatementImportRequest).where(StatementImportRequest.actor_id.in_([actor, outsider]))
+            )
             await session.execute(delete(StatementEvent).where(StatementEvent.statement_id.in_(ids)))
             await session.execute(delete(AuditRecord).where(AuditRecord.entity_id.in_(ids)))
             await session.execute(delete(Statement).where(Statement.offering_id == offering_id))
@@ -161,10 +166,11 @@ async def statements_api(monkeypatch):
         await engine.dispose()
 
 
-async def prepare(ctx):
+async def prepare(ctx, key=None):
     """Импортировать известную источнику ведомость через публичный POST."""
     response = await ctx.client.post(
         "/api/v1/statements",
+        headers={"Idempotency-Key": str(key or uuid4())},
         json={
             "source_guid": str(ctx.source.snapshot.source_guid),
             "revision": ctx.source.snapshot.version,
@@ -289,7 +295,9 @@ async def test_group_and_offering_access_and_revocation(statements_api):
         assert result["id"] not in [i["id"] for i in page.json()["items"]]
         assert (
             await ctx.client.post(
-                "/api/v1/statements", json={"source_guid": result["source_guid"], "revision": 1}
+                "/api/v1/statements",
+                headers={"Idempotency-Key": str(uuid4())},
+                json={"source_guid": result["source_guid"], "revision": 1},
             )
         ).status_code == 403
     ctx.provider.has_access.side_effect = OSError("недоступен")
@@ -549,3 +557,199 @@ async def test_audit_state_and_events_rollback_together(statements_api):
             )
             == 1
         )
+
+
+async def test_import_key_missing_replay_conflict_and_ttl(statements_api):
+    ctx = statements_api
+    key = uuid4()
+    body = {"source_guid": str(ctx.source.snapshot.source_guid), "revision": 1}
+    missing = await ctx.client.post("/api/v1/statements", json=body)
+    assert missing.status_code == 400
+    first = await prepare(ctx, key)
+    ctx.source.snapshot = ctx.source.snapshot.model_copy(update={"version": 2, "number": "новая"})
+    replay = await ctx.client.post("/api/v1/statements", json=body, headers={"Idempotency-Key": str(key)})
+    assert replay.status_code == 201 and replay.json() == first and ctx.source.calls == 1
+    conflict = await ctx.client.post(
+        "/api/v1/statements", json=body | {"revision": 2}, headers={"Idempotency-Key": str(key)}
+    )
+    assert conflict.status_code == 409 and conflict.json()["code"] == "idempotency_conflict"
+    assert ctx.source.calls == 1
+    async with ctx.sessions.begin() as session:
+        reservation = await session.get(StatementImportRequest, (key, ctx.actor))
+        assert (
+            timedelta(hours=23, minutes=59)
+            < reservation.expires_at - datetime.now(UTC)
+            <= timedelta(hours=24)
+        )
+        reservation.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    renewed = await prepare(ctx, key)
+    assert renewed["version"] == 2 and renewed["number"] == "новая" and ctx.source.calls == 2
+
+
+async def test_import_parallel_replay_rechecks_resource_rights(statements_api):
+    ctx = statements_api
+    key = uuid4()
+    first, parallel = await asyncio.gather(prepare(ctx, key), prepare(ctx, key))
+    assert first == parallel and ctx.source.calls == 1
+    ctx.source.get = AsyncMock(side_effect=AssertionError("Повтор не должен читать источник"))
+    body = {"source_guid": first["source_guid"], "revision": 1}
+    for denied in ("group", "offering"):
+        ctx.provider.has_access.side_effect = lambda user, kind, identifier, action, denied=denied: (
+            kind != denied
+        )
+        replay = await ctx.client.post("/api/v1/statements", json=body, headers={"Idempotency-Key": str(key)})
+        assert replay.status_code == 403 and replay.json()["code"] == "insufficient_scope"
+    ctx.provider.has_access.side_effect = OSError("нет access")
+    replay = await ctx.client.post("/api/v1/statements", json=body, headers={"Idempotency-Key": str(key)})
+    assert replay.status_code == 503 and replay.json()["code"] == "access_unavailable"
+    ctx.source.get.assert_not_awaited()
+
+
+async def test_import_reservation_and_data_rollback_together(statements_api, monkeypatch):
+    ctx = statements_api
+    key = uuid4()
+    saved_ids = []
+    original = StatementRepository.save
+
+    async def failing_save(repository, *args, **kwargs):
+        record = await original(repository, *args, **kwargs)
+        saved_ids.append(record.id)
+        raise ApiError(503, "test_write_failure", "Проверка отката")
+
+    monkeypatch.setattr(StatementRepository, "save", failing_save)
+    result = await ctx.client.post(
+        "/api/v1/statements",
+        headers={"Idempotency-Key": str(key)},
+        json={
+            "source_guid": str(ctx.source.snapshot.source_guid),
+            "revision": 1,
+        },
+    )
+    assert result.status_code == 503
+    async with ctx.sessions() as session:
+        assert await session.get(StatementImportRequest, (key, ctx.actor)) is None
+        assert await session.get(Statement, saved_ids[0]) is None
+        assert (
+            await session.scalar(
+                select(func.count()).select_from(AuditRecord).where(AuditRecord.entity_id == saved_ids[0])
+            )
+            == 0
+        )
+
+
+@pytest.mark.parametrize("action", ["fill", "submit", "sign", "refresh-rating"])
+@pytest.mark.parametrize("closed_marker", ["source_status", "closed_at"])
+async def test_nonclose_adapter_cannot_close_before_any_write(
+    statements_api, monkeypatch, action, closed_marker
+):
+    ctx = statements_api
+    first = await prepare(ctx)
+    value = "closed" if closed_marker == "source_status" else datetime.now(UTC)
+    bad = ctx.source.snapshot.model_copy(update={closed_marker: value})
+    app.state.statement_policy = SimpleNamespace(
+        apply=AsyncMock(return_value=StatementDecision(bad, "statement.closed"))
+    )
+    app.state.statement_rating = SimpleNamespace(refresh=AsyncMock(side_effect=lambda snapshot: snapshot))
+    writer = AsyncMock(side_effect=AssertionError("Адаптер не должен доходить до записи"))
+    monkeypatch.setattr(StatementRepository, "save", writer)
+    path = f"/api/v1/statements/{first['id']}"
+    response = (
+        await ctx.client.patch(path, json={"revision": 1})
+        if action == "fill"
+        else await ctx.client.post(path + "/" + action, json={"revision": 1})
+    )
+    assert response.status_code == 503 and response.json()["code"] == "statement_policy_invalid"
+    writer.assert_not_awaited()
+    saved = (await ctx.client.get(path)).json()
+    assert saved["source_status"] == "noMark" and saved["closed_at"] is None
+    async with ctx.sessions() as session:
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(AuditRecord)
+                .where(AuditRecord.entity_id == UUID(first["id"]))
+            )
+            == 1
+        )
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(StatementEvent)
+                .where(StatementEvent.statement_id == UUID(first["id"]))
+            )
+            == 0
+        )
+
+
+async def test_api_metadata_uses_utc_preserving_instant(statements_api):
+    ctx = statements_api
+    source_time = datetime(2026, 12, 12, tzinfo=timezone(timedelta(hours=3)))
+    ctx.source.snapshot = ctx.source.snapshot.model_copy(
+        update={"formed_at": source_time, "fixed_at": source_time}
+    )
+    first = await prepare(ctx)
+    assert first["formed_at"] == first["fixed_at"] == "2026-12-11T21:00:00Z"
+    assert first["imported_at"].endswith("Z")
+    card = (await ctx.client.get(f"/api/v1/statements/{first['id']}")).json()
+    assert card["formed_at"] == first["formed_at"]
+
+
+async def test_sql_scope_filters_before_materializing_foreign_rows(statements_api):
+    ctx = statements_api
+    own = await prepare(ctx)
+    foreign_offering = uuid4()
+    foreign_guid = uuid4()
+    async with ctx.sessions.begin() as session:
+        session.add(
+            Offering(
+                id=foreign_offering,
+                teacher_id=ctx.outsider,
+                period_id=ctx.period,
+                curriculum_unit_id=uuid4(),
+                group_id=ctx.group,
+            )
+        )
+        await session.flush()
+        foreign_snapshot = ctx.source.snapshot.model_copy(
+            update={"source_guid": foreign_guid, "offering_id": foreign_offering}
+        )
+        foreign_record = await StatementRepository(session).save(foreign_snapshot, ctx.actor, imported=True)
+        foreign_id = foreign_record.id
+    loaded = []
+    queries = []
+
+    def record_load(target, context):
+        loaded.append(target.id)
+
+    def record_query(connection, cursor, statement, parameters, context, executemany):
+        if "SELECT education.statement." in statement:
+            queries.append(statement)
+
+    event.listen(Statement, "load", record_load)
+    event.listen(ctx.engine.sync_engine, "before_cursor_execute", record_query)
+    try:
+        for roles in (("teacher",), ("teacher", "student")):
+            loaded.clear()
+            ctx.user["current"] = User(str(ctx.actor), "test", roles, schedule_group_ids=(ctx.group,))
+            response = await ctx.client.get("/api/v1/statements", params={"limit": 1})
+            assert response.status_code == 200 and response.json()["total"] == 1
+            assert [i["id"] for i in response.json()["items"]] == [own["id"]]
+            assert foreign_id not in loaded and UUID(own["id"]) in loaded
+        assert queries and all(
+            "JOIN education.offering" in query and "offering.teacher_id =" in query for query in queries
+        )
+        ctx.user["current"] = User(
+            str(ctx.actor), "test", ("teacher", "curator"), schedule_group_ids=(ctx.group,)
+        )
+        response = await ctx.client.get("/api/v1/statements", params={"limit": 1})
+        assert response.status_code == 200 and response.json()["total"] == 2
+        ctx.provider.has_access.side_effect = lambda user, kind, identifier, action: kind != "group"
+        response = await ctx.client.get("/api/v1/statements", params={"limit": 1})
+        assert response.status_code == 200 and response.json()["total"] == 0
+    finally:
+        event.remove(Statement, "load", record_load)
+        event.remove(ctx.engine.sync_engine, "before_cursor_execute", record_query)
+        async with ctx.sessions.begin() as session:
+            await session.execute(delete(AuditRecord).where(AuditRecord.entity_id == foreign_id))
+            await session.execute(delete(Statement).where(Statement.id == foreign_id))
+            await session.execute(delete(Offering).where(Offering.id == foreign_offering))

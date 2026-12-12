@@ -43,6 +43,7 @@ from app.integrations.statement_contracts import (
 )
 from app.integrations.statement_files import S3StatementFiles
 from app.models.journal import AttendanceBulkRequestRecord, BulkRequestRecord
+from app.models.statement_support import StatementImportRequest
 from app.repositories.dictionary_repository import DictionaryRepository
 from app.repositories.lks_dictionaries import LksDictionarySource
 from app.repositories.schedule_repository import ScheduleRepository
@@ -95,7 +96,7 @@ class LKSApp(FastAPI):
 
 async def purge_expired_bulk_results(sessions: async_sessionmaker[AsyncSession]) -> None:
     async with sessions.begin() as session:
-        for model in (BulkRequestRecord, AttendanceBulkRequestRecord):
+        for model in (BulkRequestRecord, AttendanceBulkRequestRecord, StatementImportRequest):
             await session.execute(delete(model).where(model.expires_at <= func.now()))
 
 

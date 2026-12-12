@@ -22,3 +22,15 @@ class StatementEvent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class StatementImportRequest(Base):
+    """Результат подготовки ведомости по ключу пользователя с суточным сроком хранения."""
+
+    __tablename__ = "statement_import_request"
+
+    key: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    actor_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    request_hash: Mapped[str] = mapped_column(String(64))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    result: Mapped[dict[str, object] | None] = mapped_column(JSONB().with_variant(JSON(), "sqlite"))

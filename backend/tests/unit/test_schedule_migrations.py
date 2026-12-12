@@ -23,6 +23,7 @@ from app.models.schedule_snapshot import (
     SnapshotEntryTeacher,
     SnapshotScheduleEntry,
 )
+from app.models.statement_support import StatementImportRequest
 
 BACKEND = Path(__file__).resolve().parents[2]
 VERSIONS = BACKEND / "migrations" / "versions"
@@ -190,6 +191,12 @@ def test_migrations_create_expected_columns_and_are_reversible():
             Statement.__table__.columns.keys()
         )
         assert "statement_event" in inspect(connection).get_table_names()
+        assert {
+            column["name"] for column in inspect(connection).get_columns("statement_import_request")
+        } == set(StatementImportRequest.__table__.columns.keys())
+        assert set(
+            inspect(connection).get_pk_constraint("statement_import_request")["constrained_columns"]
+        ) == {"key", "actor_id"}
         assert "tandem_outbox" in inspect(connection).get_table_names()
         assert "attendance_bulk_request" in inspect(connection).get_table_names()
         with Operations.context(context):
@@ -197,6 +204,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
             ninth.downgrade()
             eighth.downgrade()
             seventh.downgrade()
+        assert "statement_import_request" not in inspect(connection).get_table_names()
         assert "tandem_outbox" not in inspect(connection).get_table_names()
         assert "grading_rule_snapshot" not in inspect(connection).get_table_names()
         assert "grading_student_source" not in inspect(connection).get_table_names()

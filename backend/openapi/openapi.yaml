@@ -1363,6 +1363,16 @@ paths:
       operationId: create_statement_api_v1_statements_post
       security:
       - bearerAuth: []
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+          description: Ключ подготовки на 24 часа
+          title: Idempotency-Key
+        description: Ключ подготовки на 24 часа
       requestBody:
         required: true
         content:

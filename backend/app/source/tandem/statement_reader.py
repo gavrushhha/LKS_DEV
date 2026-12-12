@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from uuid import UUID
@@ -62,8 +62,8 @@ def _timestamp(value: date | datetime | None, utc_offset_minutes: int) -> dateti
         return None
     source_zone = timezone(timedelta(minutes=utc_offset_minutes))
     if isinstance(value, datetime):
-        return value.replace(tzinfo=source_zone) if value.tzinfo is None else value
-    return datetime.combine(value, datetime.min.time(), source_zone)
+        return (value.replace(tzinfo=source_zone) if value.tzinfo is None else value).astimezone(UTC)
+    return datetime.combine(value, datetime.min.time(), source_zone).astimezone(UTC)
 
 
 class TandemStatementSource:

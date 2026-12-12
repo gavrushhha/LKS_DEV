@@ -56,6 +56,21 @@ def upgrade() -> None:
     op.create_index(
         "ix_education_statement_event_statement_id", "statement_event", ["statement_id"], schema=schema
     )
+    op.create_table(
+        "statement_import_request",
+        sa.Column("key", sa.Uuid(), primary_key=True),
+        sa.Column("actor_id", sa.Uuid(), primary_key=True),
+        sa.Column("request_hash", sa.String(64), nullable=False),
+        sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("result", postgresql.JSONB().with_variant(sa.JSON(), "sqlite")),
+        schema=schema,
+    )
+    op.create_index(
+        "ix_education_statement_import_request_expires_at",
+        "statement_import_request",
+        ["expires_at"],
+        schema=schema,
+    )
 
 
 def downgrade() -> None:
@@ -69,6 +84,7 @@ def downgrade() -> None:
         unique=True,
         schema=schema,
     )
+    op.drop_table("statement_import_request", schema=schema)
     op.drop_table("statement_event", schema=schema)
     op.drop_index("ix_statement_offering_period_version", table_name="statement", schema=schema)
     op.drop_index("uq_statement_source_guid", table_name="statement", schema=schema)

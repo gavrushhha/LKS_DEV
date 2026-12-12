@@ -3,7 +3,7 @@
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Header, Query
 from starlette.responses import Response
 
 from app.core.deps import CurrentUser
@@ -52,10 +52,15 @@ async def list_statements(
     summary="Подготовить представление ведомости источника",
 )
 async def create_statement(
-    data: StatementImport, user: CurrentUser, service: StatementServiceDep
+    data: StatementImport,
+    user: CurrentUser,
+    service: StatementServiceDep,
+    idempotency_key: Annotated[
+        UUID, Header(alias="Idempotency-Key", description="Ключ подготовки на 24 часа")
+    ],
 ) -> StatementResponse:
     """Импортировать по внешнему GUID без создания мастер-ведомости в ЛКС."""
-    return await service.prepare(user, data)
+    return await service.prepare(user, data, idempotency_key)
 
 
 @router.get("/{statement_id}", response_model=StatementResponse, summary="Получить ведомость")

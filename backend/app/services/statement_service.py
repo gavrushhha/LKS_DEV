@@ -1,6 +1,8 @@
 """Серверная область чтения и операции над электронной ведомостью."""
 
 import asyncio
+import json
+from datetime import UTC, datetime
 from hashlib import sha256
 from uuid import UUID
 
@@ -89,9 +91,8 @@ class StatementService:
         require_statement_role(user)
         allowed = []
         async with self._repository.session.begin():
-            for record in await self._repository.candidates(source_status):
+            for record, offering in await self._repository.candidates(user, source_status):
                 snapshot = statement_snapshot(record)
-                offering = await self._repository.offering(record.offering_id)
                 try:
                     await self._authorize(user, snapshot, offering)
                 except ApiError as exc:
@@ -107,22 +108,43 @@ class StatementService:
             next_cursor=str(page[-1].id) if len(candidates) > limit else None,
         )
 
-    async def prepare(self, user: User, request: StatementImport) -> StatementResponse:
-        """Импортировать существующую ведомость без обратной отправки через шину."""
+    async def prepare(self, user: User, request: StatementImport, key: UUID) -> StatementResponse:
+        """Подготовить или повторить результат с актуальной авторизацией и суточным ключом."""
         require_statement_role(user, write=True)
-        grade_actor_id(user)
-        snapshot = await self._source.get(request.source_guid)
-        if snapshot.source_guid != request.source_guid or snapshot.version != request.revision:
-            raise ApiError(409, "statement_revision_conflict", "Идентичность или версия источника изменилась")
+        actor_id = grade_actor_id(user)
+        fingerprint = sha256(
+            json.dumps(request.model_dump(mode="json"), sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
         async with self._repository.session.begin():
+            reservation, reserved = await self._repository.reserve_import(
+                key, actor_id, fingerprint, datetime.now(UTC)
+            )
+            if not reserved:
+                result = StatementResponse.model_validate(reservation.result)
+                current = await self._repository.get(result.id)
+                offering = await self._repository.offering(current.offering_id, lock=True)
+                current = await self._repository.get(result.id)
+                await self._authorize(user, statement_snapshot(current), offering, write=True)
+                await self._authorize(user, result, offering, write=True)
+                if reservation.request_hash != fingerprint:
+                    raise ApiError(409, "idempotency_conflict", "Ключ уже использован для другого запроса")
+                return result
+            snapshot = await self._source.get(request.source_guid)
+            if snapshot.source_guid != request.source_guid or snapshot.version != request.revision:
+                raise ApiError(
+                    409, "statement_revision_conflict", "Идентичность или версия источника изменилась"
+                )
             offering = await self._repository.offering(snapshot.offering_id, lock=True)
             if offering.period_id != snapshot.period_id:
                 raise ApiError(
                     409, "statement_period_conflict", "Период источника не совпадает с дисциплиной"
                 )
             await self._authorize(user, snapshot, offering, write=True)
-            record = await self._repository.save(snapshot, grade_actor_id(user), imported=True)
-            return statement_snapshot(record)
+            record = await self._repository.save(snapshot, actor_id, imported=True)
+            result = statement_snapshot(record)
+            reservation.result = result.model_dump(mode="json")
+            await self._repository.session.flush()
+            return result
 
     async def mutate(
         self, user: User, statement_id: UUID, action: StatementAction, request: StatementMutation
@@ -164,7 +186,9 @@ class StatementService:
                 snapshot = SourceStatement.model_validate(snapshot.model_dump())
             except ValidationError as exc:
                 raise ApiError(503, "statement_policy_invalid", "Адаптер вернул некорректные данные") from exc
-            if action != "close" and snapshot.closed_at != current.closed_at:
+            if action != "close" and (
+                snapshot.closed_at != current.closed_at or snapshot.source_status == "closed"
+            ):
                 raise ApiError(503, "statement_policy_invalid", "Закрытие требует отдельного действия")
             if action == "close" and (snapshot.closed_at is None or current.fixed_at is None):
                 raise ApiError(503, "statement_policy_invalid", "Закрытие требует фиксации преподавателем")

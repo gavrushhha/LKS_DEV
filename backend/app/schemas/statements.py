@@ -1,10 +1,10 @@
 """Контракты локального представления электронной ведомости."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 StatementKind = Literal["regular", "individual", "exam_sheet", "retake_1", "retake_2", "academic_difference"]
 StatementAction = Literal["fill", "refresh_rating", "submit", "sign", "close"]
@@ -47,6 +47,16 @@ class SourceStatement(BaseModel):
     closed_at: datetime | None = None
     template_id: str = Field(default="technical_v1", min_length=1, max_length=128)
 
+    @field_validator("formed_at", "fixed_at", "signed_at", "closed_at")
+    @classmethod
+    def normalize_timestamps(cls, value: datetime | None) -> datetime | None:
+        """Сохранить момент времени и нормализовать метаданные ведомости в UTC."""
+        if value is not None:
+            if value.tzinfo is None or value.utcoffset() is None:
+                raise ValueError("Часовой пояс метаданных ведомости обязателен")
+            return value.astimezone(UTC)
+        return None
+
     @model_validator(mode="after")
     def validate_rows(self) -> "SourceStatement":
         """Проверить уникальность строк и отсутствие неприменимого рейтинга."""
@@ -70,6 +80,14 @@ class StatementResponse(SourceStatement):
 
     id: UUID
     imported_at: datetime
+
+    @field_validator("imported_at")
+    @classmethod
+    def normalize_imported_at(cls, value: datetime) -> datetime:
+        """Нормализовать время импорта для выдачи в UTC."""
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("Часовой пояс импорта обязателен")
+        return value.astimezone(UTC)
 
 
 class StatementListItem(BaseModel):

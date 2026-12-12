@@ -1,14 +1,16 @@
 """Транзакционное хранение проекций ведомостей и их событий."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import select, text
+from sqlalchemy import ColumnElement, and_, cast, false, func, or_, select, text, true
+from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.deps import User
 from app.core.errors import ApiError
 from app.models.journal import AuditRecord, Offering, Statement
-from app.models.statement_support import StatementEvent
+from app.models.statement_support import StatementEvent, StatementImportRequest
 from app.schemas.statements import SourceStatement, StatementResponse
 
 
@@ -65,12 +67,75 @@ class StatementRepository:
             raise ApiError(404, "statement_not_found", "Ведомость не найдена")
         return record
 
-    async def candidates(self, source_status: str | None) -> list[Statement]:
-        """Прочитать кандидатов до серверной проверки области и пагинации."""
-        query = select(Statement).where(Statement.source_guid.is_not(None))
+    async def candidates(self, user: User, source_status: str | None) -> list[tuple[Statement, Offering]]:
+        """Ограничить SQL серверными ролями до загрузки проекций и ресурсной проверки."""
+        roles = set(user.roles)
+        scope: ColumnElement[bool] = true() if roles & {"methodist", "admin"} else false()
+        if not roles & {"methodist", "admin"}:
+            if "teacher" in roles:
+                try:
+                    teacher_id = UUID(user.id)
+                except ValueError:
+                    pass
+                else:
+                    scope = or_(scope, Offering.teacher_id == teacher_id)
+            if "curator" in roles and user.schedule_group_ids:
+                groups = user.schedule_group_ids
+                if self.session.get_bind().dialect.name == "postgresql":
+                    elements = (
+                        func.jsonb_array_elements(Statement.rows).table_valued("value").alias("row_scope")
+                    )
+                    row_group = cast(elements.c.value, JSONB)["group_id"].astext
+                else:
+                    elements = func.json_each(Statement.rows).table_valued("key", "value").alias("row_scope")
+                    row_group = func.json_extract(elements.c.value, "$.group_id")
+                foreign_group = (
+                    select(1)
+                    .select_from(elements)
+                    .where(or_(row_group.is_(None), row_group.not_in(groups)))
+                    .correlate(Statement)
+                    .exists()
+                )
+                scope = or_(scope, and_(Offering.group_id.in_(groups), ~foreign_group))
+        query = (
+            select(Statement, Offering)
+            .join(Offering, Offering.id == Statement.offering_id)
+            .where(Statement.source_guid.is_not(None), scope)
+        )
         if source_status is not None:
             query = query.where(Statement.source_status == source_status)
-        return list(await self.session.scalars(query.order_by(Statement.id)))
+        return [(row[0], row[1]) for row in (await self.session.execute(query.order_by(Statement.id))).all()]
+
+    async def reserve_import(
+        self, key: UUID, actor_id: UUID, request_hash: str, now: datetime
+    ) -> tuple[StatementImportRequest, bool]:
+        """Атомарно зарезервировать ключ пользователя на 24 часа в текущей транзакции."""
+        model = StatementImportRequest
+        reserved = await self.session.scalar(
+            insert(model)
+            .values(
+                key=key,
+                actor_id=actor_id,
+                request_hash=request_hash,
+                expires_at=now + timedelta(hours=24),
+                result=None,
+            )
+            .on_conflict_do_update(
+                index_elements=[model.key, model.actor_id],
+                set_={"request_hash": request_hash, "expires_at": now + timedelta(hours=24), "result": None},
+                where=model.expires_at <= now,
+            )
+            .returning(model.key)
+        )
+        record = await self.session.scalar(
+            select(model)
+            .where(model.key == key, model.actor_id == actor_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if record is None or (reserved is None and record.result is None):
+            raise ApiError(503, "idempotency_unavailable", "Результат подготовки ведомости недоступен")
+        return record, reserved is not None
 
     async def save(
         self, snapshot: SourceStatement, actor: UUID, *, imported: bool, event_type: str | None = None
