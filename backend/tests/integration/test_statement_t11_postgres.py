@@ -489,8 +489,12 @@ async def test_guid_import_lock_precedes_source_read_and_preserves_latest_snapsh
             == 0
         )
     ctx.source.snapshot.rows[0].final_mark = "4"
-    sequential = await prepare(ctx)
-    assert sequential["version"] == 1 and sequential["rows"][0]["final_mark"] == "4"
+    conflicting = await ctx.client.post(
+        "/api/v1/statements",
+        headers={"Idempotency-Key": str(uuid4())},
+        json={"source_guid": str(ctx.source.snapshot.source_guid), "revision": 1},
+    )
+    assert conflicting.status_code == 409 and conflicting.json()["code"] == "statement_fixed_conflict"
 
 
 @pytest.mark.parametrize("corruption", ["top", "slots", "points", "bool", "string", "version"])
@@ -655,3 +659,336 @@ async def test_sign_and_close_cannot_change_frozen_results(statements_api, actio
     assert response.status_code == 200, response.text
     assert response.json()["rows"] == first["rows"]
     assert response.json()["signed_at" if action == "sign" else "closed_at"] is not None
+
+
+async def confirm_local_exchange(ctx, statement_id):
+    """Имитировать только локальное подтверждение обеих очередей без внешней доставки."""
+    async with ctx.sessions.begin() as session:
+        await session.execute(
+            update(StatementEvent)
+            .where(StatementEvent.statement_id == UUID(statement_id))
+            .values(delivered_at=datetime.now(UTC))
+        )
+        await session.execute(
+            update(TandemOutbox)
+            .where(TandemOutbox.source_table == "statement", TandemOutbox.record_id == statement_id)
+            .values(delivered_at=datetime.now(UTC))
+        )
+
+
+async def projection_and_files(ctx, statement_id):
+    """Считать карточку и текст обоих готовых файлов для проверки атомарного отказа."""
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+    from pypdf import PdfReader
+
+    path = f"/api/v1/statements/{statement_id}"
+    card = (await ctx.client.get(path)).json()
+    excel = await ctx.client.get(path + "/excel")
+    pdf = await ctx.client.get(path + "/pdf")
+    assert excel.status_code == pdf.status_code == 200
+    cells = tuple(tuple(row) for row in load_workbook(BytesIO(excel.content)).active.values)
+    text = "".join(page.extract_text() for page in PdfReader(BytesIO(pdf.content)).pages)
+    return card, cells, text
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+@pytest.mark.parametrize("observed", [False, True])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "version",
+        "current_rating",
+        "final_mark",
+        "total",
+        "student",
+        "group",
+        "admitted",
+        "kind",
+        "discipline",
+        "template",
+        "fixed_at",
+    ],
+)
+async def test_signed_reimport_never_transfers_signature_to_changed_content(
+    statements_api, confirmed, observed, change
+):
+    from app.schemas.statements import SourceStatement
+
+    ctx = statements_api
+    first = await prepare(ctx)
+    app.state.statement_policy = ExplicitTestPolicy()
+    path = f"/api/v1/statements/{first['id']}"
+    assert (await ctx.client.post(path + "/submit", json={"revision": 1})).status_code == 200
+    signed = await ctx.client.post(path + "/sign", json={"revision": 1})
+    assert signed.status_code == 200
+    incoming = SourceStatement.model_validate(
+        {key: value for key, value in signed.json().items() if key not in {"id", "imported_at"}}
+    )
+    incoming.signature_observed = observed
+    if not observed:
+        incoming.signed_at, incoming.signed_by, incoming.signature_stub = None, None, False
+    ctx.source.snapshot = incoming
+    # Неизменное защищённое содержимое допускает неизвестную и совпадающую подпись.
+    assert (await prepare(ctx))["signed_at"] == signed.json()["signed_at"]
+    if confirmed:
+        await confirm_local_exchange(ctx, first["id"])
+    before = await state(ctx, first["id"])
+    files_before = await projection_and_files(ctx, first["id"])
+    if change == "version":
+        incoming.version += 1
+    elif change in {"current_rating", "final_mark", "total"}:
+        setattr(incoming.rows[0], change, "2")
+    elif change == "student":
+        incoming.rows[0].student_id = uuid4()
+    elif change == "group":
+        incoming.rows[0].group_id = "подмена"
+    elif change == "admitted":
+        incoming.rows[0].admitted = True
+    elif change == "kind":
+        incoming.kind = "individual"
+    elif change == "discipline":
+        incoming.discipline = "Другая дисциплина"
+    elif change == "template":
+        incoming.template_id = "другой_шаблон"
+    else:
+        incoming.fixed_at = None
+    key = uuid4()
+    response = await ctx.client.post(
+        "/api/v1/statements",
+        headers={"Idempotency-Key": str(key)},
+        json={"source_guid": str(incoming.source_guid), "revision": incoming.version},
+    )
+    assert response.status_code == 409 and response.json()["code"] == "statement_signature_conflict"
+    assert await state(ctx, first["id"]) == before
+    assert await projection_and_files(ctx, first["id"]) == files_before
+    async with ctx.sessions() as session:
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(StatementImportRequest)
+                .where(StatementImportRequest.key == key)
+            )
+            == 0
+        )
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+@pytest.mark.parametrize("change", ["stale_draft", "rating", "student", "version"])
+async def test_fixed_reimport_cannot_return_to_draft_without_uo(statements_api, confirmed, change):
+    from app.schemas.statements import SourceStatement
+
+    ctx = statements_api
+    original_key = uuid4()
+    first = await prepare(ctx, original_key)
+    draft = ctx.source.snapshot.model_copy(deep=True)
+    app.state.statement_policy = ExplicitTestPolicy()
+    path = f"/api/v1/statements/{first['id']}"
+    fixed = await ctx.client.post(path + "/submit", json={"revision": 1})
+    assert fixed.status_code == 200
+    if confirmed:
+        await confirm_local_exchange(ctx, first["id"])
+    # Старый ключ возвращает прежний результат, не перезаписывая текущий снимок.
+    assert (await prepare(ctx, original_key))["fixed_at"] is None
+    assert (await ctx.client.get(path)).json()["fixed_at"] == fixed.json()["fixed_at"]
+    incoming = (
+        draft
+        if change == "stale_draft"
+        else SourceStatement.model_validate(
+            {k: v for k, v in fixed.json().items() if k not in {"id", "imported_at"}}
+        )
+    )
+    if change == "rating":
+        incoming.rows[0].current_rating = "2"
+    elif change == "student":
+        incoming.rows[0].student_id = uuid4()
+    elif change == "version":
+        incoming.version += 1
+    ctx.source.snapshot = incoming
+    before = await state(ctx, first["id"])
+    key = uuid4()
+    response = await ctx.client.post(
+        "/api/v1/statements",
+        headers={"Idempotency-Key": str(key)},
+        json={"source_guid": str(incoming.source_guid), "revision": incoming.version},
+    )
+    assert response.status_code == 409 and response.json()["code"] == "statement_fixed_conflict"
+    assert await state(ctx, first["id"]) == before
+    for suffix, method in [("", "patch"), ("/refresh-rating", "post")]:
+        denied = await getattr(ctx.client, method)(path + suffix, json={"revision": 1})
+        assert denied.status_code == 403 and denied.json()["code"] == "statement_closed"
+    denied = await ctx.client.post(
+        f"/api/v1/journal/offerings/{ctx.offering_id}/grades:bulk",
+        json={"items": [{"student_id": str(ctx.student_id), "value": "5", "grade_type": "current"}]},
+    )
+    assert denied.status_code == 403 and denied.json()["code"] == "statement_closed"
+    async with ctx.sessions() as session:
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(StatementImportRequest)
+                .where(StatementImportRequest.key == key)
+            )
+            == 0
+        )
+
+
+@pytest.mark.parametrize("role", ["teacher", "admin"])
+@pytest.mark.parametrize("action", ["fill", "refresh-rating"])
+@pytest.mark.parametrize("closed_by", ["source_status", "closed_at"])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("version", [1, 2])
+async def test_closed_peer_blocks_only_outcome_mutations(
+    statements_api, role, action, closed_by, reverse, version
+):
+    ctx = statements_api
+    draft = ctx.source.snapshot.model_copy(deep=True)
+    closed = draft.model_copy(update={"source_guid": uuid4(), "version": version}, deep=True)
+    setattr(closed, closed_by, "closed" if closed_by == "source_status" else datetime.now(UTC))
+    ids = {}
+    for label, snapshot in (
+        [("closed", closed), ("draft", draft)] if not reverse else [("draft", draft), ("closed", closed)]
+    ):
+        ctx.source.snapshot = snapshot
+        ids[label] = (await prepare(ctx))["id"]
+    ctx.user["current"] = User(str(ctx.actor), "test", (role,))
+    policy = AsyncMock(side_effect=AssertionError("Закрытый период не передаётся политике правки"))
+    app.state.statement_policy = SimpleNamespace(apply=policy)
+    before = await state(ctx, ids["draft"])
+    path = f"/api/v1/statements/{ids['draft']}"
+    response = await (
+        ctx.client.patch(path, json={"revision": 1})
+        if action == "fill"
+        else ctx.client.post(path + "/refresh-rating", json={"revision": 1})
+    )
+    assert response.status_code == 403 and response.json()["code"] == "statement_closed"
+    policy.assert_not_awaited()
+    assert await state(ctx, ids["draft"]) == before
+    if role == "admin":
+        repeated = await ctx.client.post(
+            f"/api/v1/statements/{ids['closed']}/close", json={"revision": version}
+        )
+        assert repeated.status_code == 409 and repeated.json()["code"] == "statement_already_closed"
+
+
+@pytest.mark.parametrize("action", ["fill", "refresh-rating"])
+async def test_closed_other_period_does_not_block_open_statement(statements_api, action):
+    ctx = statements_api
+    ctx.source.snapshot.closed_at = datetime.now(UTC)
+    await prepare(ctx)
+    period = uuid4()
+    async with ctx.sessions.begin() as session:
+        await session.execute(update(Offering).where(Offering.id == ctx.offering_id).values(period_id=period))
+    ctx.source.snapshot = ctx.source.snapshot.model_copy(
+        update={"source_guid": uuid4(), "period_id": period, "closed_at": None}
+    )
+    first = await prepare(ctx)
+
+    async def apply(user, current, action, data):
+        current.rows[0].final_mark = "2"
+        return StatementDecision(current)
+
+    app.state.statement_policy = SimpleNamespace(apply=apply)
+    app.state.statement_rating = SimpleNamespace(
+        refresh=AsyncMock(side_effect=lambda current, **kwargs: current)
+    )
+    path = f"/api/v1/statements/{first['id']}"
+    response = await (
+        ctx.client.patch(path, json={"revision": 1})
+        if action == "fill"
+        else ctx.client.post(path + "/refresh-rating", json={"revision": 1})
+    )
+    assert response.status_code == 200 and response.json()["rows"][0]["final_mark"] == "2"
+
+
+async def test_plain_draft_reimport_still_updates_results(statements_api):
+    ctx = statements_api
+    first = await prepare(ctx)
+    ctx.source.snapshot.rows[0].final_mark = "2"
+    again = await prepare(ctx)
+    assert again["id"] == first["id"] and again["version"] == first["version"]
+    assert again["rows"][0]["final_mark"] == "2" and again["fixed_at"] is None
+
+
+async def test_import_waits_for_concurrent_submit_and_rejects_stale_draft(statements_api):
+    ctx = statements_api
+    first = await prepare(ctx)
+    before_counts = (await state(ctx, first["id"]))[1]
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def apply(user, current, action, data):
+        decision = await ExplicitTestPolicy().apply(user, current, action, data)
+        entered.set()
+        await release.wait()
+        return decision
+
+    app.state.statement_policy = SimpleNamespace(apply=apply)
+    path = f"/api/v1/statements/{first['id']}"
+    submit = asyncio.create_task(ctx.client.post(path + "/submit", json={"revision": 1}))
+    await asyncio.wait_for(entered.wait(), 3)
+    key = uuid4()
+    imported = asyncio.create_task(
+        ctx.client.post(
+            "/api/v1/statements",
+            headers={"Idempotency-Key": str(key)},
+            json={"source_guid": first["source_guid"], "revision": 1},
+        )
+    )
+    try:
+        await asyncio.sleep(0.1)
+        assert not imported.done()
+    finally:
+        release.set()
+    fixed, conflict = await asyncio.wait_for(asyncio.gather(submit, imported), 5)
+    assert fixed.status_code == 200 and conflict.status_code == 409
+    assert conflict.json()["code"] == "statement_fixed_conflict"
+    saved, counts = await state(ctx, first["id"])
+    saved_card = (await ctx.client.get(path)).json()
+    assert saved_card["fixed_at"] is not None and saved_card["rows"] == first["rows"]
+    assert counts == tuple(value + 1 for value in before_counts)
+
+
+@pytest.mark.parametrize("action", ["fill", "refresh-rating"])
+async def test_outcome_mutation_waits_for_parallel_peer_close(statements_api, action):
+    ctx = statements_api
+    draft = ctx.source.snapshot.model_copy(deep=True)
+    ctx.source.snapshot = draft.model_copy(
+        update={"fixed_at": datetime.now(UTC), "signed_at": datetime.now(UTC), "signature_observed": True},
+        deep=True,
+    )
+    signed = await prepare(ctx)
+    ctx.source.snapshot = draft.model_copy(update={"source_guid": uuid4()}, deep=True)
+    target = await prepare(ctx)
+    ctx.user["current"] = User(str(ctx.actor), "test", ("admin",))
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def apply(user, current, action, data):
+        assert action == "close"
+        decision = await ExplicitTestPolicy().apply(user, current, action, data)
+        entered.set()
+        await release.wait()
+        return decision
+
+    app.state.statement_policy = SimpleNamespace(apply=apply)
+    before, counts = await state(ctx, target["id"])
+    closing = asyncio.create_task(
+        ctx.client.post(f"/api/v1/statements/{signed['id']}/close", json={"revision": 1})
+    )
+    await asyncio.wait_for(entered.wait(), 3)
+    path = f"/api/v1/statements/{target['id']}"
+    editing = asyncio.create_task(
+        ctx.client.patch(path, json={"revision": 1})
+        if action == "fill"
+        else ctx.client.post(path + "/refresh-rating", json={"revision": 1})
+    )
+    try:
+        await asyncio.sleep(0.1)
+        assert not editing.done()
+    finally:
+        release.set()
+    closed, denied = await asyncio.wait_for(asyncio.gather(closing, editing), 5)
+    assert closed.status_code == 200 and denied.status_code == 403
+    assert denied.json()["code"] == "statement_closed"
+    after, after_counts = await state(ctx, target["id"])
+    assert after == before and after_counts == tuple(value + 1 for value in counts)

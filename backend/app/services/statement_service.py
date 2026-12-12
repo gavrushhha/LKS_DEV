@@ -175,6 +175,10 @@ class StatementService:
                 if action == "close":
                     raise ApiError(409, "statement_already_closed", "Ведомость уже закрыта")
                 raise ApiError(403, "statement_closed", "Ведомость закрыта")
+            if action in {"fill", "refresh_rating"} and await self._repository.period_closed(
+                current.offering_id, current.period_id
+            ):
+                raise ApiError(403, "statement_closed", "Учебный период закрыт")
             if request.revision != current.version:
                 raise ApiError(409, "statement_revision_conflict", "Версия ведомости изменилась")
             fixed = current.fixed_at is not None or current.source_status in {"formed", "signed"}

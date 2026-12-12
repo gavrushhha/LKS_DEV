@@ -60,6 +60,22 @@ class StatementRepository:
             raise ApiError(404, "offering_not_found", "Дисциплина не найдена")
         return record
 
+    async def period_closed(self, offering_id: UUID, period_id: UUID) -> bool:
+        """Проверить закрытие любой ведомости выбранного периода под блокировкой offering."""
+        return bool(
+            await self.session.scalar(
+                select(
+                    select(Statement.id)
+                    .where(
+                        Statement.offering_id == offering_id,
+                        Statement.period_id == period_id,
+                        or_(Statement.status == "closed", Statement.closed_at.is_not(None)),
+                    )
+                    .exists()
+                )
+            )
+        )
+
     async def get(self, statement_id: UUID) -> Statement:
         """Получить сохранённую ведомость по локальному идентификатору."""
         record = await self.session.get(Statement, statement_id, populate_existing=True)
@@ -169,6 +185,28 @@ class StatementRepository:
         if imported and record is not None:
             previous_signature = (record.signed_at, record.signed_by, record.signature_stub)
             incoming_signature = (snapshot.signed_at, snapshot.signed_by, snapshot.signature_stub)
+            signed = any(previous_signature) or record.status == "signed"
+            fixed = (
+                signed or record.fixed_at is not None or record.status in {"formed", "closed"} or was_closed
+            )
+            if fixed:
+                previous = statement_snapshot(record)
+                metadata = {
+                    "id",
+                    "imported_at",
+                    "number",
+                    "source_status",
+                    "closed_at",
+                    "signed_at",
+                    "signed_by",
+                    "signature_stub",
+                    "signature_observed",
+                }
+                if previous.model_dump(exclude=metadata) != snapshot.model_dump(exclude=metadata):
+                    code = "statement_signature_conflict" if signed else "statement_fixed_conflict"
+                    raise ApiError(
+                        409, code, "Зафиксированные данные требуют согласованной сверки с источником"
+                    )
             if not snapshot.signature_observed:
                 # Непрочитанная подпись источника не является командой отмены локального подтверждения.
                 snapshot = snapshot.model_copy(
