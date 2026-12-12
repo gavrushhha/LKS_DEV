@@ -3074,7 +3074,7 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
     Conflict:
-      description: 'Конфликт состояния: дубль, закрытая ведомость'
+      description: "Конфликт состояния: повтор занятия"
       content:
         application/problem+json:
           schema:
