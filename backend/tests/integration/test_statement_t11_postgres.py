@@ -992,3 +992,103 @@ async def test_outcome_mutation_waits_for_parallel_peer_close(statements_api, ac
     assert denied.json()["code"] == "statement_closed"
     after, after_counts = await state(ctx, target["id"])
     assert after == before and after_counts == tuple(value + 1 for value in counts)
+
+
+@pytest.mark.parametrize(
+    "initial,incoming",
+    [
+        ("formed", "draft"),
+        ("signed", "draft"),
+        ("signed", "formed"),
+        ("formed", "unmapped"),
+        ("signed", "unmapped"),
+    ],
+)
+@pytest.mark.parametrize("confirmed", [False, True])
+async def test_reimport_cannot_remove_stage_without_dates(statements_api, initial, incoming, confirmed):
+    """Не снимать защитную стадию изменением кода при непрочитанных датах."""
+    ctx = statements_api
+    ctx.source.snapshot.source_status = "draft" if initial == "formed" else "formed"
+    imported = await prepare(ctx)
+
+    async def apply(user, current, action, data):
+        return StatementDecision(
+            current.model_copy(update={"source_status": initial}),
+            "statement.formed" if initial == "formed" else None,
+        )
+
+    app.state.statement_policy = SimpleNamespace(apply=apply)
+    action = "submit" if initial == "formed" else "sign"
+    transition = await ctx.client.post(f"/api/v1/statements/{imported['id']}/{action}", json={"revision": 1})
+    assert transition.status_code == 200
+    first = transition.json()
+    ctx.source.snapshot.source_status = initial
+    assert first["fixed_at"] is first["signed_at"] is None
+    assert first["signed_by"] is None and first["signature_stub"] is False
+    before_counts = (await state(ctx, first["id"]))[1]
+    repeated = await prepare(ctx)
+    assert repeated["source_status"] == initial and repeated["rows"] == first["rows"]
+    assert (await state(ctx, first["id"]))[1] == before_counts
+    ctx.source.snapshot.number = "Уточнённый номер"
+    assert (await prepare(ctx))["source_status"] == initial
+    async with ctx.sessions() as session:
+        outgoing = await session.scalar(
+            select(TandemOutbox).where(
+                TandemOutbox.source_table == "statement", TandemOutbox.record_id == first["id"]
+            )
+        )
+        assert outgoing is not None and outgoing.delivered_at is None
+    if confirmed:
+        await confirm_local_exchange(ctx, first["id"])
+    before = await state(ctx, first["id"])
+    ctx.source.snapshot.source_status = incoming
+    key = uuid4()
+    response = await ctx.client.post(
+        "/api/v1/statements",
+        headers={"Idempotency-Key": str(key)},
+        json={"source_guid": first["source_guid"], "revision": 1},
+    )
+    assert response.status_code == 409
+    assert response.json()["code"] == (
+        "statement_signature_conflict" if initial == "signed" else "statement_fixed_conflict"
+    )
+    assert await state(ctx, first["id"]) == before
+    async with ctx.sessions() as session:
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(StatementImportRequest)
+                .where(StatementImportRequest.key == key)
+            )
+            == 0
+        )
+
+
+@pytest.mark.parametrize(
+    "initial,target,dated",
+    [
+        ("formed", "signed", False),
+        ("formed", "closed", False),
+        ("signed", "closed", False),
+        ("formed", "unmapped", True),
+        ("signed", "unmapped", True),
+    ],
+)
+async def test_reimport_keeps_stage_progression_and_confirmed_closure(statements_api, initial, target, dated):
+    """Принять подтверждённое продвижение без снятия защиты и без обратного обмена."""
+    ctx = statements_api
+    ctx.source.snapshot.source_status = initial
+    first = await prepare(ctx)
+    ctx.source.snapshot.source_status = target
+    if dated:
+        ctx.source.snapshot.closed_at = datetime.now(UTC)
+    before_counts = (await state(ctx, first["id"]))[1]
+    result = await prepare(ctx)
+    assert result["id"] == first["id"] and result["source_status"] == target
+    assert result["rows"] == first["rows"] and result["fixed_at"] is None
+    after, counts = await state(ctx, first["id"])
+    assert counts == (before_counts[0] + 1, before_counts[1], before_counts[2])
+    async with ctx.sessions() as session:
+        record = await session.get(Statement, UUID(first["id"]))
+        assert record.status == ("closed" if dated else target)
+    assert (after["closed_at"] is not None) is dated

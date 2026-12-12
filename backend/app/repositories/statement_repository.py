@@ -220,6 +220,20 @@ class StatementRepository:
                 raise ApiError(
                     409, "statement_signature_conflict", "Состояние подписи требует согласования с источником"
                 )
+            incoming_signed = (
+                snapshot.source_status == "signed"
+                or snapshot.signed_at is not None
+                or snapshot.signature_stub
+            )
+            incoming_fixed = snapshot.source_status == "formed" or snapshot.fixed_at is not None
+            if record.status == "signed" and not (incoming_signed or is_closed):
+                raise ApiError(
+                    409, "statement_signature_conflict", "Снятие подписанной стадии требует сверки"
+                )
+            if record.status == "formed" and not (incoming_fixed or incoming_signed or is_closed):
+                raise ApiError(
+                    409, "statement_fixed_conflict", "Снятие зафиксированной стадии требует сверки"
+                )
         if record is not None:
             if record.offering_id != snapshot.offering_id or record.period_id != snapshot.period_id:
                 raise ApiError(
