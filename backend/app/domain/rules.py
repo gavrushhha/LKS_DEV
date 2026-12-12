@@ -10,6 +10,11 @@ COMMENT_REQUIRED_AFTER_HOURS = 24
 MIN_COMMENT_LENGTH = 10
 
 
+def is_grade_in_scale(value: str, values: list[str]) -> bool:
+    """Проверить значение оценки по предоставленному списку значений шкалы."""
+    return value in values
+
+
 def within_edit_window(lesson_date: date, today: date) -> bool:
     """Правка разрешена в течение 30 дней после даты занятия."""
     return (today - lesson_date) <= timedelta(days=EDIT_WINDOW_DAYS)

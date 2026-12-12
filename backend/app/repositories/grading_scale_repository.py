@@ -3,14 +3,14 @@
 import asyncio
 
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ApiError
 from app.core.logging import get_logger
 from app.models.grading_scale import GradingScale as GradingScaleModel
-from app.schemas.dictionaries import GradingScale
+from app.schemas.dictionaries import GradingScale, GradingScaleCreate
 
 logger = get_logger(__name__)
 
@@ -22,6 +22,17 @@ class GradingScaleRepository:
         """Принять сессию БД ЛКС и таймаут чтения через зависимости приложения."""
         self._session = session
         self._timeout_seconds = timeout_seconds
+
+    async def create_local(self, data: GradingScaleCreate) -> GradingScale:
+        """Сохранить локальный шаблон, не отправляя его в очередь Тандема."""
+        async with self._session.begin():
+            if self._session.get_bind().dialect.name == "postgresql":
+                await self._session.execute(text("SET LOCAL lks.tandem_capture = 'off'"))
+            model = GradingScaleModel(**data.model_dump(mode="json"))
+            self._session.add(model)
+            await self._session.flush()
+            result = GradingScale.model_validate(model)
+        return result
 
     async def list_all(self) -> list[GradingScale]:
         """Прочитать и проверить шкалы либо вернуть управляемую ошибку источника."""

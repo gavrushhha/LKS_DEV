@@ -35,7 +35,7 @@ info:
     * массовые операции — с заголовком Idempotency-Key (UUID), срок хранения 24 часа.
 
 x-contract-gaps:
-  - "Не определены методы и DTO resource API шкал, права управления схемами offerings и настройками БРС, маппинг скриптов БРС и внешней идентичности ведомости. Права methodist/admin на локальные шаблоны ЛКС сохраняются."
+  - "Не определены остальные методы и DTO resource API шкал, права управления схемами offerings и настройками БРС, маппинг скриптов БРС и внешней идентичности ведомости. Права methodist/admin на локальные шаблоны ЛКС сохраняются."
   - "Нужно определить контракты списка ведомостей, обновления рейтинга, submit, подписи/stub и Excel."
   - "POST ведомости и статусы ниже сохраняют прежнюю форму; до согласования с Тандемом реализация по этой форме заблокирована."
 
@@ -61,6 +61,47 @@ security:
   - bearerAuth: []
 
 paths:
+  /api/v1/grading-scales:
+    post:
+      tags: [Grading scales]
+      operationId: createGradingScale
+      summary: Создать локальный шаблон шкалы
+      description: Доступно methodist и admin. Шаблон не отправляется в Тандем.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, values]
+              additionalProperties: false
+              properties:
+                name: {type: string, minLength: 1, pattern: '^[^\u0000]*$'}
+                values:
+                  type: array
+                  minItems: 1
+                  items: {type: string, minLength: 1, pattern: '^[^\u0000]*$'}
+                pass_value: {type: [string, "null"], pattern: '^[^\u0000]*$'}
+                brs_thresholds:
+                  anyOf:
+                    - type: array
+                      items:
+                        type: object
+                        required: [min_points, grade]
+                        properties:
+                          min_points: {type: number}
+                          grade: {type: string, minLength: 1, pattern: '^[^\u0000]*$'}
+                    - {type: "null"}
+      responses:
+        "201":
+          description: Локальный шаблон создан
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/GradingScale"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "503": {$ref: "#/components/responses/SourceUnavailable"}
   /api/v1/schedule:
     get:
       tags:
@@ -1520,13 +1561,13 @@ components:
       required: [id, name, values]
       properties:
         id: {type: string, format: uuid}
-        name: {type: string, example: "Пятибалльная"}
+        name: {type: string, example: "Пятибалльная", pattern: '^[^\u0000]*$'}
         values:
           type: array
-          items: {type: string, example: "5"}
+          items: {type: string, example: "5", pattern: '^[^\u0000]*$'}
         pass_value:
           anyOf:
-            - {type: string}
+            - {type: string, pattern: '^[^\u0000]*$'}
             - {type: "null"}
         brs_thresholds:
           anyOf:
@@ -1536,7 +1577,7 @@ components:
                 required: [min_points, grade]
                 properties:
                   min_points: {type: number}
-                  grade: {type: string}
+                  grade: {type: string, pattern: '^[^\u0000]*$'}
             - {type: "null"}
 
     Statement:

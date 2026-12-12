@@ -17,6 +17,7 @@ from app.domain.rules import (
     COMMENT_REQUIRED_AFTER_HOURS,
     MIN_COMMENT_LENGTH,
     grade_etag,
+    is_grade_in_scale,
     is_grade_lower,
     within_edit_window,
 )
@@ -387,7 +388,7 @@ class JournalRepository:
         )
         if scale is None:
             raise ApiError(503, "grading_scale_unavailable", "Шкала оценивания не настроена")
-        if value not in scale.values:
+        if not is_grade_in_scale(value, scale.values):
             raise ApiError(422, "business_rule_violation", "Оценка не входит в шкалу")
         now = datetime.now(UTC)
         if grade.lesson_id is not None:
@@ -572,7 +573,7 @@ class JournalRepository:
                         )
                     )
                     continue
-                if item.value not in scale.values:
+                if not is_grade_in_scale(item.value, scale.values):
                     result.errors.append(
                         BulkError(index=index, code="invalid_grade_value", message="Оценка не входит в шкалу")
                     )
