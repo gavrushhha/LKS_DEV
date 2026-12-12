@@ -68,6 +68,11 @@ def _fields(event: TandemOutbox, binding: Binding) -> dict[str, object]:
 async def resolve(session: AsyncSession, event: TandemOutbox, client: TandemBusClient) -> BusMutation | None:
     """Построить полную запись НСИ. При повторной доставке сверить состояние по внешнему GUID."""
     binding = get_binding(event.source_table, event.record_id, event.payload)
+    if event.source_table == "statement":
+        if event.operation == "delete":
+            raise BusError("Удаление мастер-ведомости через локальную проекцию не разрешено")
+        if str(binding.target_id) != event.payload.get("source_guid"):
+            raise BusError("GUID привязки не совпадает с внешней идентичностью ведомости")
     # Одна удалённая запись может иметь два локальных источника. Блокировка действует
     # до завершения HTTP-записи и фиксации результата доставки текущим обработчиком.
     if session.get_bind().dialect.name == "postgresql":
@@ -76,6 +81,8 @@ async def resolve(session: AsyncSession, event: TandemOutbox, client: TandemBusC
             {"target": f"lks.tandem:{binding.entity}:{binding.target_id}"},
         )
     remote = await client.retrieve(binding.entity, binding.target_id)
+    if event.source_table == "statement" and remote is None:
+        raise BusError("Мастер-ведомость отсутствует в НСИ; локальное создание не разрешено")
     if remote is not None and any(remote.get(k) != v for k, v in binding.references.items()):
         raise BusError("Ссылки удалённой записи расходятся с настроенной привязкой")
     if event.source_table in _SHARED:

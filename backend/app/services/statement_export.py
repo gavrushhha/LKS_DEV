@@ -1,0 +1,116 @@
+"""Технические шаблоны PDF и XLSX по сохранённым данным ведомости."""
+
+from io import BytesIO
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+from openpyxl import Workbook  # type: ignore[import-untyped]
+from reportlab.lib import colors  # type: ignore[import-untyped]
+from reportlab.lib.pagesizes import A4, landscape  # type: ignore[import-untyped]
+from reportlab.lib.styles import ParagraphStyle  # type: ignore[import-untyped]
+from reportlab.pdfbase import pdfmetrics  # type: ignore[import-untyped]
+from reportlab.pdfbase.ttfonts import TTFont  # type: ignore[import-untyped]
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle  # type: ignore[import-untyped]
+
+from app.core.config import settings
+from app.core.errors import ApiError
+from app.schemas.statements import RATING_KINDS, StatementResponse
+
+PDF_MEDIA = "application/pdf"
+XLSX_MEDIA = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def _cells(snapshot: StatementResponse) -> list[list[str]]:
+    result = [["Студент", "Группа", "Текущий рейтинг", "Итоговый ЭК", "Итого", "Допуск"]]
+    for row in snapshot.rows:
+        result.append(
+            [
+                row.student_name,
+                row.group_id,
+                (row.current_rating or "—") if snapshot.kind in RATING_KINDS else "Не учитывается",
+                row.final_mark or "—",
+                row.total or "—",
+                "—" if row.admitted is None else ("Да" if row.admitted else "Нет"),
+            ]
+        )
+    return result
+
+
+def _caption(snapshot: StatementResponse) -> list[str]:
+    return [
+        f"Ведомость {snapshot.number or snapshot.source_guid}",
+        f"Дисциплина: {snapshot.discipline}",
+        f"Период: {snapshot.period}",
+        f"Вид: {snapshot.kind}; версия: {snapshot.version}; статус источника: {snapshot.source_status}",
+        f"Фиксация: {snapshot.fixed_at.isoformat() if snapshot.fixed_at else 'не зафиксирована'}",
+        f"Подпись: {snapshot.signed_at.isoformat() if snapshot.signed_at else 'нет'}; "
+        f"stub: {'да' if snapshot.signature_stub else 'нет'}; "
+        f"подписант: {snapshot.signed_by or 'не указан'}",
+        f"Закрытие: {snapshot.closed_at.isoformat() if snapshot.closed_at else 'не закрыта'}",
+        "Технический шаблон. Производственный бланк не согласован.",
+    ]
+
+
+def render_statement(snapshot: StatementResponse, extension: str) -> tuple[bytes, str]:
+    """Сформировать бинарный документ без изменения данных и стадии ведомости."""
+    if snapshot.template_id != "technical_v1":
+        raise ApiError(503, "statement_template_unavailable", "Шаблон ведомости не подключён")
+    output = BytesIO()
+    if extension == "xlsx":
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "Ведомость"
+        for values in [[line] for line in _caption(snapshot)] + [[]] + _cells(snapshot):
+            sheet.append(values)
+        # Текст из источника не должен превратиться в формулу Excel.
+        for row in sheet:
+            for cell in row:
+                if isinstance(cell.value, str):
+                    cell.data_type = "s"
+        for column, width in zip("ABCDEF", (45, 25, 23, 20, 20, 15), strict=True):
+            sheet.column_dimensions[column].width = width
+        sheet.freeze_panes = "A11"
+        workbook.save(output)
+        return output.getvalue(), XLSX_MEDIA
+    if extension != "pdf":
+        raise ApiError(400, "invalid_export_format", "Неизвестный формат выгрузки")
+    font_path = next(
+        (
+            path
+            for path in (
+                Path(settings.statement_pdf_font_path)
+                if settings.statement_pdf_font_path
+                else Path("/missing"),
+                Path("C:/Windows/Fonts/arial.ttf"),
+                Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+            )
+            if path.is_file()
+        ),
+        None,
+    )
+    if font_path is None:
+        raise ApiError(503, "statement_font_unavailable", "Шрифт кириллицы для PDF не настроен")
+    if "StatementUnicode" not in pdfmetrics.getRegisteredFontNames():
+        pdfmetrics.registerFont(TTFont("StatementUnicode", str(font_path)))
+    style = ParagraphStyle("statement", fontName="StatementUnicode", fontSize=9, leading=12)
+    elements = [Paragraph(escape(line), style) for line in _caption(snapshot)]
+    elements.append(Spacer(1, 12))
+    table = Table(
+        [[Paragraph(escape(value), style) for value in row] for row in _cells(snapshot)],
+        colWidths=[210, 100, 120, 100, 100, 100],
+        repeatRows=1,
+    )
+    table.setStyle(
+        TableStyle(
+            [
+                ("GRID", (0, 0), (-1, -1), 0.3, colors.grey),
+                ("BACKGROUND", (0, 0), (-1, 0), colors.lightgrey),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ]
+        )
+    )
+    elements.append(table)
+    SimpleDocTemplate(output, pagesize=landscape(A4), leftMargin=20, rightMargin=20, invariant=1).build(
+        elements
+    )
+    return output.getvalue(), PDF_MEDIA

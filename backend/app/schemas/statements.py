@@ -1,0 +1,101 @@
+"""Контракты локального представления электронной ведомости."""
+
+from datetime import datetime
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+StatementKind = Literal["regular", "individual", "exam_sheet", "retake_1", "retake_2", "academic_difference"]
+StatementAction = Literal["fill", "refresh_rating", "submit", "sign", "close"]
+RATING_KINDS = frozenset({"regular", "individual", "exam_sheet", "retake_1"})
+
+
+class StatementRow(BaseModel):
+    """Сохранённый результат студента без локального пересчёта БРС."""
+
+    model_config = ConfigDict(extra="forbid")
+    source_slot_id: str = Field(min_length=1, max_length=64)
+    student_id: UUID
+    group_id: str = Field(min_length=1, max_length=64)
+    student_name: str = Field(min_length=1, max_length=500)
+    current_rating: str | None = Field(default=None, max_length=64)
+    final_mark: str | None = Field(default=None, max_length=64)
+    total: str | None = Field(default=None, max_length=64)
+    admitted: bool | None = None
+
+
+class SourceStatement(BaseModel):
+    """Проверенное адаптером представление мастер-ведомости."""
+
+    model_config = ConfigDict(extra="forbid")
+    source_guid: UUID
+    offering_id: UUID
+    period_id: UUID
+    kind: StatementKind
+    source_status: str = Field(min_length=1, max_length=64)
+    version: int = Field(ge=1)
+    number: str | None = Field(default=None, max_length=128)
+    discipline: str = Field(min_length=1, max_length=500)
+    period: str = Field(min_length=1, max_length=500)
+    rows: list[StatementRow] = Field(max_length=10000)
+    formed_at: datetime | None = None
+    fixed_at: datetime | None = None
+    signed_at: datetime | None = None
+    signature_stub: bool = False
+    signed_by: UUID | None = None
+    closed_at: datetime | None = None
+    template_id: str = Field(default="technical_v1", min_length=1, max_length=128)
+
+    @model_validator(mode="after")
+    def validate_rows(self) -> "SourceStatement":
+        """Проверить уникальность строк и отсутствие неприменимого рейтинга."""
+        if len({r.source_slot_id for r in self.rows}) != len(self.rows):
+            raise ValueError("Повтор идентификатора строки источника")
+        if self.kind not in RATING_KINDS and any(r.current_rating is not None for r in self.rows):
+            raise ValueError("Этот вид ведомости не учитывает текущий рейтинг")
+        return self
+
+
+class StatementImport(BaseModel):
+    """Ссылка на уже существующую мастер-ведомость."""
+
+    model_config = ConfigDict(extra="forbid")
+    source_guid: UUID
+    revision: int = Field(ge=1)
+
+
+class StatementResponse(SourceStatement):
+    """Карточка сохранённой ведомости с локальным идентификатором."""
+
+    id: UUID
+    imported_at: datetime
+
+
+class StatementListItem(BaseModel):
+    """Метаданные ведомости в разрешённой области чтения."""
+
+    id: UUID
+    source_guid: UUID
+    offering_id: UUID
+    period_id: UUID
+    source_status: str
+    kind: StatementKind
+    version: int
+    number: str | None
+
+
+class StatementPage(BaseModel):
+    """Страница с подсчётом только разрешённых ведомостей."""
+
+    items: list[StatementListItem]
+    total: int
+    next_cursor: str | None = None
+
+
+class StatementMutation(BaseModel):
+    """Ожидаемая предметная версия и значения для согласованного адаптера."""
+
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(ge=1)
+    values: dict[str, str | None] = Field(default_factory=dict, max_length=1000)

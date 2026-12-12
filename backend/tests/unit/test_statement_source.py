@@ -1,0 +1,139 @@
+"""Проверки адаптера реальных структур ведомостей без записи в источник."""
+
+import json
+from datetime import date
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
+
+import pytest
+from pydantic import ValidationError
+
+from app.core.errors import ApiError
+from app.schemas.statements import SourceStatement, StatementRow
+from app.source.tandem.statement_reader import TandemStatementSource
+
+
+async def test_reader_requires_verified_bindings():
+    source = TandemStatementSource(MagicMock(), MagicMock(), None)
+    with pytest.raises(ApiError) as error:
+        await source.get(uuid4())
+    assert error.value.code == "statement_mapping_unavailable"
+
+
+async def test_reader_uses_real_shape_and_explicit_mapping(tmp_path):
+    guid, offering, period, student = [uuid4() for _ in range(4)]
+    path = tmp_path / "bindings.json"
+    binding = {
+        "offering_id": str(offering),
+        "period_id": str(period),
+        "version": 7,
+        "kind": "regular",
+        "discriminator": 664,
+        "discipline": "Алгебра",
+        "period": "Осень",
+        "student_ids": {"20": str(student)},
+        "student_groups": {"20": "1"},
+        "source_utc_offset_minutes": 180,
+        "mark_values": {"30": "5"},
+        "rating_part_number": 1,
+        "rating_divisor": "1000",
+        "total_divisor": "1000",
+    }
+    path.write_text(json.dumps({str(guid): binding}), encoding="utf-8")
+    client = SimpleNamespace(
+        connect=AsyncMock(),
+        fetch=AsyncMock(
+            return_value=[
+                {
+                    "discriminator": 664,
+                    "source_status": "fixDocument",
+                    "number_p": "42",
+                    "formingdate_p": date(2026, 12, 1),
+                    "fixationdate_p": None,
+                    "closedate_p": None,
+                    "slots": [
+                        {
+                            "slot_id": "10",
+                            "student_id": "20",
+                            "ratings": [{"part_number": 1, "rating": "35500", "admitted": True}],
+                            "marks": [{"value_id": "30", "totals": ["80000"]}],
+                        }
+                    ],
+                }
+            ]
+        ),
+    )
+    session = MagicMock()
+    session.get = AsyncMock(return_value=SimpleNamespace(id=student, name="Студент", group_id="1"))
+    sessions = MagicMock()
+    sessions.return_value.__aenter__ = AsyncMock(return_value=session)
+    reader = TandemStatementSource(client, sessions, str(path))
+    result = await reader.get(guid)
+    assert result.version == 7 and result.source_guid == guid
+    assert result.rows[0].current_rating == "35.5" and result.rows[0].total == "80"
+    assert result.rows[0].final_mark == "5"
+    assert client.fetch.call_args.args[1] == str(guid)
+    assert client.fetch.call_args.args[0].lstrip().startswith("SELECT")
+    client.fetch.return_value[0]["slots"][0]["marks"].append({"value_id": "30", "totals": ["1"]})
+    with pytest.raises(ApiError) as error:
+        await reader.get(guid)
+    assert error.value.code == "statement_mapping_unavailable"
+
+
+def test_nonrating_kind_does_not_coerce_rating_to_zero():
+    row = StatementRow(
+        source_slot_id="10", student_id=uuid4(), group_id="1", student_name="Студент", current_rating="0"
+    )
+    with pytest.raises(ValidationError):
+        SourceStatement(
+            source_guid=uuid4(),
+            offering_id=uuid4(),
+            period_id=uuid4(),
+            version=1,
+            kind="retake_2",
+            source_status="noMark",
+            discipline="Алгебра",
+            period="Осень",
+            rows=[row],
+        )
+
+
+async def test_s3_store_has_no_public_link_or_acl():
+    from app.integrations.statement_files import S3StatementFiles
+
+    client = MagicMock()
+    store = S3StatementFiles(client, "private-statements")
+    await store.put("statements/test.pdf", b"pdf", "application/pdf")
+    client.put_object.assert_called_once_with(
+        Bucket="private-statements", Key="statements/test.pdf", Body=b"pdf", ContentType="application/pdf"
+    )
+    client.put_object.side_effect = OSError("недоступно")
+    with pytest.raises(ApiError) as error:
+        await store.put("statements/test.pdf", b"pdf", "application/pdf")
+    assert error.value.status_code == 503 and error.value.code == "statement_files_unavailable"
+
+
+def test_unknown_export_template_is_not_silently_replaced():
+    from datetime import UTC, datetime
+
+    from app.schemas.statements import StatementResponse
+    from app.services.statement_export import render_statement
+
+    snapshot = StatementResponse(
+        id=uuid4(),
+        imported_at=datetime.now(UTC),
+        source_guid=uuid4(),
+        offering_id=uuid4(),
+        period_id=uuid4(),
+        version=1,
+        kind="regular",
+        source_status="noMark",
+        discipline="Алгебра",
+        period="Осень",
+        rows=[],
+        template_id="not_connected",
+    )
+    with pytest.raises(ApiError) as error:
+        render_statement(snapshot, "pdf")
+    assert error.value.status_code == 503 and error.value.code == "statement_template_unavailable"

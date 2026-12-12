@@ -140,12 +140,10 @@ class Attendance(Base):
 
 
 class Statement(Base):
-    """Версия ведомости и сохранённые строки на момент формирования."""
+    """Локальное представление электронной мастер-ведомости."""
 
     __tablename__ = "statement"
-    __table_args__ = (
-        Index("uq_statement_offering_period_version", "offering_id", "period_id", "version", unique=True),
-    )
+    __table_args__ = (Index("ix_statement_offering_period_version", "offering_id", "period_id", "version"),)
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     offering_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("education.offering.id"))
@@ -154,6 +152,18 @@ class Statement(Base):
     status: Mapped[str] = mapped_column(String(32))
     rows: Mapped[list[dict[str, object]]] = mapped_column(JSONB().with_variant(JSON(), "sqlite"))
     pdf_file_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    source_guid: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    kind: Mapped[str | None] = mapped_column(String(32))
+    source_status: Mapped[str | None] = mapped_column(String(64))
+    number: Mapped[str | None] = mapped_column(String(128))
+    discipline: Mapped[str | None] = mapped_column(String(500))
+    period: Mapped[str | None] = mapped_column(String(500))
+    fixed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    signed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    signed_by: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    signature_stub: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    template_id: Mapped[str | None] = mapped_column(String(128))
+    imported_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     formed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 

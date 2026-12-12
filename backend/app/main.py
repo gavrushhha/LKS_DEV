@@ -7,7 +7,9 @@ from contextlib import asynccontextmanager, suppress
 from typing import Any
 from uuid import uuid4
 
+import boto3  # type: ignore[import-untyped]
 import structlog
+from botocore.config import Config as S3Config  # type: ignore[import-untyped]
 from fastapi import FastAPI, Request
 from pydantic import BaseModel
 from redis.asyncio import Redis
@@ -34,6 +36,12 @@ from app.core.schedule_source_status_store import RedisScheduleSourceStatusStore
 from app.integrations.access import AccessClient
 from app.integrations.access_stub import StubAccessProvider
 from app.integrations.identity import IdentityProvider
+from app.integrations.statement_contracts import (
+    TransientStatementFiles,
+    UnconfiguredStatementPolicy,
+    UnconfiguredStatementRating,
+)
+from app.integrations.statement_files import S3StatementFiles
 from app.models.journal import AttendanceBulkRequestRecord, BulkRequestRecord
 from app.repositories.dictionary_repository import DictionaryRepository
 from app.repositories.lks_dictionaries import LksDictionarySource
@@ -45,6 +53,7 @@ from app.services.schedule_circuit_breaker import ScheduleCircuitBreaker
 from app.services.schedule_service import ScheduleService
 from app.source.mock.schedule import MockScheduleSource
 from app.source.tandem.client import TandemClient
+from app.source.tandem.statement_reader import TandemStatementSource
 
 configure_logging(settings.log_level)
 logger = get_logger(__name__)
@@ -164,6 +173,26 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.schedule_breaker = ScheduleCircuitBreaker()
     app.state.schedule_status_repository = ScheduleRepository(app.state.schedule_db_sessions)
     app.state.tandem_client = TandemClient()
+    app.state.statement_source = TandemStatementSource(
+        app.state.tandem_client, app.state.db_sessions, settings.statement_bindings_file
+    )
+    app.state.statement_policy = UnconfiguredStatementPolicy()
+    app.state.statement_rating = UnconfiguredStatementRating()
+    app.state.statement_s3_client = None
+    if settings.statement_s3_bucket:
+        app.state.statement_s3_client = boto3.client(
+            "s3",
+            endpoint_url=settings.statement_s3_endpoint_url or None,
+            region_name=settings.statement_s3_region,
+            aws_access_key_id=settings.statement_s3_access_key.get_secret_value(),
+            aws_secret_access_key=settings.statement_s3_secret_key.get_secret_value(),
+            config=S3Config(connect_timeout=2, read_timeout=5, retries={"max_attempts": 1}),
+        )
+        app.state.statement_files = S3StatementFiles(
+            app.state.statement_s3_client, settings.statement_s3_bucket
+        )
+    else:
+        app.state.statement_files = TransientStatementFiles()
     app.state.schedule_service = None
     app.state.bell_schedule_service = None
     if settings.app_env == "dev" and settings.schedule_mock_enabled:
@@ -199,6 +228,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await cleanup
         if app.state.rabbitmq is not None:
             await app.state.rabbitmq.close()
+        if app.state.statement_s3_client is not None:
+            await asyncio.to_thread(app.state.statement_s3_client.close)
         await app.state.redis.aclose()
         await app.state.db.dispose()
         await app.state.tandem_client.close()

@@ -1,79 +1,105 @@
 openapi: 3.1.0
 info:
-  title: "ЛКС — Расписание (read-only) и Журнал, этап 1"
+  title: ЛКС — Расписание (read-only) и Журнал, этап 1
   version: 1.1.0
-  description: |
-    REST API первого этапа разработки ЛКС.
+  description: 'REST API первого этапа разработки ЛКС.
+
 
     Модуль «Расписание» — только чтение. Источник данных — база ERP «Тандем.Университет»;
+
     ЛКС не создаёт, не изменяет и не удаляет занятия. Сервис выполняет SELECT к реплике
+
     источника, приводит данные к модели API и кэширует результат. Запись в источник запрещена
+
     на уровне прав пользователя БД.
 
+
     Модуль «Журнал» — чтение и запись в собственной БД ЛКС (схема education): занятия,
+
     оценки, посещаемость и локальные представления ведомостей. Тандем — мастер-система
+
     структуры БРС и электронных ведомостей; разрешённые изменения из ЛКС передаются через
+
     шину. Связь с занятием расписания — по внешнему идентификатору источника, без внешнего
+
     ключа между базами. Уточнения от 09.12.2026 описаны в docs/journal/grading_and_statements.md
+
     и docs/permissions_matrix.md; их наличие не подтверждает реализацию импорта или API.
+
     Единственный нормативный источник прав — docs/permissions_matrix.md. При пробеле
+
     или конфликте сначала требуется решение Софьи, записанное в матрице; описания
+
     ниже и фактический доступ заглушек не создают дополнительной политики.
 
+
     GET /api/v1/dictionaries/grading-scales остаётся read-only каталогом шаблонов.
+
     CRUD шкал и БРС относится к /api/v1/grading-scales; схемы конкретных offerings
+
     доступны только через resource API. Methodist/admin сохраняют изменение локальных
+
     шаблонов шкал через /api/v1/grading-scales; это не разрешает запись через dictionaries
+
     или изменение мастер-правил Тандема. Права схем offerings и настройки БРС,
+
     методы и DTO требуют согласования контракта.
 
+
     Student, parent, teacher и curator читают через resource API только связанные
+
     с ними локальные шаблоны шкал; сервер подтверждает связь и область данных.
+
     Для parent область определяется через ребёнка, для curator — через свои группы.
+
     Действующие права methodist/admin определены матрицей доступа.
 
+
     Соглашения:
+
     * формат данных — JSON, UTF-8, даты ISO 8601, время с часовым поясом;
+
     * ошибки — RFC 9457, тип содержимого application/problem+json;
+
     * пагинация — курсорная, размер страницы по умолчанию 50, максимум 200;
+
     * изменение состояния — с заголовком If-Match (ETag) для защиты от потерянных обновлений;
+
     * массовые операции — с заголовком Idempotency-Key (UUID), срок хранения 24 часа.
 
+    '
 x-contract-gaps:
-  - "Не определены остальные методы и DTO resource API шкал, права управления схемами offerings и настройками БРС, маппинг скриптов БРС и внешней идентичности ведомости. Права methodist/admin на локальные шаблоны ЛКС сохраняются."
-  - "Нужно определить контракты списка ведомостей, обновления рейтинга, submit, подписи/stub и Excel."
-  - "POST ведомости и статусы ниже сохраняют прежнюю форму; до согласования с Тандемом реализация по этой форме заблокирована."
-
+- Не определены остальные методы и DTO resource API шкал, права управления схемами offerings и настройками БРС,
+  маппинг скриптов БРС и внешней идентичности ведомости. Права methodist/admin на локальные шаблоны ЛКС сохраняются.
+- Нужно определить контракты списка ведомостей, обновления рейтинга, submit, подписи/stub и Excel.
+- POST ведомости и статусы ниже сохраняют прежнюю форму; до согласования с Тандемом реализация по этой форме заблокирована.
 servers:
-  - url: "https://api.lks.local"
-    description: "dev"
-  - url: "https://api.stage.lks.local"
-    description: "stage"
-
+- url: https://api.lks.local
+  description: dev
+- url: https://api.stage.lks.local
+  description: stage
 tags:
-  - name: Schedule
-    description: "Расписание занятий из Тандема — только чтение, фильтрация, дельта"
-  - name: Journal
-    description: "Занятия, оценки, посещаемость, сводка по дисциплине"
-  - name: Statements
-    description: "Ведомости — формирование, закрытие, выгрузка"
-  - name: Dictionaries
-    description: "Справочники: группы, дисциплины, преподаватели, аудитории, шкалы"
-  - name: System
-    description: "Служебные эндпоинты и состояние источника данных"
-
+- name: Schedule
+  description: Расписание занятий из Тандема — только чтение, фильтрация, дельта
+- name: Journal
+  description: Занятия, оценки, посещаемость, сводка по дисциплине
+- name: Statements
+  description: Ведомости — формирование, закрытие, выгрузка
+- name: Dictionaries
+  description: 'Справочники: группы, дисциплины, преподаватели, аудитории, шкалы'
+- name: System
+  description: Служебные эндпоинты и состояние источника данных
 security:
-  - bearerAuth: []
-
+- bearerAuth: []
 paths:
   /api/v1/grading-scales:
     get:
       tags:
       - Grading scales
       summary: Связанные локальные шаблоны шкал
-      description: Student/parent/teacher/curator читают только связанные шкалы; parent через ребёнка, curator
-        через свои группы. Methodist/admin читают все локальные шаблоны. Учебная связь и ресурсные права проверяются
-        сервером; фильтры только сужают область.
+      description: Student/parent/teacher/curator читают только связанные шкалы; parent через ребёнка, curator через
+        свои группы. Methodist/admin читают все локальные шаблоны. Учебная связь и ресурсные права проверяются сервером;
+        фильтры только сужают область.
       operationId: listResourceGradingScales
       security:
       - bearerAuth: []
@@ -131,7 +157,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
     post:
-      tags: [Grading scales]
+      tags:
+      - Grading scales
       operationId: createGradingScale
       summary: Создать локальный шаблон шкалы
       description: Доступно methodist и admin. Шаблон не отправляется в Тандем.
@@ -141,35 +168,58 @@ paths:
           application/json:
             schema:
               type: object
-              required: [name, values]
+              required:
+              - name
+              - values
               additionalProperties: false
               properties:
-                name: {type: string, minLength: 1, pattern: '^[^\u0000]*$'}
+                name:
+                  type: string
+                  minLength: 1
+                  pattern: ^[^\u0000]*$
                 values:
                   type: array
                   minItems: 1
-                  items: {type: string, minLength: 1, pattern: '^[^\u0000]*$'}
-                pass_value: {type: [string, "null"], pattern: '^[^\u0000]*$'}
+                  items:
+                    type: string
+                    minLength: 1
+                    pattern: ^[^\u0000]*$
+                pass_value:
+                  type:
+                  - string
+                  - 'null'
+                  pattern: ^[^\u0000]*$
                 brs_thresholds:
                   anyOf:
-                    - type: array
-                      items:
-                        type: object
-                        required: [min_points, grade]
-                        properties:
-                          min_points: {type: number}
-                          grade: {type: string, minLength: 1, pattern: '^[^\u0000]*$'}
-                    - {type: "null"}
+                  - type: array
+                    items:
+                      type: object
+                      required:
+                      - min_points
+                      - grade
+                      properties:
+                        min_points:
+                          type: number
+                        grade:
+                          type: string
+                          minLength: 1
+                          pattern: ^[^\u0000]*$
+                  - type: 'null'
       responses:
-        "201":
+        '201':
           description: Локальный шаблон создан
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/GradingScale"}
-        "400": {$ref: "#/components/responses/BadRequest"}
-        "401": {$ref: "#/components/responses/Unauthorized"}
-        "403": {$ref: "#/components/responses/Forbidden"}
-        "503": {$ref: "#/components/responses/SourceUnavailable"}
+              schema:
+                $ref: '#/components/schemas/GradingScale'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/SourceUnavailable'
   /api/v1/schedule:
     get:
       tags:
@@ -180,16 +230,16 @@ paths:
         — UUID. Обе даты включены, период до 92 дней.
 
 
-        Сортировка по умолчанию date,pair_number. Допускаются date и pair_number, каждое поле один раз. Префикс "-"
-        означает убывание. Для сортировки только по паре дата добавляется как дополнительное поле. ID занятия задаёт
-        устойчивый порядок при равенстве полей. Курсор привязан к фильтрам, сортировке и версиям всех снимков выборки.
-        После смены снимка — 409.
+        Сортировка по умолчанию date,pair_number. Допускаются date и pair_number, каждое поле один раз. Префикс
+        "-" означает убывание. Для сортировки только по паре дата добавляется как дополнительное поле. ID занятия
+        задаёт устойчивый порядок при равенстве полей. Курсор привязан к фильтрам, сортировке и версиям всех снимков
+        выборки. После смены снимка — 409.
 
 
-        view=flat возвращает занятия в items. view=by_day возвращает в items группы {date, items}. limit считает занятия;
-        день может продолжаться на следующей странице. Порядок дней соответствует первому появлению даты в отсортированной
-        странице. Для продолжения передайте meta.next_cursor с прежними фильтрами и сортировкой. При пустом результате
-        items: [].
+        view=flat возвращает занятия в items. view=by_day возвращает в items группы {date, items}. limit считает
+        занятия; день может продолжаться на следующей странице. Порядок дней соответствует первому появлению даты
+        в отсортированной странице. Для продолжения передайте meta.next_cursor с прежними фильтрами и сортировкой.
+        При пустом результате items: [].
 
 
         ETag учитывает представление ответа; If-None-Match при совпадении даёт 304 без тела. Служебное source.fetched_at
@@ -197,9 +247,9 @@ paths:
         Сохраняются правила X-Data-Stale из T3.
 
 
-        Студент читает свои группы, преподаватель — свои занятия, родитель — ребёнка. Без подтверждённых связей — 403. T2 не хранит историю
-        удалённых отменённых занятий: include_cancelled=true возвращает 501. В dev-заглушке, содержащей такие данные,
-        параметр поддержан.'
+        Студент читает свои группы, преподаватель — свои занятия, родитель — ребёнка. Без подтверждённых связей
+        — 403. T2 не хранит историю удалённых отменённых занятий: include_cancelled=true возвращает 501. В dev-заглушке,
+        содержащей такие данные, параметр поддержан.'
       operationId: getSchedule
       security:
       - bearerAuth: []
@@ -395,62 +445,74 @@ paths:
                 enum:
                 - 'true'
                 - 'false'
-
   /api/v1/schedule/entries/{entry_id}:
     get:
-      tags: [Schedule]
+      tags:
+      - Schedule
       operationId: getScheduleEntry
-      summary: "Карточка занятия"
-      description: "entry_id — идентификатор занятия в источнике, передаётся как есть."
+      summary: Карточка занятия
+      description: entry_id — идентификатор занятия в источнике, передаётся как есть.
       parameters:
-        - name: entry_id
-          in: path
-          required: true
-          schema: {type: string, minLength: 1, maxLength: 64}
+      - name: entry_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 64
       responses:
-        "200":
-          description: "Занятие"
+        '200':
+          description: Занятие
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/ScheduleEntry"}
+              schema:
+                $ref: '#/components/schemas/ScheduleEntry'
           headers:
             Cache-Control:
-              schema: {type: string}
+              schema:
+                type: string
             X-Data-Stale:
-              schema: {type: string, enum: ['true', 'false']}
-        "400":
-          description: "Некорректные параметры расписания"
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+        '400':
+          description: Некорректные параметры расписания
           content:
             application/problem+json:
-              schema: {$ref: "#/components/schemas/Problem"}
-        "401":
-          description: "Требуется аутентификация"
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
           content:
             application/problem+json:
-              schema: {$ref: "#/components/schemas/Problem"}
-        "403":
-          description: "Недостаточно прав"
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
           content:
             application/problem+json:
-              schema: {$ref: "#/components/schemas/Problem"}
-        "404":
-          description: "Занятие не найдено"
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Занятие не найдено
           content:
             application/problem+json:
-              schema: {$ref: "#/components/schemas/Problem"}
-        "503":
-          description: "Источник недоступен или данные снимка неполны"
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Источник недоступен или данные снимка неполны
           content:
             application/problem+json:
-              schema: {$ref: "#/components/schemas/Problem"}
-
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/schedule/rooms/{room_id}/occupancy:
     get:
       tags:
       - Schedule
       summary: Занятость аудитории за день
-      description: Только чтение. Свободные пары — незанятые номера из диапазона 1–10
-        по данным снимка.
+      description: Только чтение. Свободные пары — незанятые номера из диапазона 1–10 по данным снимка.
       operationId: getRoomOccupancy
       security:
       - bearerAuth: []
@@ -516,14 +578,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-
   /api/v1/schedule/bell-schedules:
     get:
       tags:
       - Schedule
       summary: Звонковое расписание
-      description: Уникальные интервалы пар из загруженного расписания ЛКС, без выдуманных
-        пропущенных пар.
+      description: Уникальные интервалы пар из загруженного расписания ЛКС, без выдуманных пропущенных пар.
       operationId: listBellSchedules
       security:
       - bearerAuth: []
@@ -532,9 +592,14 @@ paths:
           description: Список звонковых расписаний
           headers:
             Cache-Control:
-              schema: {type: string}
+              schema:
+                type: string
             X-Data-Stale:
-              schema: {type: string, enum: ['true', 'false']}
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
           content:
             application/json:
               schema:
@@ -560,16 +625,13 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-      security:
-      - bearerAuth: []
-
   /api/v1/schedule/source-status:
     get:
       tags:
       - System
       summary: Состояние источника расписания
-      description: 'Диагностика для администратора и оператора с пользовательским JWT: режим источника, время
-        последнего успешного чтения, отставание и устаревание. last_error в HTTP не выдаётся.'
+      description: 'Диагностика для администратора и оператора с пользовательским JWT: режим источника, время последнего
+        успешного чтения, отставание и устаревание. last_error в HTTP не выдаётся.'
       operationId: getScheduleSourceStatus
       responses:
         '200':
@@ -600,29 +662,42 @@ paths:
       - bearerAuth: []
   /api/v1/journal/offerings:
     get:
-      tags: [Journal]
+      tags:
+      - Journal
       operationId: listJournalOfferings
-      summary: "Дисциплины, доступные для ведения журнала"
-      description: "Для преподавателя — свои дисциплины, для methodist и admin — все, для студента — свои."
+      summary: Дисциплины, доступные для ведения журнала
+      description: Для преподавателя — свои дисциплины, для methodist и admin — все, для студента — свои.
       parameters:
-        - name: limit
-          in: query
-          schema: {type: integer, minimum: 1, maximum: 200, default: 50}
-        - name: cursor
-          in: query
-          schema: {type: string, format: uuid}
-        - name: group_id
-          in: query
-          schema: {type: string, pattern: '^[1-9][0-9]{0,18}$'}
-        - name: teacher_id
-          in: query
-          schema: {type: string, format: uuid}
-        - name: period_id
-          in: query
-          schema: {type: string, format: uuid}
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      - name: cursor
+        in: query
+        schema:
+          type: string
+          format: uuid
+      - name: group_id
+        in: query
+        schema:
+          type: string
+          pattern: ^[1-9][0-9]{0,18}$
+      - name: teacher_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+      - name: period_id
+        in: query
+        schema:
+          type: string
+          format: uuid
       responses:
-        "200":
-          description: "Список дисциплин"
+        '200':
+          description: Список дисциплин
           content:
             application/json:
               schema:
@@ -630,62 +705,78 @@ paths:
                 properties:
                   items:
                     type: array
-                    items: {$ref: "#/components/schemas/Offering"}
-                  meta: {$ref: "#/components/schemas/PageMeta"}
-
+                    items:
+                      $ref: '#/components/schemas/Offering'
+                  meta:
+                    $ref: '#/components/schemas/PageMeta'
   /api/v1/journal/offerings/{offering_id}/lessons:
     parameters:
-      - $ref: "#/components/parameters/OfferingId"
+    - $ref: '#/components/parameters/OfferingId'
     get:
-      tags: [Journal]
+      tags:
+      - Journal
       operationId: listLessons
-      summary: "Занятия журнала по дисциплине"
+      summary: Занятия журнала по дисциплине
       parameters:
-        - name: date_from
-          in: query
-          schema: {type: string, format: date}
-        - name: date_to
-          in: query
-          schema: {type: string, format: date}
+      - name: date_from
+        in: query
+        schema:
+          type: string
+          format: date
+      - name: date_to
+        in: query
+        schema:
+          type: string
+          format: date
       responses:
-        "200":
-          description: "Список занятий"
+        '200':
+          description: Список занятий
           content:
             application/json:
               schema:
                 type: array
-                items: {$ref: "#/components/schemas/Lesson"}
-        "403": {$ref: "#/components/responses/Forbidden"}
-        "404": {$ref: "#/components/responses/NotFound"}
+                items:
+                  $ref: '#/components/schemas/Lesson'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
     post:
-      tags: [Journal]
+      tags:
+      - Journal
       operationId: createLesson
-      summary: "Создать занятие в журнале"
-      description: |
-        Роли teacher (по своей дисциплине) и methodist. Если занятие соответствует паре в
+      summary: Создать занятие в журнале
+      description: 'Роли teacher (по своей дисциплине) и methodist. Если занятие соответствует паре в
+
         расписании, передаётся schedule_entry_external_id; иначе создаётся занятие вне
+
         расписания с флагом extra. Существование пары проверяется запросом к модулю расписания.
+
+        '
       requestBody:
         required: true
         content:
           application/json:
-            schema: {$ref: "#/components/schemas/LessonCreate"}
+            schema:
+              $ref: '#/components/schemas/LessonCreate'
       responses:
-        "201":
-          description: "Занятие создано"
+        '201':
+          description: Занятие создано
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/Lesson"}
-        "409": {$ref: "#/components/responses/Conflict"}
-        "422": {$ref: "#/components/responses/UnprocessableEntity"}
-
+              schema:
+                $ref: '#/components/schemas/Lesson'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
   /api/v1/journal/lessons/{lesson_id}:
     patch:
       tags:
       - Journal
       summary: Изменить занятие — тема, тип, домашнее задание
-      description: Правка возможна в течение 30 дней после даты занятия, далее methodist/admin с объяснением.
-        Фиксация, подпись и закрытие блокируют правки.
+      description: Правка возможна в течение 30 дней после даты занятия, далее methodist/admin с объяснением. Фиксация,
+        подпись и закрытие блокируют правки.
       operationId: patchLesson
       security:
       - bearerAuth: []
@@ -792,60 +883,76 @@ paths:
     - *id001
   /api/v1/journal/offerings/{offering_id}/grades:
     parameters:
-      - $ref: "#/components/parameters/OfferingId"
+    - $ref: '#/components/parameters/OfferingId'
     get:
-      tags: [Journal]
+      tags:
+      - Journal
       operationId: listGrades
-      summary: "Оценки по дисциплине"
+      summary: Оценки по дисциплине
       parameters:
-        - name: student_id
-          in: query
-          schema: {type: string, format: uuid}
-        - name: lesson_id
-          in: query
-          schema: {type: string, format: uuid}
-        - name: date_from
-          in: query
-          schema: {type: string, format: date}
-        - name: date_to
-          in: query
-          schema: {type: string, format: date}
+      - name: student_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+      - name: lesson_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+      - name: date_from
+        in: query
+        schema:
+          type: string
+          format: date
+      - name: date_to
+        in: query
+        schema:
+          type: string
+          format: date
       responses:
-        "200":
-          description: "Оценки"
+        '200':
+          description: Оценки
           content:
             application/json:
               schema:
                 type: array
-                items: {$ref: "#/components/schemas/Grade"}
-
+                items:
+                  $ref: '#/components/schemas/Grade'
   /api/v1/journal/offerings/{offering_id}/grades:bulk:
     parameters:
-      - $ref: "#/components/parameters/OfferingId"
+    - $ref: '#/components/parameters/OfferingId'
     post:
-      tags: [Journal]
+      tags:
+      - Journal
       operationId: bulkUpsertGrades
-      summary: "Массовая запись оценок"
-      description: |
-        Принимает до 500 записей за вызов. Идемпотентно по Idempotency-Key: повторный вызов
+      summary: Массовая запись оценок
+      description: 'Принимает до 500 записей за вызов. Идемпотентно по Idempotency-Key: повторный вызов
+
         с тем же ключом возвращает исходный результат и не создаёт дублей. Частичные ошибки
+
         возвращаются в errors с индексами записей.
+
+        '
       parameters:
-        - $ref: "#/components/parameters/IdempotencyKey"
+      - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
           application/json:
-            schema: {$ref: "#/components/schemas/GradeBulkRequest"}
+            schema:
+              $ref: '#/components/schemas/GradeBulkRequest'
       responses:
-        "200":
-          description: "Результат массовой записи"
+        '200':
+          description: Результат массовой записи
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/BulkResult"}
-        "409": {$ref: "#/components/responses/Conflict"}
-        "422": {$ref: "#/components/responses/UnprocessableEntity"}
-
+              schema:
+                $ref: '#/components/schemas/BulkResult'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
   /api/v1/journal/grades/{grade_id}:
     patch:
       tags:
@@ -952,29 +1059,35 @@ paths:
                 $ref: '#/components/schemas/Problem'
   /api/v1/journal/offerings/{offering_id}/attendance:bulk:
     parameters:
-      - $ref: "#/components/parameters/OfferingId"
+    - $ref: '#/components/parameters/OfferingId'
     post:
-      tags: [Journal]
+      tags:
+      - Journal
       operationId: bulkUpsertAttendance
-      summary: "Массовая отметка посещаемости"
-      description: "До 200 записей за вызов, идемпотентно по Idempotency-Key. Требуются право записи в дисциплину через access и занятие этой дисциплины. Преподаватель ведёт только свою дисциплину. Отказ в доступе — 403, недоступная проверка прав — 503."
+      summary: Массовая отметка посещаемости
+      description: До 200 записей за вызов, идемпотентно по Idempotency-Key. Требуются право записи в дисциплину
+        через access и занятие этой дисциплины. Преподаватель ведёт только свою дисциплину. Отказ в доступе — 403,
+        недоступная проверка прав — 503.
       parameters:
-        - name: Idempotency-Key
-          in: header
-          required: true
-          schema: {type: string, format: uuid}
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
       requestBody:
         required: true
         content:
           application/json:
-            schema: {$ref: "#/components/schemas/AttendanceBulkRequest"}
+            schema:
+              $ref: '#/components/schemas/AttendanceBulkRequest'
       responses:
-        "200":
-          description: "Результат"
+        '200':
+          description: Результат
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/BulkResult"}
-
+              schema:
+                $ref: '#/components/schemas/BulkResult'
   /api/v1/journal/offerings/{offering_id}/summary:
     get:
       tags:
@@ -982,9 +1095,9 @@ paths:
       summary: Сводка и БРС
       description: 'Рассчитать текущие показатели по проверенным правилам Тандема и текущим локальным оценкам/посещаемости
         после серверного ограничения области. Неизвестный risk возвращается как null с явными risk_status/risk_reasons
-        и происхождением основания. Применяется локальная политика владельца требований: weighted минимум 3.0,
-        average минимум 3, пропуски строго >25%. GET не обновляет сохранённый рейтинг ведомости. Неполные данные
-        не превращаются в false; отсутствующие или несовместимые правила дают отдельную ошибку 503.'
+        и происхождением основания. Применяется локальная политика владельца требований: weighted минимум 3.0, average
+        минимум 3, пропуски строго >25%. GET не обновляет сохранённый рейтинг ведомости. Неполные данные не превращаются
+        в false; отсутствующие или несовместимые правила дают отдельную ошибку 503.'
       operationId: getJournalSummary
       security:
       - bearerAuth: []
@@ -1043,10 +1156,9 @@ paths:
       tags:
       - Journal
       summary: История изменений журнала
-      description: История своей дисциплины для преподавателя, своих групп для куратора,
-        а также для методиста и администратора. Сортировка по времени и UUID от новых
-        к старым. Период задаётся включительно по UTC. Курсор следующей страницы — в
-        заголовке X-Next-Cursor.
+      description: История своей дисциплины для преподавателя, своих групп для куратора, а также для методиста и
+        администратора. Сортировка по времени и UUID от новых к старым. Период задаётся включительно по UTC. Курсор
+        следующей страницы — в заголовке X-Next-Cursor.
       operationId: getJournalHistory
       security:
       - bearerAuth: []
@@ -1162,263 +1274,588 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-
   /api/v1/statements:
-    post:
-      tags: [Statements]
-      operationId: createStatement
-      summary: "Подготовить локальное представление ведомости"
-      x-contract-status: requires-revision
-      description: |
-        Требует пересмотра до реализации: электронная ведомость создаётся учебным офисом
-        в Тандеме, ЛКС получает её и отправляет разрешённые изменения через шину.
-        Старые StatementCreate и ответ 201 не задают самостоятельное создание мастер-ведомости.
-        Необходимо согласовать внешнюю идентичность, семантику POST и версионирование.
-        Повторная выгрузка не создаёт предметную версию автоматически.
-        Заполнение/отправка: teacher по своим offerings, methodist и admin по всем;
-        curator, student и parent без другой разрешающей роли изменять ведомость не могут.
+    get:
+      tags:
+      - Statements
+      summary: Получить доступные ведомости
+      description: Получить страницу только после проверки области каждой ведомости.
+      operationId: list_statements_api_v1_statements_get
+      security:
+      - bearerAuth: []
       parameters:
-        - $ref: "#/components/parameters/IdempotencyKey"
+      - name: source_status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 64
+          - type: 'null'
+          title: Source Status
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatementPage'
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+    post:
+      tags:
+      - Statements
+      summary: Подготовить представление ведомости источника
+      description: Импортировать по внешнему GUID без создания мастер-ведомости в ЛКС.
+      operationId: create_statement_api_v1_statements_post
+      security:
+      - bearerAuth: []
       requestBody:
         required: true
         content:
           application/json:
-            schema: {$ref: "#/components/schemas/StatementCreate"}
+            schema:
+              $ref: '#/components/schemas/StatementImport'
       responses:
-        "401": {$ref: "#/components/responses/Unauthorized"}
-        "403": {$ref: "#/components/responses/Forbidden"}
-        "201":
-          description: "Ведомость создана"
+        '201':
+          description: Successful Response
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/Statement"}
-        "409": {$ref: "#/components/responses/Conflict"}
-
+              schema:
+                $ref: '#/components/schemas/StatementResponse'
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
   /api/v1/statements/{statement_id}:
-    parameters:
+    get:
+      tags:
+      - Statements
+      summary: Получить ведомость
+      description: Получить сохранённые строки выбранной ведомости.
+      operationId: get_statement_api_v1_statements__statement_id__get
+      security:
+      - bearerAuth: []
+      parameters:
       - name: statement_id
         in: path
         required: true
-        schema: {type: string, format: uuid}
-    get:
-      tags: [Statements]
-      operationId: getStatement
-      summary: "Получить ведомость"
-      description: |
-        Teacher — свои offerings; methodist и admin — все; curator — только свои группы.
-        Curator является дополнительной ролью преподавателя или студента.
-        Student/parent без разрешающей дополнительной роли не имеют доступа к ведомостям.
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
       responses:
-        "401": {$ref: "#/components/responses/Unauthorized"}
-        "403": {$ref: "#/components/responses/Forbidden"}
-        "200":
-          description: "Ведомость"
+        '200':
+          description: Successful Response
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/Statement"}
-        "404": {$ref: "#/components/responses/NotFound"}
-
-  /api/v1/statements/{statement_id}/pdf:
-    parameters:
+              schema:
+                $ref: '#/components/schemas/StatementResponse'
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+    patch:
+      tags:
+      - Statements
+      summary: Заполнить разрешённые поля ведомости
+      description: Применить поля только через согласованную политику.
+      operationId: fill_statement_api_v1_statements__statement_id__patch
+      security:
+      - bearerAuth: []
+      parameters:
       - name: statement_id
         in: path
         required: true
-        schema: {type: string, format: uuid}
-    get:
-      tags: [Statements]
-      operationId: downloadStatementPdf
-      summary: "Скачать ведомость в PDF"
-      description: |
-        Выгрузка электронной ведомости, а не этап формирования, подписи или закрытия.
-        Возвращает бинарный поток PDF; файл хранится в S3. Область доступа совпадает
-        с чтением карточки: teacher — свои offerings, methodist/admin — все,
-        curator — свои группы; student/parent без разрешающей роли доступа не имеют.
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatementMutation'
       responses:
-        "401": {$ref: "#/components/responses/Unauthorized"}
-        "403": {$ref: "#/components/responses/Forbidden"}
-        "200":
-          description: "PDF"
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatementResponse'
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+  /api/v1/statements/{statement_id}/pdf:
+    get:
+      tags:
+      - Statements
+      summary: Скачать ведомость в PDF
+      description: Проверить актуальные права и выдать PDF с кириллицей.
+      operationId: download_statement_pdf_api_v1_statements__statement_id__pdf_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: statement_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      responses:
+        '200':
+          description: Бинарный PDF
           content:
             application/pdf:
-              schema: {type: string, format: binary}
-        "404": {$ref: "#/components/responses/NotFound"}
-
+              schema:
+                type: string
+                format: binary
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
   /api/v1/statements/{statement_id}/close:
-    parameters:
+    post:
+      tags:
+      - Statements
+      summary: Закрыть ведомость
+      description: Проверить роль и согласованные условия закрытия под блокировкой дисциплины.
+      operationId: close_statement_api_v1_statements__statement_id__close_post
+      security:
+      - bearerAuth: []
+      parameters:
       - name: statement_id
         in: path
         required: true
-        schema: {type: string, format: uuid}
-    post:
-      tags: [Statements]
-      operationId: closeStatement
-      summary: "Закрыть ведомость"
-      description: |
-        Закрытие учебным офисом (methodist) или admin следует после фиксации преподавателем.
-        Teacher имеет submit и stub/sign своих ведомостей, но не закрытие учебным офисом;
-        methodist подписывает в зоне ответственности. Curator не подписывает и не закрывает.
-        Подпись/stub и закрытие — разные действия. Соответствие статусам Тандема
-        и область ответственности УО требуют согласования до реализации.
-        После закрытия правки оценок по дисциплине за период запрещены: ответ 403 с кодом
-        statement_closed. Публикует событие statement.closed.
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatementMutation'
       responses:
-        "401": {$ref: "#/components/responses/Unauthorized"}
-        "403": {$ref: "#/components/responses/Forbidden"}
-        "200":
-          description: "Ведомость закрыта"
+        '200':
+          description: Successful Response
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/Statement"}
-        "409": {$ref: "#/components/responses/Conflict"}
-
+              schema:
+                $ref: '#/components/schemas/StatementResponse'
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
   /api/v1/dictionaries/groups:
     get:
-      tags: [Dictionaries]
+      tags:
+      - Dictionaries
       operationId: listGroups
-      summary: "Учебные группы"
+      summary: Учебные группы
       responses:
-        "401": {$ref: "#/components/responses/Unauthorized"}
-        "403": {$ref: "#/components/responses/Forbidden"}
-        "503": {$ref: "#/components/responses/SourceUnavailable"}
-        "200":
-          description: "Список групп"
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/SourceUnavailable'
+        '200':
+          description: Список групп
           content:
             application/json:
               schema:
                 type: array
-                items: {$ref: "#/components/schemas/DictionaryItem"}
-
+                items:
+                  $ref: '#/components/schemas/DictionaryItem'
   /api/v1/dictionaries/disciplines:
     get:
-      tags: [Dictionaries]
+      tags:
+      - Dictionaries
       operationId: listDisciplines
-      summary: "Дисциплины"
-      description: "Поиск по коду и названию в локальной копии Т2. Код — user_code, а при его отсутствии number. Страница упорядочена по числовому ID."
+      summary: Дисциплины
+      description: Поиск по коду и названию в локальной копии Т2. Код — user_code, а при его отсутствии number.
+        Страница упорядочена по числовому ID.
       parameters:
-        - name: q
-          in: query
-          description: "Подстрока кода или названия; нулевой символ недопустим"
-          schema: {type: string, maxLength: 200}
-        - name: limit
-          in: query
-          schema: {type: integer, minimum: 1, maximum: 200, default: 50}
-        - name: after_id
-          in: query
-          description: "X-Next-Cursor предыдущей страницы с тем же q"
-          schema: {type: string, maxLength: 19, pattern: "^[1-9][0-9]{0,18}$"}
+      - name: q
+        in: query
+        description: Подстрока кода или названия; нулевой символ недопустим
+        schema:
+          type: string
+          maxLength: 200
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      - name: after_id
+        in: query
+        description: X-Next-Cursor предыдущей страницы с тем же q
+        schema:
+          type: string
+          maxLength: 19
+          pattern: ^[1-9][0-9]{0,18}$
       responses:
-        "400": {$ref: "#/components/responses/BadRequest"}
-        "401": {$ref: "#/components/responses/Unauthorized"}
-        "403": {$ref: "#/components/responses/Forbidden"}
-        "503": {$ref: "#/components/responses/SourceUnavailable"}
-        "200":
-          description: "Список дисциплин"
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/SourceUnavailable'
+        '200':
+          description: Список дисциплин
           headers:
             X-Next-Cursor:
-              description: "ID для after_id следующей страницы; отсутствует на последней странице"
-              schema: {type: string}
+              description: ID для after_id следующей страницы; отсутствует на последней странице
+              schema:
+                type: string
           content:
             application/json:
               schema:
                 type: array
-                items: {$ref: "#/components/schemas/DictionaryItem"}
-
+                items:
+                  $ref: '#/components/schemas/DictionaryItem'
   /api/v1/dictionaries/teachers:
     get:
-      tags: [Dictionaries]
+      tags:
+      - Dictionaries
       operationId: listTeachers
-      summary: "Преподаватели"
+      summary: Преподаватели
       responses:
-        "401": {$ref: "#/components/responses/Unauthorized"}
-        "403": {$ref: "#/components/responses/Forbidden"}
-        "503": {$ref: "#/components/responses/SourceUnavailable"}
-        "200":
-          description: "Список преподавателей"
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/SourceUnavailable'
+        '200':
+          description: Список преподавателей
           content:
             application/json:
               schema:
                 type: array
-                items: {$ref: "#/components/schemas/DictionaryItem"}
-
+                items:
+                  $ref: '#/components/schemas/DictionaryItem'
   /api/v1/dictionaries/rooms:
     get:
-      tags: [Dictionaries]
+      tags:
+      - Dictionaries
       operationId: listRooms
-      summary: "Аудитории"
+      summary: Аудитории
       responses:
-        "401": {$ref: "#/components/responses/Unauthorized"}
-        "403": {$ref: "#/components/responses/Forbidden"}
-        "503": {$ref: "#/components/responses/SourceUnavailable"}
-        "200":
-          description: "Список аудиторий"
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/SourceUnavailable'
+        '200':
+          description: Список аудиторий
           content:
             application/json:
               schema:
                 type: array
-                items: {$ref: "#/components/schemas/DictionaryItem"}
-
+                items:
+                  $ref: '#/components/schemas/DictionaryItem'
   /api/v1/dictionaries/grading-scales:
     get:
-      tags: [Dictionaries]
+      tags:
+      - Dictionaries
       operationId: listGradingScales
-      summary: "Шаблоны шкал оценивания"
-      description: |
-        Read-only каталог шаблонов сохраняется для выбора шкалы. Операции CRUD
+      summary: Шаблоны шкал оценивания
+      description: 'Read-only каталог шаблонов сохраняется для выбора шкалы. Операции CRUD
+
         относятся к /api/v1/grading-scales; схемы offerings доступны только в resource API.
+
         Каталог может использовать общий сервис шаблонов, но не становится CRUD-справочником.
+
         Methodist/admin изменяют локальные шаблоны через resource API, без права
+
         записи в dictionaries или изменения мастер-правил Тандема. Права управления
+
         схемами offerings и настройками БРС требуют согласования.
+
+        '
       responses:
-        "401": {$ref: "#/components/responses/Unauthorized"}
-        "403": {$ref: "#/components/responses/Forbidden"}
-        "503": {$ref: "#/components/responses/SourceUnavailable"}
-        "200":
-          description: "Список шкал"
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/SourceUnavailable'
+        '200':
+          description: Список шкал
           content:
             application/json:
               schema:
                 type: array
-                items: {$ref: "#/components/schemas/GradingScale"}
-
+                items:
+                  $ref: '#/components/schemas/GradingScale'
   /health:
     get:
-      tags: [System]
+      tags:
+      - System
       operationId: health
       security: []
-      summary: "Проверка живости процесса"
+      summary: Проверка живости процесса
       responses:
-        "200":
-          description: "OK"
+        '200':
+          description: OK
           content:
             application/json:
               schema:
                 type: object
                 properties:
-                  status: {type: string, example: ok}
-                  version: {type: string}
-
+                  status:
+                    type: string
+                    example: ok
+                  version:
+                    type: string
   /ready:
     get:
-      tags: [System]
+      tags:
+      - System
       operationId: ready
       security: []
-      summary: "Готовность зависимостей — БД ЛКС, БД Тандема, Redis, шина"
+      summary: Готовность зависимостей — БД ЛКС, БД Тандема, Redis, шина
       responses:
-        "200":
-          description: "Готов"
+        '200':
+          description: Готов
           content:
             application/json:
               schema:
                 type: object
                 properties:
-                  status: {type: string, example: ok}
+                  status:
+                    type: string
+                    example: ok
                   checks:
                     type: object
-                    additionalProperties: {type: string}
-        "503":
-          description: "Зависимость недоступна"
-
+                    additionalProperties:
+                      type: string
+        '503':
+          description: Зависимость недоступна
   /api/v1/journal/offerings/{offering_id}/attendance-basis:
     put:
       tags:
@@ -1483,7 +1920,6 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-
   /api/v1/grading-scales/{scale_id}:
     get:
       tags:
@@ -1664,7 +2100,6 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-
   /api/v1/grading-scales/{scale_id}/archive:
     post:
       tags:
@@ -1725,7 +2160,6 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-
   /api/v1/journal/offerings/{offering_id}/grading-scheme:
     get:
       tags:
@@ -1979,7 +2413,6 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-
   /api/v1/journal/offerings/{offering_id}/grading-scheme/unlink:
     post:
       tags:
@@ -2036,7 +2469,6 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-
   /api/v1/journal/offerings/{offering_id}/grading-scheme/submit:
     post:
       tags:
@@ -2107,7 +2539,6 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-
   /api/v1/journal/offerings/{offering_id}/grading-scheme/approve:
     post:
       tags:
@@ -2178,7 +2609,6 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-
   /api/v1/journal/offerings/{offering_id}/grading-scheme/return:
     post:
       tags:
@@ -2249,7 +2679,6 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-
   /api/v1/journal/offerings/{offering_id}/grading-scheme/apply:
     post:
       tags:
@@ -2320,103 +2749,387 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-
+  /api/v1/statements/{statement_id}/excel:
+    get:
+      tags:
+      - Statements
+      summary: Скачать ведомость в Excel
+      description: Проверить актуальные права и выдать технический шаблон XLSX.
+      operationId: download_statement_excel_api_v1_statements__statement_id__excel_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: statement_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      responses:
+        '200':
+          description: Бинарный XLSX
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+  /api/v1/statements/{statement_id}/refresh-rating:
+    post:
+      tags:
+      - Statements
+      summary: Явно обновить рейтинг ведомости
+      description: Запросить применимый расчёт без фоновой подмены сохранённых итогов.
+      operationId: refresh_statement_rating_api_v1_statements__statement_id__refresh_rating_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: statement_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatementMutation'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatementResponse'
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+  /api/v1/statements/{statement_id}/submit:
+    post:
+      tags:
+      - Statements
+      summary: Зафиксировать ведомость
+      description: Отделить фиксацию от подписи и закрытия.
+      operationId: submit_statement_api_v1_statements__statement_id__submit_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: statement_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatementMutation'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatementResponse'
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+  /api/v1/statements/{statement_id}/sign:
+    post:
+      tags:
+      - Statements
+      summary: Подписать ведомость через согласованный адаптер
+      description: Применить подпись либо явно обозначенный stub без закрытия.
+      operationId: sign_statement_api_v1_statements__statement_id__sign_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: statement_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatementMutation'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatementResponse'
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
 components:
   securitySchemes:
     bearerAuth:
       type: http
       scheme: bearer
       bearerFormat: JWT
-
   parameters:
     IdempotencyKey:
       name: Idempotency-Key
       in: header
       required: false
-      description: "UUID запроса для идемпотентности массовых операций"
-      schema: {type: string, format: uuid}
+      description: UUID запроса для идемпотентности массовых операций
+      schema:
+        type: string
+        format: uuid
     IfMatch:
       name: If-Match
       in: header
       required: true
-      description: "Текущий ETag ресурса"
-      schema: {type: string}
+      description: Текущий ETag ресурса
+      schema:
+        type: string
     OfferingId:
       name: offering_id
       in: path
       required: true
-      description: "Идентификатор дисциплины в периоде"
-      schema: {type: string, format: uuid}
-
+      description: Идентификатор дисциплины в периоде
+      schema:
+        type: string
+        format: uuid
   responses:
     BadRequest:
-      description: "Некорректный запрос"
+      description: Некорректный запрос
       content:
         application/problem+json:
-          schema: {$ref: "#/components/schemas/Problem"}
+          schema:
+            $ref: '#/components/schemas/Problem'
     Unauthorized:
-      description: "Требуется аутентификация"
+      description: Требуется аутентификация
       content:
         application/problem+json:
-          schema: {$ref: "#/components/schemas/Problem"}
+          schema:
+            $ref: '#/components/schemas/Problem'
     Forbidden:
-      description: "Недостаточно прав"
+      description: Недостаточно прав
       content:
         application/problem+json:
-          schema: {$ref: "#/components/schemas/Problem"}
+          schema:
+            $ref: '#/components/schemas/Problem'
     NotFound:
-      description: "Ресурс не найден"
+      description: Ресурс не найден
       content:
         application/problem+json:
-          schema: {$ref: "#/components/schemas/Problem"}
+          schema:
+            $ref: '#/components/schemas/Problem'
     Conflict:
-      description: "Конфликт состояния: дубль, закрытая ведомость"
+      description: 'Конфликт состояния: дубль, закрытая ведомость'
       content:
         application/problem+json:
-          schema: {$ref: "#/components/schemas/Problem"}
+          schema:
+            $ref: '#/components/schemas/Problem'
     PreconditionFailed:
-      description: "Устаревший ETag, ресурс изменён другим пользователем"
+      description: Устаревший ETag, ресурс изменён другим пользователем
       content:
         application/problem+json:
-          schema: {$ref: "#/components/schemas/Problem"}
+          schema:
+            $ref: '#/components/schemas/Problem'
     UnprocessableEntity:
-      description: "Нарушено бизнес-правило"
+      description: Нарушено бизнес-правило
       content:
         application/problem+json:
-          schema: {$ref: "#/components/schemas/Problem"}
+          schema:
+            $ref: '#/components/schemas/Problem'
     SourceUnavailable:
-      description: "Источник данных недоступен и снимок отсутствует"
+      description: Источник данных недоступен и снимок отсутствует
       content:
         application/problem+json:
-          schema: {$ref: "#/components/schemas/Problem"}
-
+          schema:
+            $ref: '#/components/schemas/Problem'
   schemas:
     Problem:
       type: object
-      required: [type, title, status, code]
+      required:
+      - type
+      - title
+      - status
+      - code
       properties:
-        type: {type: string, example: "https://api.lks.local/errors/validation"}
-        title: {type: string, example: "Ошибка валидации"}
-        status: {type: integer, example: 422}
+        type:
+          type: string
+          example: https://api.lks.local/errors/validation
+        title:
+          type: string
+          example: Ошибка валидации
+        status:
+          type: integer
+          example: 422
         code:
           type: string
           example: schedule_source_unavailable
-          description: "Машиночитаемый код ошибки"
-        detail: {type: string}
-        instance: {type: string}
-        trace_id: {type: string}
+          description: Машиночитаемый код ошибки
+        detail:
+          type: string
+        instance:
+          type: string
+        trace_id:
+          type: string
         errors:
           type: array
           items:
             type: object
             properties:
-              field: {type: string}
-              message: {type: string}
-              code: {type: string}
+              field:
+                type: string
+              message:
+                type: string
+              code:
+                type: string
         checks:
           type: object
-          additionalProperties: {type: string}
-
+          additionalProperties:
+            type: string
     PageMeta:
       properties:
         next_cursor:
@@ -2437,7 +3150,6 @@ components:
           default: 50
       type: object
       title: PageMeta
-
     ScheduleEntry:
       properties:
         id:
@@ -2516,7 +3228,6 @@ components:
       - pair_number
       title: ScheduleEntry
       description: Занятие расписания — read-only проекция источника.
-
     SourceStatus:
       properties:
         mode:
@@ -2590,128 +3301,240 @@ components:
       - pairs
       title: BellSchedule
       description: Набор уникальных интервалов пар из опубликованного расписания ЛКС.
-
     Offering:
       type: object
       properties:
-        id: {type: string, format: uuid}
-        discipline: {$ref: "#/components/schemas/Ref"}
-        group: {$ref: "#/components/schemas/Ref"}
-        teacher: {$ref: "#/components/schemas/Ref"}
-        period: {$ref: "#/components/schemas/Ref"}
-        hours_total: {type: integer}
-        grading_scale_id: {type: string, format: uuid}
-
+        id:
+          type: string
+          format: uuid
+        discipline:
+          $ref: '#/components/schemas/Ref'
+        group:
+          $ref: '#/components/schemas/Ref'
+        teacher:
+          $ref: '#/components/schemas/Ref'
+        period:
+          $ref: '#/components/schemas/Ref'
+        hours_total:
+          type: integer
+        grading_scale_id:
+          type: string
+          format: uuid
     Lesson:
       type: object
       properties:
-        id: {type: string, format: uuid}
-        offering_id: {type: string, format: uuid}
+        id:
+          type: string
+          format: uuid
+        offering_id:
+          type: string
+          format: uuid
         schedule_entry_external_id:
           type: string
           nullable: true
-          description: "Идентификатор занятия в источнике расписания"
-        date: {type: string, format: date}
-        pair_number: {type: integer}
-        lesson_type: {type: string, enum: [lecture, practice, lab, seminar, exam, consultation]}
-        topic: {type: string, nullable: true}
-        homework: {type: string, nullable: true}
+          description: Идентификатор занятия в источнике расписания
+        date:
+          type: string
+          format: date
+        pair_number:
+          type: integer
+        lesson_type:
+          type: string
+          enum:
+          - lecture
+          - practice
+          - lab
+          - seminar
+          - exam
+          - consultation
+        topic:
+          type: string
+          nullable: true
+        homework:
+          type: string
+          nullable: true
         extra:
           type: boolean
-          description: "true, если занятие вне расписания"
+          description: true, если занятие вне расписания
         closed:
           type: boolean
-          description: "true, если ведомость закрыта и правки запрещены"
-        etag: {type: string}
-
+          description: true, если ведомость закрыта и правки запрещены
+        etag:
+          type: string
     LessonCreate:
       type: object
-      required: [date, pair_number, lesson_type]
+      required:
+      - date
+      - pair_number
+      - lesson_type
       properties:
-        schedule_entry_external_id: {type: string, nullable: true}
-        date: {type: string, format: date}
-        pair_number: {type: integer, minimum: 1, maximum: 10}
-        lesson_type: {type: string, enum: [lecture, practice, lab, seminar, exam, consultation]}
-        topic: {type: string, maxLength: 500}
-        homework: {type: string, maxLength: 5000}
+        schedule_entry_external_id:
+          type: string
+          nullable: true
+        date:
+          type: string
+          format: date
+        pair_number:
+          type: integer
+          minimum: 1
+          maximum: 10
+        lesson_type:
+          type: string
+          enum:
+          - lecture
+          - practice
+          - lab
+          - seminar
+          - exam
+          - consultation
+        topic:
+          type: string
+          maxLength: 500
+        homework:
+          type: string
+          maxLength: 5000
         comment:
           type: string
           maxLength: 2000
-          description: "Непустое обоснование обязательно при отсутствии внешнего ID пары"
-        extra: {type: boolean, default: false}
-
+          description: Непустое обоснование обязательно при отсутствии внешнего ID пары
+        extra:
+          type: boolean
+          default: false
     Grade:
       type: object
       properties:
-        id: {type: string, format: uuid}
-        offering_id: {type: string, format: uuid}
-        lesson_id: {type: string, format: uuid, nullable: true}
-        student: {$ref: "#/components/schemas/Ref"}
-        value: {type: string, example: "5"}
+        id:
+          type: string
+          format: uuid
+        offering_id:
+          type: string
+          format: uuid
+        lesson_id:
+          type: string
+          format: uuid
+          nullable: true
+        student:
+          $ref: '#/components/schemas/Ref'
+        value:
+          type: string
+          example: '5'
         grade_type:
           type: string
-          enum: [current, control, credit, exam, coursework]
+          enum:
+          - current
+          - control
+          - credit
+          - exam
+          - coursework
         weight:
           type: number
           example: 1.0
-          description: "Вес для расчёта БРС"
-        comment: {type: string, nullable: true}
-        created_at: {type: string, format: date-time}
-        updated_at: {type: string, format: date-time}
-        etag: {type: string}
-
+          description: Вес для расчёта БРС
+        comment:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        etag:
+          type: string
     GradeBulkRequest:
       type: object
-      required: [items]
+      required:
+      - items
       properties:
         items:
           type: array
           maxItems: 500
           items:
             type: object
-            required: [student_id, value, grade_type]
+            required:
+            - student_id
+            - value
+            - grade_type
             properties:
-              student_id: {type: string, format: uuid}
-              lesson_id: {type: string, format: uuid, nullable: true}
-              value: {type: string, maxLength: 10}
-              grade_type: {type: string, enum: [current, control, credit, exam, coursework]}
-              weight: {type: number, default: 1.0}
-              comment: {type: string, maxLength: 500}
-
+              student_id:
+                type: string
+                format: uuid
+              lesson_id:
+                type: string
+                format: uuid
+                nullable: true
+              value:
+                type: string
+                maxLength: 10
+              grade_type:
+                type: string
+                enum:
+                - current
+                - control
+                - credit
+                - exam
+                - coursework
+              weight:
+                type: number
+                default: 1.0
+              comment:
+                type: string
+                maxLength: 500
     AttendanceBulkRequest:
       type: object
-      required: [lesson_id, items]
+      required:
+      - lesson_id
+      - items
       properties:
-        lesson_id: {type: string, format: uuid}
+        lesson_id:
+          type: string
+          format: uuid
         items:
           type: array
           maxItems: 200
           items:
             type: object
-            required: [student_id]
+            required:
+            - student_id
             properties:
-              student_id: {type: string, format: uuid}
+              student_id:
+                type: string
+                format: uuid
               status:
                 type: string
-                enum: [present, absent, late, excused, sick]
+                enum:
+                - present
+                - absent
+                - late
+                - excused
+                - sick
                 default: absent
-
     BulkResult:
       type: object
       properties:
-        applied: {type: integer, default: 0}
-        created: {type: integer, default: 0}
-        updated: {type: integer, default: 0}
-        skipped: {type: integer, default: 0}
+        applied:
+          type: integer
+          default: 0
+        created:
+          type: integer
+          default: 0
+        updated:
+          type: integer
+          default: 0
+        skipped:
+          type: integer
+          default: 0
         errors:
           type: array
           items:
             type: object
             properties:
-              index: {type: integer}
-              code: {type: string}
-              message: {type: string}
-
+              index:
+                type: integer
+              code:
+                type: string
+              message:
+                type: string
     StudentSummary:
       properties:
         student:
@@ -2863,61 +3686,111 @@ components:
       description: Сводка без чужих строк и неописанных полей групповых агрегатов.
     GradingScale:
       type: object
-      required: [id, name, values]
+      required:
+      - id
+      - name
+      - values
       properties:
-        id: {type: string, format: uuid}
-        name: {type: string, example: "Пятибалльная", pattern: '^[^\u0000]*$'}
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          example: Пятибалльная
+          pattern: ^[^\u0000]*$
         values:
           type: array
-          items: {type: string, example: "5", pattern: '^[^\u0000]*$'}
+          items:
+            type: string
+            example: '5'
+            pattern: ^[^\u0000]*$
         pass_value:
           anyOf:
-            - {type: string, pattern: '^[^\u0000]*$'}
-            - {type: "null"}
+          - type: string
+            pattern: ^[^\u0000]*$
+          - type: 'null'
         brs_thresholds:
           anyOf:
-            - type: array
-              items:
-                type: object
-                required: [min_points, grade]
-                properties:
-                  min_points: {type: number}
-                  grade: {type: string, pattern: '^[^\u0000]*$'}
-            - {type: "null"}
-
+          - type: array
+            items:
+              type: object
+              required:
+              - min_points
+              - grade
+              properties:
+                min_points:
+                  type: number
+                grade:
+                  type: string
+                  pattern: ^[^\u0000]*$
+          - type: 'null'
     Statement:
       type: object
-      description: |
-        Прежняя форма локального представления; внешняя идентичность, виды, версии и
+      description: 'Прежняя форма локального представления; внешняя идентичность, виды, версии и
+
         соответствие статусов Тандему требуют согласования. formed не означает генерацию PDF,
+
         signed не заменяет закрытие учебным офисом. До уточнения контракт не задаёт
+
         полную машину переходов фиксации, подписи/stub и закрытия.
+
+        '
       properties:
-        id: {type: string, format: uuid}
-        offering_id: {type: string, format: uuid}
-        period: {$ref: "#/components/schemas/Ref"}
-        version: {type: integer}
-        status: {type: string, enum: [draft, formed, closed, signed]}
+        id:
+          type: string
+          format: uuid
+        offering_id:
+          type: string
+          format: uuid
+        period:
+          $ref: '#/components/schemas/Ref'
+        version:
+          type: integer
+        status:
+          type: string
+          enum:
+          - draft
+          - formed
+          - closed
+          - signed
         rows:
           type: array
           items:
             type: object
             properties:
-              student: {$ref: "#/components/schemas/Ref"}
-              grade: {type: string, nullable: true}
-              points: {type: number, nullable: true}
-        formed_at: {type: string, format: date-time}
-        closed_at: {type: string, format: date-time, nullable: true}
-        pdf_url: {type: string, nullable: true}
-
+              student:
+                $ref: '#/components/schemas/Ref'
+              grade:
+                type: string
+                nullable: true
+              points:
+                type: number
+                nullable: true
+        formed_at:
+          type: string
+          format: date-time
+        closed_at:
+          type: string
+          format: date-time
+          nullable: true
+        pdf_url:
+          type: string
+          nullable: true
     StatementCreate:
       type: object
-      required: [offering_id, period_id]
+      required:
+      - offering_id
+      - period_id
       properties:
-        offering_id: {type: string, format: uuid}
-        period_id: {type: string, format: uuid}
-        include_students_without_grades: {type: boolean, default: true}
-
+        offering_id:
+          type: string
+          format: uuid
+        period_id:
+          type: string
+          format: uuid
+        include_students_without_grades:
+          type: boolean
+          default: true
     AuditRecord:
       properties:
         id:
@@ -2972,28 +3845,31 @@ components:
       - created_at
       title: AuditRecord
       description: Публичная запись истории без изменения сохранённого аудита.
-
     DictionaryItem:
       type: object
-      required: [id, name, source_system]
+      required:
+      - id
+      - name
+      - source_system
       properties:
         id:
           type: string
-          description: "Исходный положительный bigint Тандема строкой; UUID допустим для демо-источника."
-          pattern: '^(?:[1-9][0-9]{0,18}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$'
+          description: Исходный положительный bigint Тандема строкой; UUID допустим для демо-источника.
+          pattern: ^(?:[1-9][0-9]{0,18}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$
         code:
           type: string
-          description: "Код источника; для дисциплин — user_code или number при пустом user_code. Без значения поле опускается."
-        name: {type: string}
-        source_system: {type: string, example: tandem}
+          description: Код источника; для дисциплин — user_code или number при пустом user_code. Без значения поле
+            опускается.
+        name:
+          type: string
+        source_system:
+          type: string
+          example: tandem
         extra:
           type: object
-          description: >-
-            Дополнительные поля источника. Для groups: short_title, archived;
-            для teachers: role_guid, removal_date; для rooms: number, building_id.
-            Архивные группы и уволенные преподаватели в Т5.1 не фильтруются.
+          description: 'Дополнительные поля источника. Для groups: short_title, archived; для teachers: role_guid,
+            removal_date; для rooms: number, building_id. Архивные группы и уволенные преподаватели в Т5.1 не фильтруются.'
           additionalProperties: true
-
     Ref:
       properties:
         id:
@@ -3008,8 +3884,6 @@ components:
       - id
       - name
       title: Ref
-
-
     SourceInfo:
       properties:
         system:
@@ -3031,7 +3905,6 @@ components:
       type: object
       title: SourceInfo
       description: Сведения об источнике и времени чтения записи расписания.
-
     ScheduleList:
       properties:
         items:
@@ -3047,7 +3920,6 @@ components:
       type: object
       title: ScheduleList
       description: Страница занятий расписания с метаданными пагинации.
-
     ScheduleDay:
       properties:
         date:
@@ -3065,7 +3937,6 @@ components:
       - items
       title: ScheduleDay
       description: Занятия одного дня в текущей странице расписания.
-
     ScheduleByDay:
       properties:
         items:
@@ -3081,7 +3952,6 @@ components:
       - meta
       title: ScheduleByDay
       description: Страница расписания с группировкой занятий по дням.
-
     RoomBusyInterval:
       properties:
         pair_number:
@@ -3112,7 +3982,6 @@ components:
       - pair_number
       title: RoomBusyInterval
       description: Занятый интервал аудитории из подтверждённого занятия.
-
     RoomOccupancy:
       properties:
         date:
@@ -4125,3 +4994,284 @@ components:
       - msg
       - type
       title: ValidationError
+    StatementImport:
+      properties:
+        source_guid:
+          type: string
+          format: uuid
+          title: Source Guid
+        revision:
+          type: integer
+          minimum: 1.0
+          title: Revision
+      additionalProperties: false
+      type: object
+      required:
+      - source_guid
+      - revision
+      title: StatementImport
+      description: Ссылка на уже существующую мастер-ведомость.
+    StatementListItem:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        source_guid:
+          type: string
+          format: uuid
+          title: Source Guid
+        offering_id:
+          type: string
+          format: uuid
+          title: Offering Id
+        period_id:
+          type: string
+          format: uuid
+          title: Period Id
+        source_status:
+          type: string
+          title: Source Status
+        kind:
+          type: string
+          enum:
+          - regular
+          - individual
+          - exam_sheet
+          - retake_1
+          - retake_2
+          - academic_difference
+          title: Kind
+        version:
+          type: integer
+          title: Version
+        number:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Number
+      type: object
+      required:
+      - id
+      - source_guid
+      - offering_id
+      - period_id
+      - source_status
+      - kind
+      - version
+      - number
+      title: StatementListItem
+      description: Метаданные ведомости в разрешённой области чтения.
+    StatementMutation:
+      properties:
+        revision:
+          type: integer
+          minimum: 1.0
+          title: Revision
+        values:
+          additionalProperties:
+            anyOf:
+            - type: string
+            - type: 'null'
+          type: object
+          maxProperties: 1000
+          title: Values
+      additionalProperties: false
+      type: object
+      required:
+      - revision
+      title: StatementMutation
+      description: Ожидаемая предметная версия и значения для согласованного адаптера.
+    StatementPage:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/StatementListItem'
+          type: array
+          title: Items
+        total:
+          type: integer
+          title: Total
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+      type: object
+      required:
+      - items
+      - total
+      title: StatementPage
+      description: Страница с подсчётом только разрешённых ведомостей.
+    StatementResponse:
+      properties:
+        source_guid:
+          type: string
+          format: uuid
+          title: Source Guid
+        offering_id:
+          type: string
+          format: uuid
+          title: Offering Id
+        period_id:
+          type: string
+          format: uuid
+          title: Period Id
+        kind:
+          type: string
+          enum:
+          - regular
+          - individual
+          - exam_sheet
+          - retake_1
+          - retake_2
+          - academic_difference
+          title: Kind
+        source_status:
+          type: string
+          maxLength: 64
+          minLength: 1
+          title: Source Status
+        version:
+          type: integer
+          minimum: 1.0
+          title: Version
+        number:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Number
+        discipline:
+          type: string
+          maxLength: 500
+          minLength: 1
+          title: Discipline
+        period:
+          type: string
+          maxLength: 500
+          minLength: 1
+          title: Period
+        rows:
+          items:
+            $ref: '#/components/schemas/StatementRow'
+          type: array
+          maxItems: 10000
+          title: Rows
+        formed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Formed At
+        fixed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Fixed At
+        signed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Signed At
+        signature_stub:
+          type: boolean
+          title: Signature Stub
+          default: false
+        signed_by:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Signed By
+        closed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Closed At
+        template_id:
+          type: string
+          maxLength: 128
+          minLength: 1
+          title: Template Id
+          default: technical_v1
+        id:
+          type: string
+          format: uuid
+          title: Id
+        imported_at:
+          type: string
+          format: date-time
+          title: Imported At
+      additionalProperties: false
+      type: object
+      required:
+      - source_guid
+      - offering_id
+      - period_id
+      - kind
+      - source_status
+      - version
+      - discipline
+      - period
+      - rows
+      - id
+      - imported_at
+      title: StatementResponse
+      description: Карточка сохранённой ведомости с локальным идентификатором.
+    StatementRow:
+      properties:
+        source_slot_id:
+          type: string
+          maxLength: 64
+          minLength: 1
+          title: Source Slot Id
+        student_id:
+          type: string
+          format: uuid
+          title: Student Id
+        group_id:
+          type: string
+          maxLength: 64
+          minLength: 1
+          title: Group Id
+        student_name:
+          type: string
+          maxLength: 500
+          minLength: 1
+          title: Student Name
+        current_rating:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Current Rating
+        final_mark:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Final Mark
+        total:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Total
+        admitted:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Admitted
+      additionalProperties: false
+      type: object
+      required:
+      - source_slot_id
+      - student_id
+      - group_id
+      - student_name
+      title: StatementRow
+      description: Сохранённый результат студента без локального пересчёта БРС.

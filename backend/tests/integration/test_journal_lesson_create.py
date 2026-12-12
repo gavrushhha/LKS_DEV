@@ -123,7 +123,7 @@ async def test_concurrent_lesson_create_writes_only_one_row(journal_postgres):
         assert len(lessons) == 1 and lessons[0].schedule_entry_external_id == "source-1"
 
 
-async def test_create_checks_latest_statement_in_offering_period(journal_postgres):
+async def test_create_preserves_closed_period_across_statements(journal_postgres):
     sessions, offering = journal_postgres
     async with sessions.begin() as session:
         session.add_all(
@@ -135,7 +135,9 @@ async def test_create_checks_latest_statement_in_offering_period(journal_postgre
             )
         )
     async with sessions.begin() as session:
-        await JournalRepository(session).create_lesson(make_lesson(offering))
+        with pytest.raises(ApiError) as error:
+            await JournalRepository(session).create_lesson(make_lesson(offering))
+        assert (error.value.status_code, error.value.code) == (403, "statement_closed")
         session.add(
             Statement(
                 offering_id=offering.id, period_id=offering.period_id, version=3, status="signed", rows=[]
@@ -144,7 +146,7 @@ async def test_create_checks_latest_statement_in_offering_period(journal_postgre
     async with sessions.begin() as session:
         with pytest.raises(ApiError) as error:
             await JournalRepository(session).create_lesson(make_lesson(offering, pair_number=2))
-        assert (error.value.status_code, error.value.code) == (409, "statement_closed")
+        assert (error.value.status_code, error.value.code) == (403, "statement_closed")
 
 
 def assert_problem(response, status, code):
@@ -214,7 +216,7 @@ async def test_post_lesson_checks_schedule_and_commits_audit(client, journal_pos
 
     source.reset_mock()
     source.fetch_entry.side_effect = ConnectionError
-    assert_problem(await client.post(url, json=scheduled), 409, "statement_closed")
+    assert_problem(await client.post(url, json=scheduled), 403, "statement_closed")
     source.fetch_entry.assert_not_awaited()
 
 

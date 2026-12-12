@@ -61,7 +61,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
     config = Config(str(BACKEND / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND / "migrations"))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["20261212_01"]
+    assert scripts.get_heads() == ["20261212_02"]
 
     first = load_revision("20261127_01_schedule_snapshot.py")
     second = load_revision("7b44e6b809df_add_grading_scales.py")
@@ -72,6 +72,8 @@ def test_migrations_create_expected_columns_and_are_reversible():
     seventh = load_revision("20261206_03_attendance_idempotency.py")
     eighth = load_revision("20261208_01_tandem_outbox.py")
     ninth = load_revision("20261212_01_grading_rules.py")
+    tenth = load_revision("20261212_02_statement_projection.py")
+    assert tenth.down_revision == ninth.revision
     assert ninth.down_revision == eighth.revision
     assert eighth.down_revision == seventh.revision
     assert seventh.down_revision == sixth.revision
@@ -131,6 +133,9 @@ def test_migrations_create_expected_columns_and_are_reversible():
             expected_columns = set(model.__table__.columns.keys())
             if model is Attendance:
                 expected_columns.remove("absence_valid")
+            if model is Statement:
+                # На этом шаге проверяется историческая схема до расширения проекции.
+                expected_columns -= set(tenth._COLUMNS) | {"signature_stub"}
             assert columns == expected_columns
             pk = set(inspector.get_pk_constraint(model.__tablename__)["constrained_columns"])
             assert pk == {column.name for column in model.__table__.primary_key.columns}
@@ -179,9 +184,16 @@ def test_migrations_create_expected_columns_and_are_reversible():
             if column["name"] == "absence_valid"
         )
         assert not absence_valid["nullable"]
+        with Operations.context(context):
+            tenth.upgrade()
+        assert {c["name"] for c in inspect(connection).get_columns("statement")} == set(
+            Statement.__table__.columns.keys()
+        )
+        assert "statement_event" in inspect(connection).get_table_names()
         assert "tandem_outbox" in inspect(connection).get_table_names()
         assert "attendance_bulk_request" in inspect(connection).get_table_names()
         with Operations.context(context):
+            tenth.downgrade()
             ninth.downgrade()
             eighth.downgrade()
             seventh.downgrade()

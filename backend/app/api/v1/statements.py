@@ -1,29 +1,166 @@
-"""Ведомости (ТЗ, раздел 7)."""
+"""API электронных ведомостей и выгрузок сохранённых данных."""
 
-from fastapi import APIRouter
+from typing import Annotated, Any
+from uuid import UUID
 
-router = APIRouter(prefix="/statements", tags=["Statements"])
+from fastapi import APIRouter, Query
+from starlette.responses import Response
+
+from app.core.deps import CurrentUser
+from app.core.statement_deps import StatementServiceDep
+from app.schemas.statements import (
+    StatementImport,
+    StatementMutation,
+    StatementPage,
+    StatementResponse,
+)
+from app.services.statement_export import PDF_MEDIA, XLSX_MEDIA
+
+_ERRORS: dict[int | str, dict[str, Any]] = {
+    status: {
+        "content": {"application/problem+json": {"schema": {"$ref": "#/components/schemas/Problem"}}},
+        "description": description,
+    }
+    for status, description in {
+        400: "Некорректные параметры",
+        401: "Требуется аутентификация",
+        403: "Нет доступа",
+        404: "Ведомость не найдена",
+        409: "Конфликт состояния или версии",
+        503: "Не настроена обязательная зависимость или политика",
+    }.items()
+}
+router = APIRouter(prefix="/statements", tags=["Statements"], responses=_ERRORS)
 
 
-@router.post("", status_code=201, summary="Сформировать ведомость")
-async def create_statement() -> dict[str, object]:
-    """TODO(T12.2)."""
-    raise NotImplementedError
+@router.get("", response_model=StatementPage, summary="Получить доступные ведомости")
+async def list_statements(
+    user: CurrentUser,
+    service: StatementServiceDep,
+    source_status: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
+    cursor: UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> StatementPage:
+    """Получить страницу только после проверки области каждой ведомости."""
+    return await service.page(user, source_status, cursor, limit)
 
 
-@router.get("/{statement_id}", summary="Получить ведомость")
-async def get_statement(statement_id: str) -> dict[str, object]:
-    """TODO(T12.1)."""
-    raise NotImplementedError(statement_id)
+@router.post(
+    "",
+    status_code=201,
+    response_model=StatementResponse,
+    summary="Подготовить представление ведомости источника",
+)
+async def create_statement(
+    data: StatementImport, user: CurrentUser, service: StatementServiceDep
+) -> StatementResponse:
+    """Импортировать по внешнему GUID без создания мастер-ведомости в ЛКС."""
+    return await service.prepare(user, data)
 
 
-@router.get("/{statement_id}/pdf", summary="Скачать ведомость в PDF")
-async def download_statement_pdf(statement_id: str) -> bytes:
-    """TODO(T12.3)."""
-    raise NotImplementedError(statement_id)
+@router.get("/{statement_id}", response_model=StatementResponse, summary="Получить ведомость")
+async def get_statement(
+    statement_id: UUID, user: CurrentUser, service: StatementServiceDep
+) -> StatementResponse:
+    """Получить сохранённые строки выбранной ведомости."""
+    return await service.get(user, statement_id)
 
 
-@router.post("/{statement_id}/close", summary="Закрыть ведомость")
-async def close_statement(statement_id: str) -> dict[str, object]:
-    """TODO(T12.4): блокировка правок, событие statement.closed."""
-    raise NotImplementedError(statement_id)
+@router.get(
+    "/{statement_id}/pdf",
+    response_class=Response,
+    responses={
+        200: {
+            "description": "Бинарный PDF",
+            "content": {PDF_MEDIA: {"schema": {"type": "string", "format": "binary"}}},
+        }
+    },
+    summary="Скачать ведомость в PDF",
+)
+async def download_statement_pdf(
+    statement_id: UUID, user: CurrentUser, service: StatementServiceDep
+) -> Response:
+    """Проверить актуальные права и выдать PDF с кириллицей."""
+    return Response(
+        await service.export(user, statement_id, "pdf"),
+        media_type=PDF_MEDIA,
+        headers={
+            "Content-Disposition": f'attachment; filename="statement-{statement_id}.pdf"',
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
+@router.get(
+    "/{statement_id}/excel",
+    response_class=Response,
+    responses={
+        200: {
+            "description": "Бинарный XLSX",
+            "content": {XLSX_MEDIA: {"schema": {"type": "string", "format": "binary"}}},
+        }
+    },
+    summary="Скачать ведомость в Excel",
+)
+async def download_statement_excel(
+    statement_id: UUID, user: CurrentUser, service: StatementServiceDep
+) -> Response:
+    """Проверить актуальные права и выдать технический шаблон XLSX."""
+    return Response(
+        await service.export(user, statement_id, "xlsx"),
+        media_type=XLSX_MEDIA,
+        headers={
+            "Content-Disposition": f'attachment; filename="statement-{statement_id}.xlsx"',
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
+@router.patch(
+    "/{statement_id}", response_model=StatementResponse, summary="Заполнить разрешённые поля ведомости"
+)
+async def fill_statement(
+    statement_id: UUID, data: StatementMutation, user: CurrentUser, service: StatementServiceDep
+) -> StatementResponse:
+    """Применить поля только через согласованную политику."""
+    return await service.mutate(user, statement_id, "fill", data)
+
+
+@router.post(
+    "/{statement_id}/refresh-rating",
+    response_model=StatementResponse,
+    summary="Явно обновить рейтинг ведомости",
+)
+async def refresh_statement_rating(
+    statement_id: UUID, data: StatementMutation, user: CurrentUser, service: StatementServiceDep
+) -> StatementResponse:
+    """Запросить применимый расчёт без фоновой подмены сохранённых итогов."""
+    return await service.mutate(user, statement_id, "refresh_rating", data)
+
+
+@router.post("/{statement_id}/submit", response_model=StatementResponse, summary="Зафиксировать ведомость")
+async def submit_statement(
+    statement_id: UUID, data: StatementMutation, user: CurrentUser, service: StatementServiceDep
+) -> StatementResponse:
+    """Отделить фиксацию от подписи и закрытия."""
+    return await service.mutate(user, statement_id, "submit", data)
+
+
+@router.post(
+    "/{statement_id}/sign",
+    response_model=StatementResponse,
+    summary="Подписать ведомость через согласованный адаптер",
+)
+async def sign_statement(
+    statement_id: UUID, data: StatementMutation, user: CurrentUser, service: StatementServiceDep
+) -> StatementResponse:
+    """Применить подпись либо явно обозначенный stub без закрытия."""
+    return await service.mutate(user, statement_id, "sign", data)
+
+
+@router.post("/{statement_id}/close", response_model=StatementResponse, summary="Закрыть ведомость")
+async def close_statement(
+    statement_id: UUID, data: StatementMutation, user: CurrentUser, service: StatementServiceDep
+) -> StatementResponse:
+    """Проверить роль и согласованные условия закрытия под блокировкой дисциплины."""
+    return await service.mutate(user, statement_id, "close", data)

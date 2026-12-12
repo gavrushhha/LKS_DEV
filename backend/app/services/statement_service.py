@@ -1,0 +1,186 @@
+"""Серверная область чтения и операции над электронной ведомостью."""
+
+import asyncio
+from hashlib import sha256
+from uuid import UUID
+
+from pydantic import ValidationError
+
+from app.core.deps import User, grade_actor_id
+from app.core.errors import ApiError
+from app.integrations.access import AccessClient
+from app.integrations.statement_contracts import (
+    StatementFiles,
+    StatementPolicy,
+    StatementRating,
+    StatementSource,
+)
+from app.models.journal import Offering
+from app.repositories.statement_repository import StatementRepository, statement_snapshot
+from app.schemas.statements import (
+    RATING_KINDS,
+    SourceStatement,
+    StatementAction,
+    StatementImport,
+    StatementListItem,
+    StatementMutation,
+    StatementPage,
+    StatementResponse,
+)
+from app.services.statement_export import render_statement
+
+
+def require_statement_role(user: User, *, write: bool = False) -> None:
+    """Проверить наличие самостоятельной роли ведомостей по матрице."""
+    roles = {"teacher", "methodist", "admin"} | (set() if write else {"curator"})
+    if not set(user.roles) & roles:
+        raise ApiError(403, "insufficient_scope", "Нет прав на ведомости")
+
+
+class StatementService:
+    """Операции ведомостей с авторизацией до подсчёта, пагинации и файлов."""
+
+    def __init__(
+        self,
+        repository: StatementRepository,
+        access: AccessClient,
+        source: StatementSource,
+        policy: StatementPolicy,
+        rating: StatementRating,
+        files: StatementFiles,
+    ) -> None:
+        """Принять из DI репозиторий и заменяемые внешние контракты."""
+        self._repository, self._access, self._source = repository, access, source
+        self._policy, self._rating, self._files = policy, rating, files
+
+    async def _authorize(
+        self, user: User, snapshot: SourceStatement, offering: Offering, *, write: bool = False
+    ) -> None:
+        require_statement_role(user, write=write)
+        roles = set(user.roles)
+        privileged = bool(roles & {"methodist", "admin"})
+        own = "teacher" in roles and user.id == str(offering.teacher_id)
+        groups = {row.group_id for row in snapshot.rows} | {offering.group_id}
+        curator = "curator" in roles and groups <= set(user.schedule_group_ids)
+        # Частичное совпадение группы не открывает общую ведомость других групп.
+        if not privileged and not own and (write or not curator):
+            raise ApiError(403, "insufficient_scope", "Нет доступа к ведомости")
+        action = "write" if write else "read"
+        if not await self._access.has_access(user.id, "offering", str(offering.id), action):
+            raise ApiError(403, "insufficient_scope", "Нет доступа к дисциплине")
+        for group in sorted(groups):
+            if not await self._access.has_access(user.id, "group", group, action):
+                raise ApiError(403, "insufficient_scope", "Нет доступа к группе ведомости")
+
+    async def get(self, user: User, statement_id: UUID) -> StatementResponse:
+        """Прочитать сохранённую карточку без зависимости от текущего расчёта БРС."""
+        require_statement_role(user)
+        async with self._repository.session.begin():
+            record = await self._repository.get(statement_id)
+            snapshot = statement_snapshot(record)
+            offering = await self._repository.offering(record.offering_id)
+            await self._authorize(user, snapshot, offering)
+            return snapshot
+
+    async def page(
+        self, user: User, source_status: str | None, cursor: UUID | None, limit: int
+    ) -> StatementPage:
+        """Отфильтровать права на сервере до total и стабильной пагинации по UUID."""
+        require_statement_role(user)
+        allowed = []
+        async with self._repository.session.begin():
+            for record in await self._repository.candidates(source_status):
+                snapshot = statement_snapshot(record)
+                offering = await self._repository.offering(record.offering_id)
+                try:
+                    await self._authorize(user, snapshot, offering)
+                except ApiError as exc:
+                    if exc.status_code != 403:
+                        raise
+                else:
+                    allowed.append(snapshot)
+        candidates = [s for s in allowed if cursor is None or s.id.int > cursor.int]
+        page = candidates[:limit]
+        return StatementPage(
+            items=[StatementListItem.model_validate(s.model_dump()) for s in page],
+            total=len(allowed),
+            next_cursor=str(page[-1].id) if len(candidates) > limit else None,
+        )
+
+    async def prepare(self, user: User, request: StatementImport) -> StatementResponse:
+        """Импортировать существующую ведомость без обратной отправки через шину."""
+        require_statement_role(user, write=True)
+        grade_actor_id(user)
+        snapshot = await self._source.get(request.source_guid)
+        if snapshot.source_guid != request.source_guid or snapshot.version != request.revision:
+            raise ApiError(409, "statement_revision_conflict", "Идентичность или версия источника изменилась")
+        async with self._repository.session.begin():
+            offering = await self._repository.offering(snapshot.offering_id, lock=True)
+            if offering.period_id != snapshot.period_id:
+                raise ApiError(
+                    409, "statement_period_conflict", "Период источника не совпадает с дисциплиной"
+                )
+            await self._authorize(user, snapshot, offering, write=True)
+            record = await self._repository.save(snapshot, grade_actor_id(user), imported=True)
+            return statement_snapshot(record)
+
+    async def mutate(
+        self, user: User, statement_id: UUID, action: StatementAction, request: StatementMutation
+    ) -> StatementResponse:
+        """Разделить заполнение, рейтинг, фиксацию, подпись и закрытие без выдуманного графа."""
+        require_statement_role(user, write=True)
+        async with self._repository.session.begin():
+            record = await self._repository.get(statement_id)
+            offering = await self._repository.offering(record.offering_id, lock=True)
+            # Повторное чтение после ожидания общей блокировки видит новый статус.
+            record = await self._repository.get(statement_id)
+            current = SourceStatement.model_validate(
+                statement_snapshot(record).model_dump(exclude={"id", "imported_at"})
+            )
+            await self._authorize(user, current, offering, write=True)
+            if action == "close" and not set(user.roles) & {"methodist", "admin"}:
+                raise ApiError(403, "insufficient_scope", "Нет прав на закрытие ведомости")
+            if current.closed_at is not None or record.status == "closed":
+                raise ApiError(403, "statement_closed", "Ведомость закрыта")
+            if request.revision != current.version:
+                raise ApiError(409, "statement_revision_conflict", "Версия ведомости изменилась")
+            # Неизвестные зона методиста и состояния остаются решением внешней политики.
+            decision = await self._policy.apply(user, current, action, request)
+            snapshot = decision.snapshot
+            if action == "refresh_rating":
+                if current.kind not in RATING_KINDS:
+                    raise ApiError(
+                        409, "statement_rating_not_applicable", "Этот вид не учитывает текущий рейтинг"
+                    )
+                snapshot = await self._rating.refresh(snapshot)
+            if (snapshot.source_guid, snapshot.offering_id, snapshot.period_id, snapshot.version) != (
+                current.source_guid,
+                current.offering_id,
+                current.period_id,
+                current.version,
+            ):
+                raise ApiError(503, "statement_policy_invalid", "Адаптер изменил идентичность или версию")
+            try:
+                snapshot = SourceStatement.model_validate(snapshot.model_dump())
+            except ValidationError as exc:
+                raise ApiError(503, "statement_policy_invalid", "Адаптер вернул некорректные данные") from exc
+            if action != "close" and snapshot.closed_at != current.closed_at:
+                raise ApiError(503, "statement_policy_invalid", "Закрытие требует отдельного действия")
+            if action == "close" and (snapshot.closed_at is None or current.fixed_at is None):
+                raise ApiError(503, "statement_policy_invalid", "Закрытие требует фиксации преподавателем")
+            await self._authorize(user, snapshot, offering, write=True)
+            saved = await self._repository.save(
+                snapshot, grade_actor_id(user), imported=False, event_type=decision.event_type
+            )
+            return statement_snapshot(saved)
+
+    async def export(self, user: User, statement_id: UUID, extension: str) -> bytes:
+        """Авторизовать каждую бинарную выдачу и отрендерить сохранённые данные."""
+        snapshot = await self.get(user, statement_id)
+        content, media_type = await asyncio.to_thread(render_statement, snapshot, extension)
+        await self._files.put(
+            f"statements/{snapshot.id}/{snapshot.version}/{sha256(content).hexdigest()}.{extension}",
+            content,
+            media_type,
+        )
+        return content
