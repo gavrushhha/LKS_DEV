@@ -1,6 +1,10 @@
 """Проверка локального шаблона и очереди Тандема в тестовой PostgreSQL."""
 
+import asyncio
 import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 from sqlalchemy import text
@@ -11,6 +15,7 @@ from app.repositories.grading_scale_repository import GradingScaleRepository
 from app.schemas.dictionaries import GradingScaleCreate
 
 pytestmark = pytest.mark.integration
+BACKEND = Path(__file__).resolve().parents[2]
 
 
 async def test_local_scale_not_sent_to_tandem() -> None:
@@ -21,6 +26,13 @@ async def test_local_scale_not_sent_to_tandem() -> None:
     url = make_url(dsn)
     if url.drivername != "postgresql+asyncpg" or not (url.database or "").endswith("_test"):
         pytest.fail("Разрешена только отдельная PostgreSQL база с именем *_test")
+    await asyncio.to_thread(
+        subprocess.run,
+        [sys.executable, "-m", "alembic", "upgrade", "head"],
+        cwd=BACKEND,
+        env=os.environ | {"APP_ENV": "dev", "LKS_DB_DSN": dsn},
+        check=True,
+    )
     engine = create_async_engine(dsn)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     scale_id = None
