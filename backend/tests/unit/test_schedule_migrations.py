@@ -10,6 +10,7 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect, text
 
 from app.models.base import Base
+from app.models.gradebook import GradebookEntry, RetakeHistory, TranscriptSnapshot
 from app.models.grading_scale import GradingScale
 from app.models.journal import Attendance, AuditRecord, Grade, Lesson, Offering, Statement
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleRoom, ScheduleTeacher
@@ -61,7 +62,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
     config = Config(str(BACKEND / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND / "migrations"))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["20261212_01"]
+    assert scripts.get_heads() == ["20261213_01"]
 
     first = load_revision("20261127_01_schedule_snapshot.py")
     second = load_revision("7b44e6b809df_add_grading_scales.py")
@@ -72,6 +73,8 @@ def test_migrations_create_expected_columns_and_are_reversible():
     seventh = load_revision("20261206_03_attendance_idempotency.py")
     eighth = load_revision("20261208_01_tandem_outbox.py")
     ninth = load_revision("20261212_01_grading_rules.py")
+    tenth = load_revision("20261213_01_gradebook.py")
+    assert tenth.down_revision == ninth.revision
     assert ninth.down_revision == eighth.revision
     assert eighth.down_revision == seventh.revision
     assert seventh.down_revision == sixth.revision
@@ -170,6 +173,13 @@ def test_migrations_create_expected_columns_and_are_reversible():
             seventh.upgrade()
             eighth.upgrade()
             ninth.upgrade()
+            tenth.upgrade()
+        for model in (GradebookEntry, RetakeHistory, TranscriptSnapshot):
+            inspector = inspect(connection)
+            columns = {column["name"] for column in inspector.get_columns(model.__tablename__)}
+            assert columns == set(model.__table__.columns.keys())
+            keys = inspector.get_unique_constraints(model.__tablename__)
+            assert ["source", "external_id"] in [key["column_names"] for key in keys]
         assert {"grading_rule_snapshot", "grading_student_source"} <= set(
             inspect(connection).get_table_names()
         )
@@ -182,12 +192,16 @@ def test_migrations_create_expected_columns_and_are_reversible():
         assert "tandem_outbox" in inspect(connection).get_table_names()
         assert "attendance_bulk_request" in inspect(connection).get_table_names()
         with Operations.context(context):
+            tenth.downgrade()
             ninth.downgrade()
             eighth.downgrade()
             seventh.downgrade()
         assert "tandem_outbox" not in inspect(connection).get_table_names()
         assert "grading_rule_snapshot" not in inspect(connection).get_table_names()
         assert "grading_student_source" not in inspect(connection).get_table_names()
+        assert not {"gradebook_entry", "transcript_snapshot", "retake_history"} & set(
+            inspect(connection).get_table_names()
+        )
         assert "absence_valid" not in {
             column["name"] for column in inspect(connection).get_columns("attendance")
         }
