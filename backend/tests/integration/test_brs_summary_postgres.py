@@ -185,7 +185,7 @@ async def test_default_di_returns_calculated_200_for_both_variants(client, prepa
     assert row["avg"] == 5 and row["grades_count"] == 2
     assert row["risk"] is None and row["risk_status"] == "unknown"
     assert row["calculation_status"] == "partial"
-    assert "absence_basis_unconfirmed" in row["risk_reasons"]
+    assert "absence_basis_unavailable" in row["risk_reasons"]
     assert row["rule_revision"] == prepared.imported.revision
     assert set(prepared.source.calls) == {
         JOURNAL_SQL,
@@ -327,7 +327,7 @@ async def test_foreign_source_student_group_is_rejected(client, prepared):
 
 
 @pytest.mark.parametrize("script", [WEIGHTED_SCRIPT, AVERAGE_SCRIPT])
-async def test_empty_current_journal_keeps_student_and_unknown_policy(client, prepared, script):
+async def test_empty_current_journal_keeps_student_and_explicit_risk(client, prepared, script):
     """Не исключать студента без оценок и не выдавать неизвестный риск за false."""
     prepared.source.rows[SETTINGS_SQL][0]["script_hash"] = script
     async with prepared.world.sessions.begin() as session:
@@ -348,5 +348,9 @@ async def test_empty_current_journal_keeps_student_and_unknown_policy(client, pr
     assert response.status_code == 200 and len(response.json()["students"]) == 1
     row = response.json()["students"][0]
     assert row["brs_points"] == (0 if script == WEIGHTED_SCRIPT else None)
-    assert row["risk"] is None and row["risk_status"] == "unknown"
-    assert "absence_basis_unconfirmed" in row["risk_reasons"]
+    if script == WEIGHTED_SCRIPT:
+        assert row["risk"] is True and row["risk_status"] == "known"
+        assert row["risk_below_admission"] is True
+    else:
+        assert row["risk"] is None and row["risk_status"] == "unknown" and row["source_allowed"] is None
+        assert set(row["risk_reasons"]) == {"empty_average", "absence_basis_unavailable"}

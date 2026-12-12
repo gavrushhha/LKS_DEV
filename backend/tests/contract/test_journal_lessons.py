@@ -117,7 +117,7 @@ async def test_list_lessons_filters_and_order(repository, date_from, date_to, id
 
 @pytest.mark.parametrize(
     ("status", "expected"),
-    [(None, False), ("draft", False), ("formed", False), ("closed", True), ("signed", True)],
+    [(None, False), ("draft", False), ("formed", True), ("closed", True), ("signed", True)],
 )
 async def test_list_lessons_uses_latest_statement_in_offering_period(repository, session, status, expected):
     versions = [(OFFERING_ID, uuid4(), 99, "closed"), (OTHER_OFFERING_ID, PERIOD_ID, 99, "closed")]

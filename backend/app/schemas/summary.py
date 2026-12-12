@@ -14,7 +14,23 @@ RiskReason = Literal[
     "absence_denominator_zero",
     "admission_policy_unconfirmed",
     "empty_average_policy_unconfirmed",
+    "absence_basis_unavailable",
+    "attendance_marks_missing",
+    "no_completed_lessons",
+    "empty_average",
 ]
+
+
+class RiskAttendanceBasis(BaseModel):
+    """Подтверждённые счётчики и неизвестные части основания бизнес-риска."""
+
+    model_config = ConfigDict(extra="forbid")
+    numerator: int
+    confirmed_denominator: int
+    unknown_lessons: int
+    unmarked_lessons: int
+    revisions: list[str]
+    provenance: list[str]
 
 
 class StudentSummary(BaseModel):
@@ -31,20 +47,24 @@ class StudentSummary(BaseModel):
     risk: bool | None = Field(
         description=(
             "Трёхзначный OR условий допуска и пропусков. null означает unknown только вместе "
-            "с risk_status и risk_reasons. Множество занятий, N/D, обработка отметок, "
-            "уважительных причин и D=0 для бизнес-ветки пропусков ещё не согласованы."
+            "с risk_status и risk_reasons. Учитываются подтверждённые завершённые обязательные "
+            "занятия без отменённых/уважительных пропусков; неизвестные факты не равны false."
         )
     )
-    risk_status: Literal["known", "unknown"] = "known"
-    risk_reasons: list[RiskReason] = Field(default_factory=list)
-    calculation_status: Literal["calculated", "partial"] = "calculated"
-    source_allowed: bool | None = None
-    script_hash: str | None = None
-    rule_revision: str | None = None
-    rule_imported_at: datetime | None = None
+    risk_status: Literal["known", "unknown"]
+    risk_reasons: list[RiskReason]
+    calculation_status: Literal["calculated", "partial"]
+    source_allowed: bool | None
+    script_hash: str
+    rule_revision: str
+    rule_imported_at: datetime
     module_ratings: dict[str, float | None] = Field(default_factory=dict)
     attendance_points: float | None = None
     attendance_percent: float | None = None
+    risk_policy_version: str
+    risk_below_admission: bool | None
+    risk_absence_excess: bool | None
+    risk_basis: RiskAttendanceBasis
 
     @model_validator(mode="after")
     def validate_unknown_risk(self) -> "StudentSummary":
@@ -53,6 +73,8 @@ class StudentSummary(BaseModel):
             raise ValueError("Для неизвестного риска нужны явное состояние и причина")
         if self.risk is not None and self.risk_status != "known":
             raise ValueError("Достоверный риск должен иметь состояние known")
+        if self.risk is None and self.calculation_status != "partial":
+            raise ValueError("Неизвестный риск требует частичного результата")
         return self
 
 

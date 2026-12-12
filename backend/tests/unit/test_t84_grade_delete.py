@@ -92,7 +92,7 @@ async def test_delete_closed_statement_is_forbidden() -> None:
     ("roles", "reason", "allowed"),
     [
         (("teacher",), "Длинная причина", False),
-        (("methodist",), "Да!", True),
+        (("methodist",), "Причина удаления", True),
         (("methodist",), "Длинная причина", True),
     ],
 )
@@ -150,10 +150,12 @@ async def test_delete_returns_204_with_synthetic_identity(client: AsyncClient) -
     app.dependency_overrides[get_journal_service] = lambda: service
     try:
         grade_id = uuid4()
-        response = await client.delete(f"/api/v1/journal/grades/{grade_id}", params={"reason": "Да!"})
+        response = await client.delete(
+            f"/api/v1/journal/grades/{grade_id}", params={"reason": "Причина удаления"}
+        )
         assert response.status_code == 204
         assert response.content == b""
-        service.delete_grade.assert_awaited_once_with(grade_id, user, "Да!")
+        service.delete_grade.assert_awaited_once_with(grade_id, user, "Причина удаления")
     finally:
         app.dependency_overrides.pop(get_current_user, None)
         app.dependency_overrides.pop(get_journal_service, None)
@@ -233,7 +235,7 @@ def test_delete_openapi_matches_reason_contract() -> None:
     operation = app.openapi()["paths"]["/api/v1/journal/grades/{grade_id}"]["delete"]
     reason = next(p for p in operation["parameters"] if p["name"] == "reason")
     assert reason["in"] == "query" and reason["required"] is True
-    assert reason["schema"]["minLength"] == 3 and reason["schema"]["maxLength"] == 300
+    assert reason["schema"]["minLength"] == 10 and reason["schema"]["maxLength"] == 300
     assert "204" in operation["responses"]
 
 

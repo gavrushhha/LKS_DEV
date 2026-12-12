@@ -1,6 +1,7 @@
 """Проверки предлагаемого GET шкал и границы защищённой сводки."""
 
 from copy import deepcopy
+from datetime import UTC, datetime
 
 import pytest
 from pydantic import ValidationError
@@ -40,5 +41,22 @@ def test_risk_cannot_silently_change_known_state(risk):
             absences=0,
             lates=0,
             risk=risk,
+            risk_reasons=[],
+            calculation_status="partial" if risk is None else "calculated",
+            source_allowed=None,
+            script_hash="synthetic",
+            rule_revision="synthetic",
+            rule_imported_at=datetime.now(UTC),
+            risk_policy_version="synthetic",
+            risk_below_admission=None,
+            risk_absence_excess=False,
+            risk_basis={
+                "numerator": 0,
+                "confirmed_denominator": 1,
+                "unknown_lessons": 0,
+                "unmarked_lessons": 0,
+                "revisions": ["synthetic"],
+                "provenance": ["synthetic"],
+            },
             risk_status="known" if risk is None else "unknown",
         )

@@ -1,4 +1,4 @@
-"""Доменные правила журнала (ТЗ, 6.2). Реализация — T8/T11."""
+"""Сроки, состояние и условия изменения записей журнала."""
 
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -18,6 +18,18 @@ def is_grade_in_scale(value: str, values: list[str]) -> bool:
 def within_edit_window(lesson_date: date, today: date) -> bool:
     """Правка разрешена в течение 30 дней после даты занятия."""
     return (today - lesson_date) <= timedelta(days=EDIT_WINDOW_DAYS)
+
+
+def within_grade_edit_window(created_at: datetime, now: datetime, lesson_date: date | None) -> bool:
+    """Отсчитать срок от занятия либо точного времени создания оценки без занятия."""
+    if lesson_date is not None:
+        return within_edit_window(lesson_date, now.date())
+    return now - created_at <= timedelta(days=EDIT_WINDOW_DAYS)
+
+
+def statement_is_locked(status: str | None) -> bool:
+    """Разрешить изменение только до появления ведомости или в явном локальном черновике."""
+    return status is not None and status != "draft"
 
 
 def comment_required(

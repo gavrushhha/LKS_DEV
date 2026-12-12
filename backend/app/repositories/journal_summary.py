@@ -6,7 +6,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.grading_rules import GradingStudentSource
+from app.models.grading_rules import GradingAttendanceBasis, GradingStudentSource
 from app.models.grading_scale import GradingScale as GradingScaleModel
 from app.models.journal import Attendance, Grade, JournalStudent, Lesson, Offering
 from app.repositories.grading_rules import CheckedRules, GradingRuleRepository
@@ -27,6 +27,7 @@ class SummaryInputs:
     whole_group: bool
     rules: CheckedRules | None = None
     student_links: tuple[GradingStudentSource, ...] = ()
+    attendance_basis: tuple[GradingAttendanceBasis, ...] = ()
 
 
 class JournalSummaryRepository:
@@ -109,6 +110,16 @@ class JournalSummaryRepository:
                 )
             ).all()
         )
+        attendance_basis = tuple(
+            (
+                await self._session.scalars(
+                    select(GradingAttendanceBasis).where(
+                        GradingAttendanceBasis.offering_id == offering_id,
+                        GradingAttendanceBasis.student_id.in_(visible),
+                    )
+                )
+            ).all()
+        )
         return SummaryInputs(
             offering_id,
             GradingScale.model_validate(scale) if scale else None,
@@ -119,4 +130,5 @@ class JournalSummaryRepository:
             whole_group,
             rules,
             links,
+            attendance_basis,
         )

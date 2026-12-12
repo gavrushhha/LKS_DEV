@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.core.errors import ApiError
 from app.core.grading_scale_deps import get_grading_scale_service
 from app.main import app
+from app.models.grading_management import GradingScaleVersion
 from app.models.grading_scale import GradingScale as GradingScaleModel
 from app.repositories.grading_scale_repository import GradingScaleRepository
 from app.schemas.dictionaries import GradingScale, GradingScaleCreate
@@ -56,6 +57,7 @@ async def test_repository_reads_orm_model_with_schema_translate_map() -> None:
         "sqlite:///:memory:", execution_options={"schema_translate_map": {"education": None}}
     )
     GradingScaleModel.__table__.create(engine)
+    GradingScaleVersion.__table__.create(engine)
     scale_id = UUID("9167180b-d48f-4a43-8c7d-34f1ff25c7ee")
     with Session(engine) as db:
         db.add(

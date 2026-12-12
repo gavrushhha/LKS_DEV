@@ -19,7 +19,8 @@ from app.domain.rules import (
     grade_etag,
     is_grade_in_scale,
     is_grade_lower,
-    within_edit_window,
+    statement_is_locked,
+    within_grade_edit_window,
 )
 from app.integrations.access import AccessClient
 from app.models.base import Base
@@ -36,6 +37,7 @@ from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, Sc
 from app.repositories.bulk_idempotency import reserve_bulk_request
 from app.repositories.dictionary_read import dictionary_ids_by_guid
 from app.repositories.journal_audit import snapshot_grade
+from app.repositories.statement_state import require_writable_statement
 from app.schemas.common import Ref
 from app.schemas.journal import BulkError, BulkResult, GradeBulkItem, OfferingResponse
 
@@ -86,6 +88,7 @@ class LessonForUpdate:
     lesson: Lesson
     offering: Offering
     closed: bool
+    statement_status: str | None = None
 
 
 @cache
@@ -109,7 +112,7 @@ def _offering_closed() -> ColumnElement[bool]:
         .limit(1)
         .scalar_subquery()
     )
-    return func.coalesce(latest_status.in_(("closed", "signed")), False)
+    return func.coalesce(latest_status != "draft", False)
 
 
 class JournalRepository:
@@ -235,15 +238,23 @@ class JournalRepository:
         if lesson is None:
             return None
         # Отдельный запрос видит ведомость, зафиксированную во время ожидания блокировки.
-        return LessonForUpdate(lesson, offering, await self._is_offering_closed(offering.id))
+        status = await self._read_statement_status(offering)
+        return LessonForUpdate(lesson, offering, statement_is_locked(status), status)
 
-    async def _is_offering_closed(self, offering_id: UUID) -> bool:
-        statement = select(_offering_closed()).select_from(Offering).where(Offering.id == offering_id)
-        return bool(await self._session.scalar(statement))
+    async def _read_statement_status(self, offering: Offering) -> str | None:
+        return await self._session.scalar(
+            select(Statement.status)
+            .where(Statement.offering_id == offering.id, Statement.period_id == offering.period_id)
+            .order_by(Statement.version.desc())
+            .limit(1)
+        )
 
     async def require_open_offering(self, offering_id: UUID) -> None:
-        if await self._is_offering_closed(offering_id):
-            raise ApiError(409, "statement_closed", "Ведомость закрыта")
+        offering = await self._session.scalar(
+            select(Offering).where(Offering.id == offering_id).execution_options(populate_existing=True)
+        )
+        if offering is not None:
+            require_writable_statement(await self._read_statement_status(offering), closed_status=409)
 
     async def create_lesson(self, lesson: Lesson) -> None:
         """Проверить и добавить занятие в транзакции вызывающего кода."""
@@ -356,7 +367,10 @@ class JournalRepository:
         if offering_id is None:
             raise ApiError(404, "grade_not_found", "Оценка не найдена")
         offering = await self._session.scalar(
-            select(Offering).where(Offering.id == offering_id).with_for_update()
+            select(Offering)
+            .where(Offering.id == offering_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         grade = await self._session.scalar(
             select(Grade)
@@ -379,8 +393,7 @@ class JournalRepository:
             .order_by(Statement.version.desc())
             .limit(1)
         )
-        if status in {"closed", "signed"}:
-            raise ApiError(403, "statement_closed", "Ведомость закрыта")
+        require_writable_statement(status)
         scale = (
             await self._session.get(GradingScale, offering.grading_scale_id)
             if offering.grading_scale_id
@@ -391,15 +404,17 @@ class JournalRepository:
         if not is_grade_in_scale(value, scale.values):
             raise ApiError(422, "business_rule_violation", "Оценка не входит в шкалу")
         now = datetime.now(UTC)
+        lesson_date = None
         if grade.lesson_id is not None:
             lesson = await self._session.get(Lesson, grade.lesson_id)
             if lesson is None or lesson.offering_id != offering_id:
                 raise ApiError(503, "lesson_unavailable", "Занятие оценки недоступно")
-            if not within_edit_window(lesson.date, now.date()):
-                if "methodist" not in roles:
-                    raise ApiError(403, "edit_window_expired", "Правка доступна только методисту")
-                if len((comment or "").strip()) < MIN_COMMENT_LENGTH:
-                    raise ApiError(422, "business_rule_violation", "Нужен комментарий не короче 10 символов")
+            lesson_date = lesson.date
+        if not within_grade_edit_window(grade.created_at, now, lesson_date):
+            if not roles & {"methodist", "admin"}:
+                raise ApiError(403, "edit_window_expired", "Правка доступна только методисту")
+            if not (comment or "").strip():
+                raise ApiError(422, "business_rule_violation", "Для поздней правки нужен комментарий")
         try:
             lowering = is_grade_lower(grade.value, value, scale.values, scale.pass_value)
         except ValueError as exc:
@@ -437,7 +452,10 @@ class JournalRepository:
         if offering_id is None:
             raise ApiError(404, "grade_not_found", "Оценка не найдена")
         offering = await self._session.scalar(
-            select(Offering).where(Offering.id == offering_id).with_for_update()
+            select(Offering)
+            .where(Offering.id == offering_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         grade = await self._session.scalar(
             select(Grade)
@@ -447,7 +465,9 @@ class JournalRepository:
         if offering is None or grade is None:
             raise ApiError(404, "grade_not_found", "Оценка не найдена")
         roles = set(actor_roles)
-        if "methodist" not in roles and not ("teacher" in roles and actor_id == offering.teacher_id):
+        if not roles & {"methodist", "admin"} and not (
+            "teacher" in roles and actor_id == offering.teacher_id
+        ):
             raise ApiError(403, "insufficient_scope", "Нет прав на дисциплину")
         status = await self._session.scalar(
             select(Statement.status)
@@ -455,16 +475,17 @@ class JournalRepository:
             .order_by(Statement.version.desc())
             .limit(1)
         )
-        if status in {"closed", "signed"}:
-            raise ApiError(403, "statement_closed", "Ведомость закрыта")
+        require_writable_statement(status)
         now = datetime.now(UTC)
+        lesson_date = None
         if grade.lesson_id is not None:
             lesson = await self._session.get(Lesson, grade.lesson_id)
             if lesson is None or lesson.offering_id != offering_id:
                 raise ApiError(503, "lesson_unavailable", "Занятие оценки недоступно")
-            if not within_edit_window(lesson.date, now.date()):
-                if "methodist" not in roles:
-                    raise ApiError(403, "edit_window_expired", "Удаление доступно только методисту")
+            lesson_date = lesson.date
+        if not within_grade_edit_window(grade.created_at, now, lesson_date):
+            if not roles & {"methodist", "admin"}:
+                raise ApiError(403, "edit_window_expired", "Удаление доступно только методисту")
         before = snapshot_grade(grade, group_id=offering.group_id)
         grade.deleted_at = now
         grade.updated_at = max(now, grade.updated_at + timedelta(microseconds=1))
@@ -497,7 +518,10 @@ class JournalRepository:
         """Сохранить результат и допустимые оценки в одной транзакции."""
         async with self._session.begin():
             offering = await self._session.scalar(
-                select(Offering).where(Offering.id == offering_id).with_for_update()
+                select(Offering)
+                .where(Offering.id == offering_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
             )
             if offering is None:
                 raise ApiError(404, "offering_not_found", "Дисциплина не найдена")
@@ -511,6 +535,13 @@ class JournalRepository:
                 for kind, identifier in (("offering", str(offering.id)), ("group", offering.group_id)):
                     if not await self._access.has_access(str(actor_id), kind, identifier, "write"):
                         raise ApiError(403, "insufficient_scope", "Нет доступа к дисциплине или группе")
+            latest_status = await self._session.scalar(
+                select(Statement.status)
+                .where(Statement.offering_id == offering_id, Statement.period_id == offering.period_id)
+                .order_by(Statement.version.desc())
+                .limit(1)
+            )
+            require_writable_statement(latest_status)
             record = None
             if key is not None:
                 record, reserved = await reserve_bulk_request(
@@ -518,14 +549,6 @@ class JournalRepository:
                 )
                 if not reserved:
                     return BulkResult.model_validate(record.result)
-            latest_status = await self._session.scalar(
-                select(Statement.status)
-                .where(Statement.offering_id == offering_id, Statement.period_id == offering.period_id)
-                .order_by(Statement.version.desc())
-                .limit(1)
-            )
-            if latest_status in {"closed", "signed"}:
-                raise ApiError(403, "statement_closed", "Ведомость закрыта")
             scale = (
                 await self._session.get(GradingScale, offering.grading_scale_id)
                 if offering.grading_scale_id is not None
@@ -600,8 +623,10 @@ class JournalRepository:
                     ):
                         result.skipped += 1
                         continue
-                    if lesson is not None and not within_edit_window(lesson.date, now.date()):
-                        if "methodist" not in actor_roles:
+                    if not within_grade_edit_window(
+                        existing.created_at, now, lesson.date if lesson is not None else None
+                    ):
+                        if not set(actor_roles) & {"methodist", "admin"}:
                             result.errors.append(
                                 BulkError(
                                     index=index,
@@ -610,12 +635,12 @@ class JournalRepository:
                                 )
                             )
                             continue
-                        if len((item.comment or "").strip()) < MIN_COMMENT_LENGTH:
+                        if not (item.comment or "").strip():
                             result.errors.append(
                                 BulkError(
                                     index=index,
                                     code="comment_required",
-                                    message="Нужен комментарий не короче 10 символов",
+                                    message="Для поздней правки нужен комментарий",
                                 )
                             )
                             continue

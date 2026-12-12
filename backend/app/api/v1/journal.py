@@ -5,6 +5,7 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from pydantic import BeforeValidator
 
 from app.core.access_deps import AccessClientDep
 from app.core.deps import CurrentUser, User, grade_actor_id
@@ -152,7 +153,10 @@ async def create_lesson(
     "/lessons/{lesson_id}",
     operation_id="patchLesson",
     summary="Изменить занятие — тема, тип, домашнее задание",
-    description="Правка возможна в течение 30 дней после даты занятия, далее только methodist.",
+    description=(
+        "Правка возможна в течение 30 дней после даты занятия, далее methodist/admin с объяснением. "
+        "Фиксация, подпись и закрытие блокируют правки."
+    ),
     response_model=LessonResponse,
     response_description="Обновлённое занятие",
     responses={
@@ -294,7 +298,7 @@ async def patch_grade(
 
 async def require_grade_delete_access(grade_id: UUID, user: CurrentUser) -> User:
     """Проверить роль и подтверждённый идентификатор автора удаления."""
-    if not set(user.roles) & {"teacher", "methodist"}:
+    if not set(user.roles) & {"teacher", "methodist", "admin"}:
         raise ApiError(403, "insufficient_scope", "Нет прав на удаление оценки")
     grade_actor_id(user)
     return user
@@ -311,7 +315,17 @@ async def delete_grade(
     grade_id: UUID,
     actor: Annotated[User, Depends(require_grade_delete_access)],
     service: JournalServiceDep,
-    reason: Annotated[str, Query(min_length=3, max_length=300, pattern=r"^[^\x00]*$")],
+    reason: Annotated[
+        str,
+        BeforeValidator(str.strip),
+        Query(
+            min_length=10,
+            max_length=300,
+            pattern=r"^[^\x00]*$",
+            json_schema_extra={"pattern": r"^[^\u0000]*$"},
+            description="Причина после trim: 10–300 символов, без NUL",
+        ),
+    ],
 ) -> None:
     """Мягко удалить оценку и сохранить причину в аудите."""
     await service.delete_grade(grade_id, actor, reason)
@@ -361,8 +375,10 @@ async def bulk_upsert_attendance(
     description=(
         "Рассчитать текущие показатели по проверенным правилам Тандема и текущим локальным "
         "оценкам/посещаемости после серверного ограничения области. Неизвестный risk возвращается "
-        "как null с явными risk_status/risk_reasons; это предложение уточнения DTO, "
-        "а не согласование бизнес-правила. Отсутствующие или несовместимые правила дают отдельную ошибку 503."
+        "как null с явными risk_status/risk_reasons и происхождением основания. Применяется локальная "
+        "политика владельца требований: weighted минимум 3.0, average минимум 3, пропуски строго >25%. "
+        "GET не обновляет сохранённый рейтинг ведомости. Неполные данные не превращаются в false; "
+        "отсутствующие или несовместимые правила дают отдельную ошибку 503."
     ),
     responses={
         **_READ_ERRORS,

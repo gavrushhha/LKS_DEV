@@ -55,6 +55,8 @@ class GradingRules(BaseModel):
     grade_scale: Literal["SCALE_2", "SCALE_5"]
     coefficients: JournalCoefficients
     events: tuple[RuleEvent, ...]
+    origin: Literal["tandem_import", "local_draft", "local_approved"] = "tandem_import"
+    local_revision_id: UUID | None = None
 
     @model_validator(mode="after")
     def validate_mapping(self) -> "GradingRules":
@@ -94,7 +96,7 @@ class CurrentRating:
     attendance_percent: float | None
     absence_fraction: float | None
     marks_count: int
-    source_allowed: bool
+    source_allowed: bool | None
     below_admission: bool | None
 
 
@@ -170,7 +172,7 @@ def current_rating(rules: GradingRules, marks: tuple[Mark, ...]) -> CurrentRatin
             None,
             fraction,
             len(grades),
-            average is not None and average >= 3,
+            average >= 3 if average is not None else None,
             average < 3 if average is not None else None,
         )
     actions: dict[str, float] = {}

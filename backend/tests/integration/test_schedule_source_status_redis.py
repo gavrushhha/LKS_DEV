@@ -12,6 +12,7 @@ from redis.asyncio import Redis
 from app.api.v1 import schedule as schedule_api
 from app.core import schedule_source_status_store
 from app.core.config import settings
+from app.core.deps import User, get_current_user
 from app.core.schedule_cache import ScheduleCache
 from app.core.schedule_deps import get_schedule_service
 from app.core.schedule_source_status_store import RedisScheduleSourceStatusStore
@@ -30,6 +31,9 @@ pytestmark = [
 async def test_read_status_and_ignore_delayed_failure(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setitem(
+        app.dependency_overrides, get_current_user, lambda: User("1", "operator", ("operator", "methodist"))
+    )
     key = f"test:schedule:source-status:{uuid4()}"
     monkeypatch.setattr(settings, "tandem_mode", "replica")
     monkeypatch.setattr(schedule_source_status_store, "SOURCE_STATUS_KEY", key)
@@ -65,7 +69,7 @@ async def test_read_status_and_ignore_delayed_failure(
             payload = initial.json()
             assert payload["lag_seconds"] == 600
             assert payload["is_stale"] is False
-            assert payload["last_error"] is None
+            assert "last_error" not in payload
 
             await store.record_failure(now - timedelta(seconds=1), "Запоздавший тайм-аут")
             await store.record_attempt(now - timedelta(seconds=2))
@@ -75,12 +79,13 @@ async def test_read_status_and_ignore_delayed_failure(
             await store.record_failure(now + timedelta(seconds=1), "Новая ошибка")
             await store.record_success(now + timedelta(microseconds=1), data_as_of=data_as_of)
             after_failure = (await client.get(status_url)).json()
-            assert after_failure["last_error"] == "Новая ошибка"
+            assert "last_error" not in after_failure
+            assert (await store.load())["last_error"] == "Новая ошибка"
             assert datetime.fromisoformat(after_failure["last_success_at"]) == now + timedelta(microseconds=1)
 
             await store.record_success(now + timedelta(seconds=2))
             recovered = (await client.get(status_url)).json()
-            assert recovered["last_error"] is None
+            assert "last_error" not in recovered
             assert "lag_seconds" not in recovered
             assert recovered["is_stale"] is True
             older = RedisScheduleSourceStatusStore(redis, key=key, attempted_at=now + timedelta(seconds=3))

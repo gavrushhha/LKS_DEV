@@ -52,6 +52,24 @@ class CaptureCalculation:
                 absences=0,
                 lates=0,
                 risk=False,
+                risk_status="known",
+                risk_reasons=[],
+                calculation_status="calculated",
+                source_allowed=None,
+                script_hash="scope-test",
+                rule_revision="scope-test",
+                rule_imported_at=datetime.now(UTC),
+                risk_policy_version="scope-test",
+                risk_below_admission=False,
+                risk_absence_excess=False,
+                risk_basis={
+                    "numerator": 0,
+                    "confirmed_denominator": 1,
+                    "unknown_lessons": 0,
+                    "unmarked_lessons": 0,
+                    "revisions": ["scope-test"],
+                    "provenance": ["synthetic"],
+                },
             )
             for student in inputs.students
         ] + self.extra
@@ -282,6 +300,24 @@ async def test_summary_filters_and_provider_cannot_expand_projection(client, wor
             absences=0,
             lates=0,
             risk=False,
+            risk_status="known",
+            risk_reasons=[],
+            calculation_status="calculated",
+            source_allowed=None,
+            script_hash="scope-test",
+            rule_revision="scope-test",
+            rule_imported_at=datetime.now(UTC),
+            risk_policy_version="scope-test",
+            risk_below_admission=False,
+            risk_absence_excess=False,
+            risk_basis={
+                "numerator": 0,
+                "confirmed_denominator": 1,
+                "unknown_lessons": 0,
+                "unmarked_lessons": 0,
+                "revisions": ["scope-test"],
+                "provenance": ["synthetic"],
+            },
         )
     ]
     path = f"/api/v1/journal/offerings/{world.offerings[0]}/summary"

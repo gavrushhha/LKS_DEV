@@ -66,6 +66,19 @@ class GradingRuleRepository:
         """Сохранить импортированные метаданные без изменения журнала и ведомости."""
         revision = rule_revision(rules)
         now = datetime.now(UTC)
+        existing = await self._session.get(GradingRuleSnapshot, offering.id)
+        source_payload = existing.source_payload if existing else None
+        source_imported_at = existing.source_imported_at if existing else None
+        if rules.origin == "tandem_import":
+            source_payload, source_imported_at = rules.model_dump(mode="json"), now
+            if existing is not None and existing.payload.get("origin") == "local_approved":
+                current = GradingRules.model_validate(existing.payload)
+                if current.source_journal_guid != rules.source_journal_guid:
+                    raise ApiError(
+                        409, "grading_source_identity_changed", "Применённая схема связана с другим журналом"
+                    )
+                existing.source_payload, existing.source_imported_at = source_payload, now
+                return CheckedRules(current, existing.revision, existing.imported_at)
         await self._session.merge(
             GradingRuleSnapshot(
                 offering_id=offering.id,
@@ -76,7 +89,35 @@ class GradingRuleRepository:
                 revision=revision,
                 payload=rules.model_dump(mode="json"),
                 imported_at=now,
+                source_payload=source_payload,
+                source_imported_at=source_imported_at,
             )
         )
         await self._session.flush()
         return CheckedRules(rules, revision, now)
+
+    async def read_source(self, offering: Offering) -> CheckedRules | None:
+        """Получить последнюю импортированную основу, не применяя её поверх локальной approved-версии."""
+        current = await self.read(offering)
+        if current is None:
+            return None
+        snapshot = await self._session.get(GradingRuleSnapshot, offering.id)
+        if snapshot is None or snapshot.source_payload is None:
+            return current
+        try:
+            source = GradingRules.model_validate(snapshot.source_payload)
+        except ValidationError as exc:
+            raise ApiError(503, "brs_rules_inconsistent", "Некорректная импортированная основа") from exc
+        if (
+            source.source_journal_guid != snapshot.source_journal_guid
+            or source.source_period_guid != offering.period_id
+            or offering.curriculum_unit_id
+            not in {source.source_registry_guid, source.source_registry_part_guid}
+            or source.origin != "tandem_import"
+        ):
+            raise ApiError(
+                503, "brs_mapping_inconsistent", "Импортированная основа не соответствует дисциплине"
+            )
+        return CheckedRules(
+            source, rule_revision(source), snapshot.source_imported_at or snapshot.imported_at
+        )

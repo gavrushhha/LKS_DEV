@@ -1,16 +1,25 @@
 """Штатный расчёт сводки над текущими разрешёнными записями локального журнала."""
 
 from collections import Counter
+from datetime import UTC, datetime, timedelta
 from time import perf_counter
 from uuid import UUID
 
+from app.core.config import settings
 from app.core.errors import ApiError
 from app.core.logging import get_logger
-from app.domain.brs import ALGORITHM_VERSION, AVERAGE_SCRIPT, Mark, current_rating
+from app.domain.brs import ALGORITHM_VERSION, WEIGHTED_SCRIPT, Mark, current_rating
+from app.domain.risk import (
+    RISK_POLICY_VERSION,
+    WEIGHTED_ADMISSION_MINIMUM,
+    AttendanceRecord,
+    BasisRecord,
+    absence_risk,
+)
 from app.models.journal import Attendance, Grade
 from app.repositories.journal_summary import SummaryInputs
 from app.schemas.common import Ref
-from app.schemas.summary import RiskReason, StudentSummary
+from app.schemas.summary import RiskAttendanceBasis, RiskReason, StudentSummary
 
 logger = get_logger(__name__)
 _metrics: Counter[str] = Counter()
@@ -24,7 +33,7 @@ def calculation_metrics() -> dict[str, int]:
 def assess_risk(
     below_admission: bool | None, absences: int | None, total_lessons: int | None
 ) -> tuple[bool | None, list[RiskReason]]:
-    """Объединить доказанные ветки OR, сохранив неизвестность непринятых правил."""
+    """Объединить готовые ветки OR, сохранив неизвестность отсутствующих данных."""
     if absences is not None and total_lessons is not None and not 0 <= absences <= total_lessons:
         raise ValueError("Числитель пропусков должен входить в согласованный знаменатель")
     over_quarter = 4 * absences > total_lessons if absences is not None and total_lessons else None
@@ -34,9 +43,9 @@ def assess_risk(
         return False, []
     reasons: list[RiskReason] = []
     if over_quarter is None:
-        reasons.append("absence_denominator_zero" if total_lessons == 0 else "absence_basis_unconfirmed")
+        reasons.append("no_completed_lessons" if total_lessons == 0 else "absence_basis_unavailable")
     if below_admission is None:
-        reasons.append("admission_policy_unconfirmed")
+        reasons.append("empty_average")
     return None, reasons
 
 
@@ -80,7 +89,11 @@ class TandemSummaryCalculation:
                     raise ValueError("Несколько оценок соответствуют одной колонке источника")
                 grades[key] = grade
             for mark in inputs.attendance:
-                if mark.lesson_id not in events or mark.status not in {"present", "absent", "late"}:
+                if mark.lesson_id not in {lesson.id for lesson in inputs.lessons} or mark.status not in {
+                    "present",
+                    "absent",
+                    "late",
+                }:
                     raise ValueError("Посещаемость не связана с поддерживаемой колонкой источника")
                 attendance[(mark.student_id, mark.lesson_id)] = mark
             rows = []
@@ -106,12 +119,46 @@ class TandemSummaryCalculation:
                         )
                     )
                 computed = current_rating(rules, tuple(marks))
-                # Знаменатель и уважительные причины для бизнес-risk пока не утверждены.
-                # Источниковая доля посещаемости не становится этим правилом по аналогии.
-                risk, reasons = assess_risk(computed.below_admission, None, None)
-                if rules.script_hash == AVERAGE_SCRIPT and computed.average is None:
-                    reasons.remove("admission_policy_unconfirmed")
-                    reasons.append("empty_average_policy_unconfirmed")
+                basis: dict[UUID, BasisRecord] = {
+                    row.lesson_id: row for row in inputs.attendance_basis if row.student_id == student.id
+                }
+                student_marks: dict[UUID, AttendanceRecord] = {
+                    lesson_id: mark
+                    for (identifier, lesson_id), mark in attendance.items()
+                    if identifier == student.id
+                }
+                now = datetime.now(UTC)
+                journal_today = (now + timedelta(minutes=settings.journal_utc_offset_minutes)).date()
+                absence_result = absence_risk(
+                    rules,
+                    basis,
+                    student_marks,
+                    frozenset(lesson.id for lesson in inputs.lessons),
+                    frozenset(lesson.id for lesson in inputs.lessons if lesson.date > journal_today),
+                    now,
+                )
+                below = (
+                    computed.rating < WEIGHTED_ADMISSION_MINIMUM
+                    if rules.script_hash == WEIGHTED_SCRIPT and computed.rating is not None
+                    else computed.below_admission
+                )
+                risk = (
+                    True
+                    if below is True or absence_result.value is True
+                    else (False if below is False and absence_result.value is False else None)
+                )
+                reasons: list[RiskReason] = []
+                if risk is None:
+                    if below is None:
+                        reasons.append("empty_average")
+                    if absence_result.value is None:
+                        reasons.append(
+                            "absence_basis_unavailable"
+                            if absence_result.unknown_lessons
+                            else "attendance_marks_missing"
+                            if absence_result.unmarked_lessons
+                            else "no_completed_lessons"
+                        )
                 rows.append(
                     StudentSummary(
                         student=Ref(id=str(student.id), name=student.name),
@@ -131,6 +178,17 @@ class TandemSummaryCalculation:
                         module_ratings=dict(computed.module_ratings),
                         attendance_points=computed.attendance_points,
                         attendance_percent=computed.attendance_percent,
+                        risk_policy_version=RISK_POLICY_VERSION,
+                        risk_below_admission=below,
+                        risk_absence_excess=absence_result.value,
+                        risk_basis=RiskAttendanceBasis(
+                            numerator=absence_result.numerator,
+                            confirmed_denominator=absence_result.denominator,
+                            unknown_lessons=absence_result.unknown_lessons,
+                            unmarked_lessons=absence_result.unmarked_lessons,
+                            revisions=list(absence_result.revisions),
+                            provenance=list(absence_result.provenance),
+                        ),
                     )
                 )
         except (ValueError, OverflowError) as exc:

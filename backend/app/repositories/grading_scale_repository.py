@@ -4,12 +4,17 @@ import asyncio
 from uuid import UUID
 
 from pydantic import ValidationError
-from sqlalchemy import select, text
+from sqlalchemy import or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ApiError
 from app.core.logging import get_logger
+from app.models.grading_management import (
+    AppliedGradingScaleHistory,
+    GradingScaleVersion,
+    OfferingGradingRevision,
+)
 from app.models.grading_scale import GradingScale as GradingScaleModel
 from app.models.journal import Offering
 from app.repositories.journal_read_scope import JournalReadScope
@@ -48,11 +53,27 @@ class GradingScaleRepository:
         query = select(GradingScaleModel.id)
         if not scope.unrestricted or offering_id is not None:
             linked = select(Offering.grading_scale_id).where(scope.offering_predicate())
+            historical = (
+                select(OfferingGradingRevision.scale_id)
+                .join(Offering, Offering.id == OfferingGradingRevision.offering_id)
+                .where(scope.offering_predicate(), OfferingGradingRevision.status == "applied")
+            )
+            previous = (
+                select(AppliedGradingScaleHistory.scale_id)
+                .join(Offering, Offering.id == AppliedGradingScaleHistory.offering_id)
+                .where(scope.offering_predicate())
+            )
             if offering_id is not None:
                 linked = linked.where(Offering.id == offering_id)
-            query = query.where(GradingScaleModel.id.in_(linked))
+                historical = historical.where(Offering.id == offering_id)
+                previous = previous.where(Offering.id == offering_id)
+            query = query.where(GradingScaleModel.id.in_(linked.union(historical, previous)))
         if scale_id is not None:
             query = query.where(GradingScaleModel.id == scale_id)
+        elif scope.unrestricted and offering_id is None:
+            query = query.outerjoin(
+                GradingScaleVersion, GradingScaleVersion.scale_id == GradingScaleModel.id
+            ).where(or_(GradingScaleVersion.archived.is_(None), GradingScaleVersion.archived.is_(False)))
         return frozenset((await self._session.scalars(query)).all())
 
     async def list_authorized(self, scale_ids: frozenset[UUID]) -> list[GradingScale]:
@@ -65,6 +86,12 @@ class GradingScaleRepository:
                 statement = select(GradingScaleModel).order_by(GradingScaleModel.name, GradingScaleModel.id)
                 if scale_ids is not None:
                     statement = statement.where(GradingScaleModel.id.in_(scale_ids))
+                else:
+                    statement = statement.outerjoin(
+                        GradingScaleVersion, GradingScaleVersion.scale_id == GradingScaleModel.id
+                    ).where(
+                        or_(GradingScaleVersion.archived.is_(None), GradingScaleVersion.archived.is_(False))
+                    )
                 rows = (await self._session.scalars(statement)).all()
                 return [GradingScale.model_validate(row) for row in rows]
         except (SQLAlchemyError, OSError, TimeoutError) as exc:
