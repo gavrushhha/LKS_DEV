@@ -24,6 +24,7 @@ from app.api.v1 import system
 from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.dictionary_cache import RedisDictionaryCache, dictionary_cache_prefix
+from app.core.documentation import install_stage_documentation
 from app.core.errors import problem_response, register_exception_handlers
 from app.core.lks_db import create_lks_engine
 from app.core.logging import configure_logging, get_logger
@@ -32,6 +33,7 @@ from app.core.schedule_snapshot_store import RedisScheduleSnapshotStore
 from app.core.schedule_source_status_store import RedisScheduleSourceStatusStore
 from app.integrations.access import AccessClient
 from app.integrations.access_stub import StubAccessProvider
+from app.integrations.identity import IdentityProvider
 from app.models.journal import AttendanceBulkRequestRecord, BulkRequestRecord
 from app.repositories.dictionary_repository import DictionaryRepository
 from app.repositories.lks_dictionaries import LksDictionarySource
@@ -203,18 +205,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.info("app_stopped")
 
 
-app = LKSApp(
-    title="ЛКС — Расписание и Журнал",
-    version=__version__,
-    description=("Витрина расписания над БД «Тандем.Университет» (только чтение) и журнал успеваемости ЛКС."),
-    lifespan=lifespan,
-    docs_url=None if settings.app_env == "prod" else "/docs",
-    openapi_url=None if settings.app_env == "prod" else "/openapi.json",
-)
-
-
-@app.middleware("http")
 async def request_id_middleware(request: Request, call_next: RequestResponseEndpoint) -> Response:
+    """Связать ответ и безопасные логи с проверенным идентификатором запроса."""
     incoming = request.headers.get("X-Request-ID", "")
     request_id = incoming if re.fullmatch(r"[A-Za-z0-9._-]{1,128}", incoming) else str(uuid4())
     request.state.trace_id = request_id
@@ -234,13 +226,40 @@ async def request_id_middleware(request: Request, call_next: RequestResponseEndp
         structlog.contextvars.clear_contextvars()
 
 
-register_exception_handlers(app)
-app.include_router(api_router, prefix="/api/v1")
-
-
-@app.get("/health", tags=["System"], summary="Живость процесса", response_model=HealthResponse)
 async def health() -> dict[str, str]:
+    """Получить публичный статус живости процесса."""
     return {"status": "ok", "version": __version__}
 
 
-app.include_router(system.router)
+def create_application(identity_provider: IdentityProvider | None = None) -> LKSApp:
+    """Собрать приложение с доступом к документации по настроенной среде."""
+    application = LKSApp(
+        title="ЛКС — Расписание и Журнал",
+        version=__version__,
+        description=(
+            "Витрина расписания над БД «Тандем.Университет» (только чтение) и журнал успеваемости ЛКС."
+        ),
+        lifespan=lifespan,
+        docs_url="/docs" if settings.app_env == "dev" else None,
+        redoc_url="/redoc" if settings.app_env == "dev" else None,
+        openapi_url="/openapi.json" if settings.app_env == "dev" else None,
+    )
+    if settings.app_env == "stage":
+        install_stage_documentation(application)
+    application.state.identity_provider = identity_provider
+    application.middleware("http")(request_id_middleware)
+    register_exception_handlers(application)
+    application.include_router(api_router, prefix="/api/v1")
+    application.add_api_route(
+        "/health",
+        health,
+        methods=["GET"],
+        tags=["System"],
+        summary="Живость процесса",
+        response_model=HealthResponse,
+    )
+    application.include_router(system.router)
+    return application
+
+
+app = create_application()

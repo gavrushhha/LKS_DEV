@@ -109,9 +109,9 @@ async def test_bulk_rejects_closed_statement() -> None:
             Offering(
                 id=offering_id, period_id=uuid4(), teacher_id=actor, curriculum_unit_id=uuid4(), group_id="1"
             ),
+            "closed",
             key,
             BulkRequestRecord(key=key, actor_id=actor, offering_id=offering_id, request_hash="hash"),
-            "closed",
         ]
     )
     with pytest.raises(ApiError) as error:
@@ -138,9 +138,9 @@ async def test_bulk_validates_scale_and_skips_identical_grade() -> None:
                 group_id="1",
                 grading_scale_id=scale_id,
             ),
+            None,
             key,
             BulkRequestRecord(key=key, actor_id=actor, offering_id=offering_id, request_hash="hash"),
-            None,
         ]
     )
     session.get = AsyncMock(return_value=GradingScale(id=scale_id, name="Тест", values=["2", "3", "4", "5"]))
@@ -224,9 +224,9 @@ async def test_bulk_update_requires_comment_when_needed(hours, value, comment, u
                 group_id="1",
                 grading_scale_id=scale_id,
             ),
+            None,
             key,
             BulkRequestRecord(key=key, actor_id=actor, offering_id=offering, request_hash="hash"),
-            None,
         ]
     )
     session.get = AsyncMock(return_value=GradingScale(id=scale_id, name="Тест", values=["4", "5"]))
@@ -276,9 +276,9 @@ async def test_bulk_update_old_lesson_fails_closed() -> None:
                 group_id="1",
                 grading_scale_id=scale_id,
             ),
+            None,
             key,
             BulkRequestRecord(key=key, actor_id=actor, offering_id=offering, request_hash="hash"),
-            None,
         ]
     )
     session.get = AsyncMock(side_effect=[GradingScale(id=scale_id, name="Тест", values=["4", "5"]), lesson])
@@ -350,9 +350,9 @@ async def test_bulk_old_grade_methodist_exception(roles, comment, allowed, error
                 group_id="1",
                 grading_scale_id=scale_id,
             ),
+            None,
             key,
             BulkRequestRecord(key=key, actor_id=actor, offering_id=offering, request_hash="hash"),
-            None,
         ]
     )
     session.get = AsyncMock(side_effect=[GradingScale(id=scale_id, name="Тест", values=["4", "5"]), lesson])

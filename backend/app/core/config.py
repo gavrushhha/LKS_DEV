@@ -18,6 +18,7 @@ class Settings(BaseSettings):
 
     app_env: Literal["dev", "stage", "prod"] = "dev"
     app_name: str = "lks-education"
+    journal_utc_offset_minutes: int = Field(default=180, ge=-14 * 60, le=14 * 60)
     log_level: str = "INFO"
 
     lks_db_dsn: SecretStr = SecretStr("postgresql+asyncpg://lks:lks@localhost:5432/lks")

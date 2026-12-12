@@ -131,7 +131,7 @@ async def test_create_checks_latest_statement_in_offering_period(journal_postgre
             for period_id, version, status in (
                 (uuid4(), 99, "signed"),
                 (offering.period_id, 1, "closed"),
-                (offering.period_id, 2, "formed"),
+                (offering.period_id, 2, "draft"),
             )
         )
     async with sessions.begin() as session:

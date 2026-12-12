@@ -135,6 +135,7 @@ class Attendance(Base):
     lesson_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("education.lesson.id"))
     student_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     status: Mapped[str] = mapped_column(String(32))
+    absence_valid: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 

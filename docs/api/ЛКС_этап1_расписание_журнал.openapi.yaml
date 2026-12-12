@@ -27,6 +27,11 @@ info:
     или изменение мастер-правил Тандема. Права схем offerings и настройки БРС,
     методы и DTO требуют согласования контракта.
 
+    Student, parent, teacher и curator читают через resource API только связанные
+    с ними локальные шаблоны шкал; сервер подтверждает связь и область данных.
+    Для parent область определяется через ребёнка, для curator — через свои группы.
+    Действующие права methodist/admin определены матрицей доступа.
+
     Соглашения:
     * формат данных — JSON, UTF-8, даты ISO 8601, время с часовым поясом;
     * ошибки — RFC 9457, тип содержимого application/problem+json;
@@ -35,7 +40,7 @@ info:
     * массовые операции — с заголовком Idempotency-Key (UUID), срок хранения 24 часа.
 
 x-contract-gaps:
-  - "Не определены методы и DTO resource API шкал, права управления схемами offerings и настройками БРС, маппинг скриптов БРС и внешней идентичности ведомости. Права methodist/admin на локальные шаблоны ЛКС сохраняются."
+  - "Не определены остальные методы и DTO resource API шкал, права управления схемами offerings и настройками БРС, маппинг скриптов БРС и внешней идентичности ведомости. Права methodist/admin на локальные шаблоны ЛКС сохраняются."
   - "Нужно определить контракты списка ведомостей, обновления рейтинга, submit, подписи/stub и Excel."
   - "POST ведомости и статусы ниже сохраняют прежнюю форму; до согласования с Тандемом реализация по этой форме заблокирована."
 
@@ -61,6 +66,110 @@ security:
   - bearerAuth: []
 
 paths:
+  /api/v1/grading-scales:
+    get:
+      tags:
+      - Grading scales
+      summary: Связанные локальные шаблоны шкал
+      description: Student/parent/teacher/curator читают только связанные шкалы; parent через ребёнка, curator
+        через свои группы. Methodist/admin читают все локальные шаблоны. Учебная связь и ресурсные права проверяются
+        сервером; фильтры только сужают область.
+      operationId: listResourceGradingScales
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: offering_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Offering Id
+      - name: scale_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Scale Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/GradingScale'
+                title: Response Listresourcegradingscales
+        '400':
+          description: Некорректные фильтры
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Проверка прав или БД недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    post:
+      tags: [Grading scales]
+      operationId: createGradingScale
+      summary: Создать локальный шаблон шкалы
+      description: Доступно methodist и admin. Шаблон не отправляется в Тандем.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, values]
+              additionalProperties: false
+              properties:
+                name: {type: string, minLength: 1, pattern: '^[^\u0000]*$'}
+                values:
+                  type: array
+                  minItems: 1
+                  items: {type: string, minLength: 1, pattern: '^[^\u0000]*$'}
+                pass_value: {type: [string, "null"], pattern: '^[^\u0000]*$'}
+                brs_thresholds:
+                  anyOf:
+                    - type: array
+                      items:
+                        type: object
+                        required: [min_points, grade]
+                        properties:
+                          min_points: {type: number}
+                          grade: {type: string, minLength: 1, pattern: '^[^\u0000]*$'}
+                    - {type: "null"}
+      responses:
+        "201":
+          description: Локальный шаблон создан
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/GradingScale"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "503": {$ref: "#/components/responses/SourceUnavailable"}
   /api/v1/schedule:
     get:
       tags:
@@ -456,19 +565,39 @@ paths:
 
   /api/v1/schedule/source-status:
     get:
-      tags: [System]
+      tags:
+      - System
+      summary: Состояние источника расписания
+      description: 'Диагностика для администратора и оператора с пользовательским JWT: режим источника, время
+        последнего успешного чтения, отставание и устаревание. last_error в HTTP не выдаётся.'
       operationId: getScheduleSourceStatus
-      summary: "Состояние источника расписания"
-      description: |
-        Диагностика для фронтенда и мониторинга: режим доступа к источнику, время последнего
-        успешного чтения, отставание, признак устаревания данных.
       responses:
-        "200":
-          description: "Состояние источника"
+        '200':
+          description: Состояние источника
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/SourceStatus"}
-
+              schema:
+                $ref: '#/components/schemas/SourceStatus'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Источник недоступен или данные снимка неполны
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
   /api/v1/journal/offerings:
     get:
       tags: [Journal]
@@ -551,40 +680,116 @@ paths:
         "422": {$ref: "#/components/responses/UnprocessableEntity"}
 
   /api/v1/journal/lessons/{lesson_id}:
-    parameters:
-      - name: lesson_id
+    patch:
+      tags:
+      - Journal
+      summary: Изменить занятие — тема, тип, домашнее задание
+      description: Правка возможна в течение 30 дней после даты занятия, далее methodist/admin с объяснением.
+        Фиксация, подпись и закрытие блокируют правки.
+      operationId: patchLesson
+      security:
+      - bearerAuth: []
+      parameters:
+      - &id001
+        name: lesson_id
         in: path
         required: true
-        schema: {type: string, format: uuid}
-    patch:
-      tags: [Journal]
-      operationId: patchLesson
-      summary: "Изменить занятие — тема, тип, домашнее задание"
-      description: "Правка возможна в течение 30 дней после даты занятия, далее только methodist."
-      parameters:
-        - $ref: "#/components/parameters/IfMatch"
+        schema:
+          type: string
+          format: uuid
+          title: Lesson Id
+      - name: If-Match
+        in: header
+        required: true
+        schema:
+          type: string
+          description: Текущий ETag ресурса
+          title: If-Match
+        description: Текущий ETag ресурса
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
               properties:
-                topic: {type: string, maxLength: 500}
+                topic:
+                  type: string
+                  maxLength: 500
                 lesson_type:
                   type: string
-                  enum: [lecture, practice, lab, seminar, exam, consultation]
-                homework: {type: string, maxLength: 5000}
-                comment: {type: string, maxLength: 2000}
+                  enum:
+                  - lecture
+                  - practice
+                  - lab
+                  - seminar
+                  - exam
+                  - consultation
+                homework:
+                  type: string
+                  maxLength: 5000
+                comment:
+                  type: string
+                  maxLength: 2000
+              type: object
       responses:
-        "200":
-          description: "Обновлённое занятие"
+        '200':
+          description: Обновлённое занятие
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/Lesson"}
-        "403": {$ref: "#/components/responses/Forbidden"}
-        "412": {$ref: "#/components/responses/PreconditionFailed"}
-
+              schema:
+                $ref: '#/components/schemas/LessonResponse'
+          headers:
+            ETag:
+              schema:
+                type: string
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Занятие не найдено
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '412':
+          description: Устаревший ETag, ресурс изменён другим пользователем
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          headers:
+            ETag:
+              schema:
+                type: string
+        '422':
+          description: Нарушено бизнес-правило
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Сервис недоступен
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    parameters:
+    - *id001
   /api/v1/journal/offerings/{offering_id}/grades:
     parameters:
       - $ref: "#/components/parameters/OfferingId"
@@ -642,52 +847,109 @@ paths:
         "422": {$ref: "#/components/responses/UnprocessableEntity"}
 
   /api/v1/journal/grades/{grade_id}:
-    parameters:
+    patch:
+      tags:
+      - Journal
+      summary: Изменить оценку
+      description: Изменить значение оценки с контролем версии и комментарием.
+      operationId: patchGrade
+      security:
+      - bearerAuth: []
+      parameters:
       - name: grade_id
         in: path
         required: true
-        schema: {type: string, format: uuid}
-    patch:
-      tags: [Journal]
-      operationId: patchGrade
-      summary: "Изменить оценку"
-      description: |
-        Комментарий обязателен при изменении более чем через 24 часа или при понижении оценки.
-        Каждая правка пишется в аудит и публикует событие grade.updated.
-      parameters:
-        - $ref: "#/components/parameters/IfMatch"
+        schema:
+          type: string
+          format: uuid
+          title: Grade Id
+      - name: If-Match
+        in: header
+        required: true
+        schema:
+          type: string
+          title: If-Match
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              required: [value]
-              properties:
-                value: {type: string, maxLength: 10}
-                comment: {type: string, maxLength: 500}
+              $ref: '#/components/schemas/GradePatchRequest'
       responses:
-        "200":
-          description: "Обновлённая оценка"
+        '200':
+          description: Successful Response
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/Grade"}
-        "403": {$ref: "#/components/responses/Forbidden"}
-        "412": {$ref: "#/components/responses/PreconditionFailed"}
+              schema:
+                $ref: '#/components/schemas/GradeResponse'
+          headers:
+            ETag:
+              schema:
+                type: string
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '412':
+          description: Устаревший ETag
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          headers:
+            ETag:
+              schema:
+                type: string
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
     delete:
-      tags: [Journal]
+      tags:
+      - Journal
+      summary: Удалить оценку
+      description: Мягко удалить оценку и сохранить причину в аудите.
       operationId: deleteGrade
-      summary: "Удалить оценку"
-      description: "Мягкое удаление с обязательной причиной. Доступно teacher и methodist, пишется в аудит."
+      security:
+      - bearerAuth: []
       parameters:
-        - name: reason
-          in: query
-          required: true
-          schema: {type: string, minLength: 3, maxLength: 300}
+      - name: grade_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Grade Id
+      - name: reason
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 10
+          maxLength: 300
+          description: 'Причина после trim: 10–300 символов, без NUL'
+          pattern: ^[^\u0000]*$
+          title: Reason
+        description: 'Причина после trim: 10–300 символов, без NUL'
       responses:
-        "204": {description: "Удалено"}
-        "403": {$ref: "#/components/responses/Forbidden"}
-
+        '204':
+          description: Successful Response
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/journal/offerings/{offering_id}/attendance:bulk:
     parameters:
       - $ref: "#/components/parameters/OfferingId"
@@ -714,34 +976,66 @@ paths:
               schema: {$ref: "#/components/schemas/BulkResult"}
 
   /api/v1/journal/offerings/{offering_id}/summary:
-    parameters:
-      - $ref: "#/components/parameters/OfferingId"
     get:
-      tags: [Journal]
+      tags:
+      - Journal
+      summary: Сводка и БРС
+      description: 'Рассчитать текущие показатели по проверенным правилам Тандема и текущим локальным оценкам/посещаемости
+        после серверного ограничения области. Неизвестный risk возвращается как null с явными risk_status/risk_reasons
+        и происхождением основания. Применяется локальная политика владельца требований: weighted минимум 3.0,
+        average минимум 3, пропуски строго >25%. GET не обновляет сохранённый рейтинг ведомости. Неполные данные
+        не превращаются в false; отсутствующие или несовместимые правила дают отдельную ошибку 503.'
       operationId: getJournalSummary
-      summary: "Сводка по дисциплине — БРС, пропуски, текущий рейтинг"
-      description: |
-        Правила БРС берутся из скрипта Тандема; универсальное средневзвешенное их не заменяет.
-        Изменение рейтинга журнала не обновляет рейтинг ведомости автоматически.
-        ППА2 и экзаменационный лист академической разницы не учитывают текущий рейтинг.
-        Формат получения правил и контрольные примеры требуют согласования.
-        Risk выставляется при пропуске более 25% занятий ИЛИ балле ниже порога допуска
-        из согласованных правил источника. Возможное расхождение с Тандемом нужно сверить;
-        оба условия действуют до явного пересмотра требования.
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: offering_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Offering Id
+      - name: student_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Student Id
       responses:
-        "200":
-          description: "Сводка по студентам"
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  offering_id: {type: string, format: uuid}
-                  grading_scale: {$ref: "#/components/schemas/GradingScale"}
-                  students:
-                    type: array
-                    items: {$ref: "#/components/schemas/StudentSummary"}
-
+                $ref: '#/components/schemas/JournalSummary'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Сервис недоступен
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/journal/offerings/{offering_id}/history:
     parameters:
     - $ref: '#/components/parameters/OfferingId'
@@ -1125,6 +1419,908 @@ paths:
         "503":
           description: "Зависимость недоступна"
 
+  /api/v1/journal/offerings/{offering_id}/attendance-basis:
+    put:
+      tags:
+      - Journal
+      summary: Подтвердить локальное основание посещаемости
+      description: Teacher своего offering, methodist/admin при обязательном access, только до фиксации. Происхождение
+        local_confirmation не объявляется данными Тандема.
+      operationId: confirmAttendanceRiskBasis
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: offering_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Offering Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AttendanceBasisRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AttendanceBasisResponse'
+                title: Response Confirmattendanceriskbasis
+        '400':
+          description: Некорректное основание
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав или ведомость зафиксирована
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Ведомость зафиксирована
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /api/v1/grading-scales/{scale_id}:
+    get:
+      tags:
+      - Grading scales
+      summary: Версия локального шаблона
+      description: Прочитать только связанную или разрешённую сервером версию.
+      operationId: getGradingScaleVersion
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: scale_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Scale Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GradingScaleVersionResponse'
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Ресурс не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Состояние или версия несовместимы
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    patch:
+      tags:
+      - Grading scales
+      summary: Создать новую версию шаблона
+      description: Сохранить новую версию без неявной миграции offerings и оценок.
+      operationId: versionGradingScale
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: scale_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Scale Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GradingScaleReplace'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GradingScaleVersionResponse'
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Ресурс не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Состояние или версия несовместимы
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    delete:
+      tags:
+      - Grading scales
+      summary: Удалить неиспользованную версию
+      description: Отклонить удаление используемой или исторической версии.
+      operationId: deleteUnusedGradingScale
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: scale_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Scale Id
+      responses:
+        '204':
+          description: Successful Response
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Ресурс не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Состояние или версия несовместимы
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /api/v1/grading-scales/{scale_id}/archive:
+    post:
+      tags:
+      - Grading scales
+      summary: Архивировать версию шаблона
+      description: Скрыть из нового выбора, сохранив исторические связи.
+      operationId: archiveGradingScale
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: scale_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Scale Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GradingScaleVersionResponse'
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Ресурс не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Состояние или версия несовместимы
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /api/v1/journal/offerings/{offering_id}/grading-scheme:
+    get:
+      tags:
+      - Grading scales
+      summary: Применимая схема БРС
+      description: Прочитать применимые настройки без чужого контингента или неразрешённых draft-редакций.
+      operationId: getOfferingGradingScheme
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: offering_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Offering Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OfferingSchemeResponse'
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Ресурс не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Состояние или версия несовместимы
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    post:
+      tags:
+      - Grading scales
+      summary: Назначить draft-схему
+      description: Выбрать шаблон отдельным действием methodist в зоне либо admin.
+      operationId: assignOfferingGradingScheme
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: offering_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Offering Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SchemeAssign'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                  format: uuid
+                title: Response Assignofferinggradingscheme
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Ресурс не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Состояние или версия несовместимы
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    patch:
+      tags:
+      - Grading scales
+      summary: Изменить draft-веса и ЭК
+      description: Изменить свою draft-схему в разрешённой роли и области.
+      operationId: editOfferingGradingWeights
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: offering_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Offering Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SchemeWeights'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                  format: uuid
+                title: Response Editofferinggradingweights
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Ресурс не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Состояние или версия несовместимы
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    delete:
+      tags:
+      - Grading scales
+      summary: Удалить неиспользованный draft
+      description: Удалить только неиспользованное назначение без ведомости и учебных записей.
+      operationId: deleteUnusedOfferingScheme
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: offering_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Offering Id
+      responses:
+        '204':
+          description: Successful Response
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Ресурс не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Состояние или версия несовместимы
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /api/v1/journal/offerings/{offering_id}/grading-scheme/unlink:
+    post:
+      tags:
+      - Grading scales
+      summary: Отвязать неиспользованный draft
+      description: Отвязать назначение без удаления истории редакций.
+      operationId: unlinkUnusedOfferingScheme
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: offering_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Offering Id
+      responses:
+        '204':
+          description: Successful Response
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Ресурс не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Состояние или версия несовместимы
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /api/v1/journal/offerings/{offering_id}/grading-scheme/submit:
+    post:
+      tags:
+      - Grading scales
+      summary: Отправить настройки на согласование
+      description: Зафиксировать текущую draft-редакцию в review.
+      operationId: submitOfferingGradingScheme
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: offering_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Offering Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SchemeAction'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                  format: uuid
+                title: Response Submitofferinggradingscheme
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Ресурс не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Состояние или версия несовместимы
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /api/v1/journal/offerings/{offering_id}/grading-scheme/approve:
+    post:
+      tags:
+      - Grading scales
+      summary: Согласовать настройки
+      description: Проверить отдельный grant УО и запрет согласования собственной редакции.
+      operationId: approveOfferingGradingScheme
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: offering_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Offering Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SchemeAction'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                  format: uuid
+                title: Response Approveofferinggradingscheme
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Ресурс не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Состояние или версия несовместимы
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /api/v1/journal/offerings/{offering_id}/grading-scheme/return:
+    post:
+      tags:
+      - Grading scales
+      summary: Вернуть настройки с причиной
+      description: Сохранить прежнюю review-редакцию и создать новый draft.
+      operationId: returnOfferingGradingScheme
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: offering_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Offering Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SchemeAction'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                  format: uuid
+                title: Response Returnofferinggradingscheme
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Ресурс не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Состояние или версия несовместимы
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /api/v1/journal/offerings/{offering_id}/grading-scheme/apply:
+    post:
+      tags:
+      - Grading scales
+      summary: Явно применить approved-редакцию
+      description: Повторно проверить все оценки и сохранить активную версию без обновления ведомости.
+      operationId: applyOfferingGradingScheme
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: offering_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Offering Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SchemeAction'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                  format: uuid
+                title: Response Applyofferinggradingscheme
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Ресурс не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Состояние или версия несовместимы
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
 components:
   securitySchemes:
     bearerAuth:
@@ -1322,19 +2518,36 @@ components:
       description: Занятие расписания — read-only проекция источника.
 
     SourceStatus:
-      type: object
       properties:
         mode:
           type: string
-          enum: [replica, snapshot]
-          description: "replica — чтение из реплики источника, snapshot — из локального снимка"
-        last_success_at: {type: string, format: date-time}
-        last_attempt_at: {type: string, format: date-time}
-        lag_seconds: {type: integer}
-        is_stale: {type: boolean}
-        source_schema_version: {type: string, nullable: true}
-        last_error: {type: string, nullable: true}
-
+          enum:
+          - replica
+          - snapshot
+          title: Mode
+          description: replica — чтение из реплики источника, snapshot — из локального снимка
+        last_success_at:
+          type: string
+          format: date-time
+          title: Last Success At
+        last_attempt_at:
+          type: string
+          format: date-time
+          title: Last Attempt At
+        lag_seconds:
+          type: integer
+          title: Lag Seconds
+        is_stale:
+          type: boolean
+          title: Is Stale
+        source_schema_version:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Source Schema Version
+      type: object
+      title: SourceStatus
+      description: Состояние источника расписания (ТЗ, 5.5).
     BellPair:
       properties:
         number:
@@ -1500,33 +2713,166 @@ components:
               message: {type: string}
 
     StudentSummary:
-      type: object
       properties:
-        student: {$ref: "#/components/schemas/Ref"}
-        avg: {type: number, nullable: true}
-        brs_points: {type: number, nullable: true}
-        grades_count: {type: integer}
-        absences: {type: integer}
-        lates: {type: integer}
+        student:
+          $ref: '#/components/schemas/Ref'
+        avg:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Avg
+        brs_points:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Brs Points
+        grades_count:
+          type: integer
+          title: Grades Count
+        absences:
+          type: integer
+          title: Absences
+        lates:
+          type: integer
+          title: Lates
         risk:
-          type: boolean
-          description: |-
-            true, если пропущено более 25% занятий ИЛИ балл ниже порога допуска
-            к аттестации из согласованных правил источника. Возможное расхождение
-            с Тандемом подлежит сверке; требование действует до явного пересмотра.
-
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Risk
+          description: Трёхзначный OR условий допуска и пропусков. null означает unknown только вместе с risk_status
+            и risk_reasons. Учитываются подтверждённые завершённые обязательные занятия без отменённых/уважительных
+            пропусков; неизвестные факты не равны false.
+        risk_status:
+          type: string
+          enum:
+          - known
+          - unknown
+          title: Risk Status
+        risk_reasons:
+          items:
+            type: string
+            enum:
+            - absence_basis_unconfirmed
+            - absence_denominator_zero
+            - admission_policy_unconfirmed
+            - empty_average_policy_unconfirmed
+            - absence_basis_unavailable
+            - attendance_marks_missing
+            - no_completed_lessons
+            - empty_average
+          type: array
+          title: Risk Reasons
+        calculation_status:
+          type: string
+          enum:
+          - calculated
+          - partial
+          title: Calculation Status
+        source_allowed:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Source Allowed
+        script_hash:
+          type: string
+          title: Script Hash
+        rule_revision:
+          type: string
+          title: Rule Revision
+        rule_imported_at:
+          type: string
+          format: date-time
+          title: Rule Imported At
+        module_ratings:
+          additionalProperties:
+            anyOf:
+            - type: number
+            - type: 'null'
+          type: object
+          title: Module Ratings
+        attendance_points:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Attendance Points
+        attendance_percent:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Attendance Percent
+        risk_policy_version:
+          type: string
+          title: Risk Policy Version
+        risk_below_admission:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Risk Below Admission
+        risk_absence_excess:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Risk Absence Excess
+        risk_basis:
+          $ref: '#/components/schemas/RiskAttendanceBasis'
+      additionalProperties: false
+      type: object
+      required:
+      - student
+      - avg
+      - brs_points
+      - grades_count
+      - absences
+      - lates
+      - risk
+      - risk_status
+      - risk_reasons
+      - calculation_status
+      - source_allowed
+      - script_hash
+      - rule_revision
+      - rule_imported_at
+      - risk_policy_version
+      - risk_below_admission
+      - risk_absence_excess
+      - risk_basis
+      title: StudentSummary
+      description: Результат расчётного провайдера для одной разрешённой строки.
+    JournalSummary:
+      properties:
+        offering_id:
+          type: string
+          format: uuid
+          title: Offering Id
+        grading_scale:
+          anyOf:
+          - $ref: '#/components/schemas/GradingScale'
+          - type: 'null'
+        students:
+          items:
+            $ref: '#/components/schemas/StudentSummary'
+          type: array
+          title: Students
+      type: object
+      required:
+      - offering_id
+      - grading_scale
+      - students
+      title: JournalSummary
+      description: Сводка без чужих строк и неописанных полей групповых агрегатов.
     GradingScale:
       type: object
       required: [id, name, values]
       properties:
         id: {type: string, format: uuid}
-        name: {type: string, example: "Пятибалльная"}
+        name: {type: string, example: "Пятибалльная", pattern: '^[^\u0000]*$'}
         values:
           type: array
-          items: {type: string, example: "5"}
+          items: {type: string, example: "5", pattern: '^[^\u0000]*$'}
         pass_value:
           anyOf:
-            - {type: string}
+            - {type: string, pattern: '^[^\u0000]*$'}
             - {type: "null"}
         brs_thresholds:
           anyOf:
@@ -1536,7 +2882,7 @@ components:
                 required: [min_points, grade]
                 properties:
                   min_points: {type: number}
-                  grade: {type: string}
+                  grade: {type: string, pattern: '^[^\u0000]*$'}
             - {type: "null"}
 
     Statement:
@@ -1790,3 +3136,992 @@ components:
       - free_pairs
       title: RoomOccupancy
       description: Занятость аудитории и незанятые номера пар в диапазоне ТЗ 1–10.
+    AttendanceBasisItem:
+      properties:
+        student_id:
+          type: string
+          format: uuid
+          title: Student Id
+        lesson_id:
+          type: string
+          format: uuid
+          title: Lesson Id
+        is_class:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Is Class
+        required:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Required
+        cancelled:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Cancelled
+        completed:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Completed
+        completed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Completed At
+      additionalProperties: false
+      type: object
+      required:
+      - student_id
+      - lesson_id
+      title: AttendanceBasisItem
+      description: Подтверждаемые факты занятия конкретного зачисленного студента.
+    AttendanceBasisRequest:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/AttendanceBasisItem'
+          type: array
+          maxItems: 200
+          minItems: 1
+          title: Items
+        reason:
+          type: string
+          maxLength: 2000
+          minLength: 1
+          pattern: ^[^\u0000]*$
+          title: Reason
+      additionalProperties: false
+      type: object
+      required:
+      - items
+      - reason
+      title: AttendanceBasisRequest
+      description: Ограниченное атомарное подтверждение текущего журнала.
+    AttendanceBasisResponse:
+      properties:
+        student_id:
+          type: string
+          format: uuid
+          title: Student Id
+        lesson_id:
+          type: string
+          format: uuid
+          title: Lesson Id
+        is_class:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Is Class
+        required:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Required
+        cancelled:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Cancelled
+        completed:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Completed
+        completed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Completed At
+        revision:
+          type: string
+          title: Revision
+        provenance:
+          type: string
+          title: Provenance
+        confirmed_by:
+          type: string
+          format: uuid
+          title: Confirmed By
+        observed_at:
+          type: string
+          format: date-time
+          title: Observed At
+      additionalProperties: false
+      type: object
+      required:
+      - student_id
+      - lesson_id
+      - revision
+      - provenance
+      - confirmed_by
+      - observed_at
+      title: AttendanceBasisResponse
+      description: Сохранённое основание с серверным происхождением и версией.
+    AttendanceBulkItem:
+      properties:
+        student_id:
+          type: string
+          format: uuid
+          title: Student Id
+        status:
+          type: string
+          enum:
+          - present
+          - absent
+          - late
+          - excused
+          - sick
+          title: Status
+          default: absent
+      type: object
+      required:
+      - student_id
+      title: AttendanceBulkItem
+      description: Одна явно переданная отметка студента.
+    BrsThreshold:
+      properties:
+        min_points:
+          anyOf:
+          - type: integer
+          - type: number
+          title: Min Points
+        grade:
+          type: string
+          minLength: 1
+          pattern: ^[^\u0000]*$
+          title: Grade
+      type: object
+      required:
+      - min_points
+      - grade
+      title: BrsThreshold
+      description: Соответствие минимального числа баллов оценке.
+    BulkError:
+      properties:
+        index:
+          type: integer
+          title: Index
+        code:
+          type: string
+          title: Code
+        message:
+          type: string
+          title: Message
+      type: object
+      required:
+      - index
+      - code
+      - message
+      title: BulkError
+      description: Ошибка отдельной записи массового запроса.
+    GradeBulkItem:
+      properties:
+        value:
+          type: string
+          maxLength: 10
+          title: Value
+        comment:
+          type: string
+          maxLength: 500
+          title: Comment
+        student_id:
+          type: string
+          format: uuid
+          title: Student Id
+        lesson_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Lesson Id
+        grade_type:
+          type: string
+          enum:
+          - current
+          - control
+          - credit
+          - exam
+          - coursework
+          title: Grade Type
+        weight:
+          type: number
+          title: Weight
+          default: 1.0
+      type: object
+      required:
+      - value
+      - student_id
+      - grade_type
+      title: GradeBulkItem
+      description: Одна запись массового запроса оценок.
+    GradePatchRequest:
+      properties:
+        value:
+          type: string
+          maxLength: 10
+          title: Value
+        comment:
+          type: string
+          maxLength: 500
+          title: Comment
+      type: object
+      required:
+      - value
+      title: GradePatchRequest
+      description: Новые значение и комментарий к оценке.
+    GradeResponse:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        offering_id:
+          type: string
+          format: uuid
+          title: Offering Id
+        lesson_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Lesson Id
+        student:
+          $ref: '#/components/schemas/Ref'
+        value:
+          type: string
+          title: Value
+        grade_type:
+          type: string
+          enum:
+          - current
+          - control
+          - credit
+          - exam
+          - coursework
+          title: Grade Type
+        weight:
+          type: number
+          title: Weight
+        comment:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Comment
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        updated_at:
+          type: string
+          format: date-time
+          title: Updated At
+        etag:
+          type: string
+          title: Etag
+      type: object
+      required:
+      - id
+      - offering_id
+      - lesson_id
+      - student
+      - value
+      - grade_type
+      - weight
+      - comment
+      - created_at
+      - updated_at
+      - etag
+      title: GradeResponse
+      description: Оценка в формате контракта журнала.
+    GradingRules:
+      properties:
+        script_hash:
+          type: string
+          enum:
+          - 62edfa800049d9a42cc5b6ca9d32938b
+          - 6efba394dae624a91f4c61c02400f5d0
+          title: Script Hash
+        source_journal_id:
+          type: string
+          pattern: ^[1-9][0-9]*$
+          title: Source Journal Id
+        source_journal_guid:
+          type: string
+          format: uuid
+          title: Source Journal Guid
+        source_period_id:
+          type: string
+          pattern: ^[1-9][0-9]*$
+          title: Source Period Id
+        source_period_guid:
+          type: string
+          format: uuid
+          title: Source Period Guid
+        source_registry_part_guid:
+          type: string
+          format: uuid
+          title: Source Registry Part Guid
+        source_registry_guid:
+          type: string
+          format: uuid
+          title: Source Registry Guid
+        source_orgunit_id:
+          type: string
+          pattern: ^[1-9][0-9]*$
+          title: Source Orgunit Id
+        source_settings_id:
+          type: string
+          pattern: ^[1-9][0-9]*$
+          title: Source Settings Id
+        orgunit_path:
+          items:
+            type: string
+          type: array
+          title: Orgunit Path
+        grade_scale:
+          type: string
+          enum:
+          - SCALE_2
+          - SCALE_5
+          title: Grade Scale
+        coefficients:
+          $ref: '#/components/schemas/JournalCoefficients'
+        events:
+          items:
+            $ref: '#/components/schemas/RuleEvent'
+          type: array
+          title: Events
+        origin:
+          type: string
+          enum:
+          - tandem_import
+          - local_draft
+          - local_approved
+          title: Origin
+          default: tandem_import
+        local_revision_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Local Revision Id
+      additionalProperties: false
+      type: object
+      required:
+      - script_hash
+      - source_journal_id
+      - source_journal_guid
+      - source_period_id
+      - source_period_guid
+      - source_registry_part_guid
+      - source_registry_guid
+      - source_orgunit_id
+      - source_settings_id
+      - orgunit_path
+      - grade_scale
+      - coefficients
+      - events
+      title: GradingRules
+      description: Снимок выбранного скрипта и настроек с внешней идентичностью.
+    GradingScaleCreate:
+      properties:
+        name:
+          type: string
+          minLength: 1
+          pattern: ^[^\u0000]*$
+          title: Name
+        values:
+          items:
+            type: string
+            minLength: 1
+            pattern: ^[^\u0000]*$
+          type: array
+          minItems: 1
+          title: Values
+        pass_value:
+          anyOf:
+          - type: string
+            pattern: ^[^\u0000]*$
+          - type: 'null'
+          title: Pass Value
+        brs_thresholds:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/BrsThreshold'
+            type: array
+          - type: 'null'
+          title: Brs Thresholds
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      - values
+      title: GradingScaleCreate
+      description: Данные нового локального шаблона без назначаемого клиентом идентификатора.
+    GradingScaleReplace:
+      properties:
+        name:
+          type: string
+          minLength: 1
+          pattern: ^[^\u0000]*$
+          title: Name
+        values:
+          items:
+            type: string
+            minLength: 1
+            pattern: ^[^\u0000]*$
+          type: array
+          minItems: 1
+          title: Values
+        pass_value:
+          anyOf:
+          - type: string
+            pattern: ^[^\u0000]*$
+          - type: 'null'
+          title: Pass Value
+        brs_thresholds:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/BrsThreshold'
+            type: array
+          - type: 'null'
+          title: Brs Thresholds
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      - values
+      title: GradingScaleReplace
+      description: Полная новая редакция шаблона без автоматического переноса использующих offerings.
+    GradingScaleVersionResponse:
+      properties:
+        name:
+          type: string
+          minLength: 1
+          pattern: ^[^\u0000]*$
+          title: Name
+        values:
+          items:
+            type: string
+            minLength: 1
+            pattern: ^[^\u0000]*$
+          type: array
+          minItems: 1
+          title: Values
+        pass_value:
+          anyOf:
+          - type: string
+            pattern: ^[^\u0000]*$
+          - type: 'null'
+          title: Pass Value
+        brs_thresholds:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/BrsThreshold'
+            type: array
+          - type: 'null'
+          title: Brs Thresholds
+        id:
+          type: string
+          format: uuid
+          title: Id
+        family_id:
+          type: string
+          format: uuid
+          title: Family Id
+        version:
+          type: integer
+          title: Version
+        archived:
+          type: boolean
+          title: Archived
+      type: object
+      required:
+      - name
+      - values
+      - id
+      - family_id
+      - version
+      - archived
+      title: GradingScaleVersionResponse
+      description: Неизменяемая версия локального шаблона и состояние выбора.
+    HTTPValidationError:
+      properties:
+        detail:
+          items:
+            $ref: '#/components/schemas/ValidationError'
+          type: array
+          title: Detail
+      type: object
+      title: HTTPValidationError
+    HealthResponse:
+      properties:
+        status:
+          type: string
+          title: Status
+        version:
+          type: string
+          title: Version
+      type: object
+      required:
+      - status
+      - version
+      title: HealthResponse
+    JournalCoefficients:
+      properties:
+        answer_weight:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Answer Weight
+        attendance_weight:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Attendance Weight
+        control_action_weight:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Control Action Weight
+        use_brs_in_session:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Use Brs In Session
+        owners:
+          additionalProperties:
+            type: string
+          type: object
+          title: Owners
+      additionalProperties: false
+      type: object
+      title: JournalCoefficients
+      description: Эффективные коэффициенты с отдельными значениями отсутствия и нуля.
+    LessonPatch:
+      properties:
+        topic:
+          type: string
+          maxLength: 500
+          title: Topic
+        lesson_type:
+          type: string
+          enum:
+          - lecture
+          - practice
+          - lab
+          - seminar
+          - exam
+          - consultation
+          title: Lesson Type
+        homework:
+          type: string
+          maxLength: 5000
+          title: Homework
+        comment:
+          type: string
+          maxLength: 2000
+          title: Comment
+      type: object
+      title: LessonPatch
+    LessonResponse:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        offering_id:
+          type: string
+          format: uuid
+          title: Offering Id
+        schedule_entry_external_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Schedule Entry External Id
+        date:
+          type: string
+          format: date
+          title: Date
+        pair_number:
+          type: integer
+          title: Pair Number
+        lesson_type:
+          type: string
+          enum:
+          - lecture
+          - practice
+          - lab
+          - seminar
+          - exam
+          - consultation
+          title: Lesson Type
+        topic:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Topic
+        homework:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Homework
+        extra:
+          type: boolean
+          title: Extra
+        closed:
+          type: boolean
+          title: Closed
+        etag:
+          type: string
+          title: Etag
+          description: Сильный ETag текущего представления занятия для If-Match.
+          readOnly: true
+      type: object
+      required:
+      - id
+      - offering_id
+      - schedule_entry_external_id
+      - date
+      - pair_number
+      - lesson_type
+      - topic
+      - homework
+      - extra
+      - closed
+      - etag
+      title: LessonResponse
+    OfferingList:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/OfferingResponse'
+          type: array
+          title: Items
+        meta:
+          $ref: '#/components/schemas/PageMeta'
+      type: object
+      required:
+      - items
+      - meta
+      title: OfferingList
+      description: Доступные дисциплины журнала и метаданные списка.
+    OfferingResponse:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        discipline:
+          $ref: '#/components/schemas/Ref'
+        group:
+          $ref: '#/components/schemas/Ref'
+        teacher:
+          $ref: '#/components/schemas/Ref'
+        period:
+          $ref: '#/components/schemas/Ref'
+        grading_scale_id:
+          type: string
+          format: uuid
+          title: Grading Scale Id
+      type: object
+      required:
+      - id
+      - discipline
+      - group
+      - teacher
+      - period
+      title: OfferingResponse
+      description: Дисциплина преподавателя для группы в учебном периоде.
+    OfferingSchemeResponse:
+      properties:
+        offering_id:
+          type: string
+          format: uuid
+          title: Offering Id
+        scale_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Scale Id
+        source_revision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Source Revision
+        rules:
+          anyOf:
+          - $ref: '#/components/schemas/GradingRules'
+          - type: 'null'
+        revisions:
+          items:
+            $ref: '#/components/schemas/SchemeRevisionResponse'
+          type: array
+          title: Revisions
+      type: object
+      required:
+      - offering_id
+      - scale_id
+      - source_revision
+      - rules
+      - revisions
+      title: OfferingSchemeResponse
+      description: Применимые правила и доступные редакции без студенческих строк.
+    ProblemError:
+      properties:
+        field:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Field
+        message:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Message
+        code:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Code
+      type: object
+      title: ProblemError
+    RiskAttendanceBasis:
+      properties:
+        numerator:
+          type: integer
+          title: Numerator
+        confirmed_denominator:
+          type: integer
+          title: Confirmed Denominator
+        unknown_lessons:
+          type: integer
+          title: Unknown Lessons
+        unmarked_lessons:
+          type: integer
+          title: Unmarked Lessons
+        revisions:
+          items:
+            type: string
+          type: array
+          title: Revisions
+        provenance:
+          items:
+            type: string
+          type: array
+          title: Provenance
+      additionalProperties: false
+      type: object
+      required:
+      - numerator
+      - confirmed_denominator
+      - unknown_lessons
+      - unmarked_lessons
+      - revisions
+      - provenance
+      title: RiskAttendanceBasis
+      description: Подтверждённые счётчики и неизвестные части основания бизнес-риска.
+    RuleEvent:
+      properties:
+        lesson_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Lesson Id
+        source_event_id:
+          type: string
+          pattern: ^[1-9][0-9]*$
+          title: Source Event Id
+        source_event_guid:
+          type: string
+          format: uuid
+          title: Source Event Guid
+        module_id:
+          type: string
+          title: Module Id
+        kind:
+          type: string
+          enum:
+          - action
+          - load
+          - other
+          title: Kind
+        weight:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Weight
+        weight_owner_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Weight Owner Id
+      additionalProperties: false
+      type: object
+      required:
+      - source_event_id
+      - source_event_guid
+      - module_id
+      - kind
+      title: RuleEvent
+      description: Проверенная связь локального занятия с колонкой и модулем источника.
+    SchemeAction:
+      properties:
+        revision_id:
+          type: string
+          format: uuid
+          title: Revision Id
+        reason:
+          anyOf:
+          - type: string
+            maxLength: 2000
+            pattern: ^[^\u0000]*$
+          - type: 'null'
+          title: Reason
+      additionalProperties: false
+      type: object
+      required:
+      - revision_id
+      title: SchemeAction
+      description: Явно выбранная редакция и основание перехода.
+    SchemeAssign:
+      properties:
+        scale_id:
+          type: string
+          format: uuid
+          title: Scale Id
+      additionalProperties: false
+      type: object
+      required:
+      - scale_id
+      title: SchemeAssign
+      description: Явный выбор шаблона для новой draft-редакции offering.
+    SchemeRevisionResponse:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        offering_id:
+          type: string
+          format: uuid
+          title: Offering Id
+        version:
+          type: integer
+          title: Version
+        scale_id:
+          type: string
+          format: uuid
+          title: Scale Id
+        status:
+          type: string
+          enum:
+          - draft
+          - review
+          - approved
+          - applied
+          - returned
+          title: Status
+        source_revision:
+          type: string
+          title: Source Revision
+        active:
+          type: boolean
+          title: Active
+        weights:
+          anyOf:
+          - $ref: '#/components/schemas/SchemeWeights'
+          - type: 'null'
+        script_hash:
+          type: string
+          title: Script Hash
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+      type: object
+      required:
+      - id
+      - offering_id
+      - version
+      - scale_id
+      - status
+      - source_revision
+      - active
+      - weights
+      - script_hash
+      - created_at
+      title: SchemeRevisionResponse
+      description: Настройки разрешённого offering без контингента и чужих оценок.
+    SchemeWeights:
+      properties:
+        answer_weight:
+          type: number
+          maximum: 70.0
+          minimum: 0.0
+          title: Answer Weight
+        attendance_weight:
+          type: number
+          maximum: 70.0
+          minimum: 0.0
+          title: Attendance Weight
+        control_action_weight:
+          type: number
+          maximum: 70.0
+          minimum: 0.0
+          title: Control Action Weight
+        event_weights:
+          additionalProperties:
+            type: number
+            maximum: 70.0
+            minimum: 0.0
+          propertyNames:
+            format: uuid
+          type: object
+          title: Event Weights
+        use_brs_in_session:
+          type: boolean
+          title: Use Brs In Session
+      additionalProperties: false
+      type: object
+      required:
+      - answer_weight
+      - attendance_weight
+      - control_action_weight
+      - event_weights
+      - use_brs_in_session
+      title: SchemeWeights
+      description: Редактируемые коэффициенты без произвольной подмены скрипта/идентичности.
+    ValidationError:
+      properties:
+        loc:
+          items:
+            anyOf:
+            - type: string
+            - type: integer
+          type: array
+          title: Location
+        msg:
+          type: string
+          title: Message
+        type:
+          type: string
+          title: Error Type
+        input:
+          title: Input
+        ctx:
+          type: object
+          title: Context
+      type: object
+      required:
+      - loc
+      - msg
+      - type
+      title: ValidationError

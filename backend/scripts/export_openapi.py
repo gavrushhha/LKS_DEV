@@ -239,6 +239,36 @@ def _verify_journal_contract(expected: dict[str, Any], actual: dict[str, Any]) -
             raise ValueError(f"{label}: заголовок курсора не соответствует контракту")
 
 
+def _verify_scoped_reads(expected: dict[str, Any], actual: dict[str, Any]) -> None:
+    for route in ("/api/v1/grading-scales", "/api/v1/journal/offerings/{offering_id}/summary"):
+        reference = expected["paths"][route]
+        expected_operation = reference["get"]
+        operation = actual["paths"][route]["get"]
+        if operation["operationId"] != expected_operation["operationId"] or operation.get("security") != [
+            {"bearerAuth": []}
+        ]:
+            raise ValueError(f"{route}: operationId или авторизация не соответствует контракту")
+        parameters = [
+            expected["components"]["parameters"][item["$ref"].rsplit("/", 1)[-1]] if "$ref" in item else item
+            for item in reference.get("parameters", []) + expected_operation.get("parameters", [])
+        ]
+        _verify_parameters("OpenAPI", route, operation.get("parameters", []), parameters)
+        if operation["responses"] != expected_operation["responses"]:
+            raise ValueError(f"{route}: ответы не соответствуют контракту")
+    for name in ("StudentSummary", "JournalSummary"):
+        generated = _journal_schema(
+            actual["components"]["schemas"][name], actual["components"]["schemas"], request=False
+        )
+        reference_schema = expected["components"]["schemas"][name]
+        # Общая GradingScale уже проверяется ниже; здесь сверяем саму проекцию.
+        if set(actual["components"]["schemas"][name]["properties"]) != set(reference_schema["properties"]):
+            raise ValueError(f"{name}: состав полей не соответствует контракту")
+        if name == "StudentSummary" and generated != _journal_schema(
+            reference_schema, expected["components"]["schemas"], request=False
+        ):
+            raise ValueError(f"{name}: проекция не соответствует контракту")
+
+
 def verify_openapi_contract(actual: dict[str, Any]) -> None:
     """Сверить две эталонные спеки между собой и сгенерированную схему OpenAPI с ними."""
     spec_bytes = [path.read_bytes() for path in REFERENCE_SPECS]
@@ -253,6 +283,7 @@ def verify_openapi_contract(actual: dict[str, Any]) -> None:
         if missing:
             raise ValueError(f"{spec_path.name}: отсутствуют маршруты: {', '.join(sorted(missing))}")
         _verify_journal_contract(expected, actual)
+        _verify_scoped_reads(expected, actual)
         for route, act_path_item in actual_paths.items():
             if route not in expected.get("paths", {}):
                 raise ValueError(f"{spec_path.name}: маршрут {route} отсутствует в эталонной спеке")

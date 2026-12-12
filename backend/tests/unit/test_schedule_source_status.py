@@ -7,10 +7,19 @@ import yaml
 from httpx import AsyncClient
 
 from app.core.config import settings
+from app.core.deps import User, get_current_user
 from app.main import app
 from app.schemas.schedule import SourceStatus
 
 STATUS_URL = "/api/v1/schedule/source-status"
+
+
+@pytest.fixture(autouse=True)
+def trusted_operator(monkeypatch):
+    """Сохранить предметные проверки статуса под отдельно проверенной личностью оператора."""
+    monkeypatch.setitem(
+        app.dependency_overrides, get_current_user, lambda: User("1", "operator", ("operator",))
+    )
 
 
 @pytest.mark.parametrize(
@@ -45,7 +54,7 @@ async def test_source_status_before_first_read(client: AsyncClient, monkeypatch:
     payload = response.json()
     assert payload["mode"] in ("replica", "snapshot")
     assert payload["is_stale"] is True
-    assert payload["last_error"] is None
+    assert "last_error" not in payload
     assert "last_attempt_at" not in payload
     assert "last_success_at" not in payload
     assert "lag_seconds" not in payload

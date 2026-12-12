@@ -334,17 +334,19 @@ async def test_api_retains_valid_row_with_invalid_unicode(stand):
         app.state.db_sessions = previous_sessions
 
 
-async def test_replay_still_returns_applied_result_after_statement_closes(stand):
-    """Закрытие запрещает новые записи, но не чтение результата прежнего запроса."""
+async def test_replay_checks_current_statement_state(stand):
+    """Проверить актуальное состояние до ответа на повтор write-операции."""
     sessions, offering, _, _, period, apply = stand
     key = uuid4()
     items = [{"student_id": str(uuid4()), "status": "present"}]
-    applied = await apply(items, key)
+    await apply(items, key)
     async with sessions.begin() as session:
         session.add(
             Statement(id=uuid4(), offering_id=offering, period_id=period, version=1, status="closed", rows=[])
         )
-    assert await apply(items, key) == applied
+    with pytest.raises(ApiError) as error:
+        await apply(items, key)
+    assert error.value.code == "statement_closed"
     with pytest.raises(ApiError) as error:
         await apply(items)
     assert error.value.code == "statement_closed"

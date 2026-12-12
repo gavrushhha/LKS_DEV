@@ -7,7 +7,6 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Header, Path, Query, Request, Response
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.core.config import settings
 from app.core.deps import User, require_roles
@@ -34,7 +33,6 @@ from app.services.snapshot_source_status import read_snapshot_source_status
 
 router = APIRouter(prefix="/schedule", tags=["Schedule"])
 source_status_router = APIRouter(prefix="/schedule", tags=["System"])
-_optional_bearer = HTTPBearer(auto_error=False, scheme_name="bearerAuth")
 logger = get_logger(__name__)
 SourceId = Annotated[str, Query(pattern=DICTIONARY_ID_PATTERN)]
 LessonType = Literal["lecture", "practice", "lab", "seminar", "exam", "consultation", "other"]
@@ -440,15 +438,16 @@ async def list_bell_schedules(
     operation_id="getScheduleSourceStatus",
     summary="Состояние источника расписания",
     description=(
-        "Диагностика для фронтенда и мониторинга: режим доступа к источнику, время последнего\n"
-        "успешного чтения, отставание, признак устаревания данных."
+        "Диагностика для администратора и оператора с пользовательским JWT: режим источника, "
+        "время последнего успешного чтения, отставание и устаревание. last_error в HTTP не выдаётся."
     ),
     response_description="Состояние источника",
+    responses={code: _SCHEDULE_ERRORS[code] for code in (401, 403, 503)},
 )
 async def get_source_status(
     request: Request,
     response: Response,
-    _credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_optional_bearer)] = None,
+    _user: Annotated[User, Depends(require_roles("admin", "operator"))],
 ) -> SourceStatus:
     """Получить последнее известное состояние источника расписания."""
     response.headers["Cache-Control"] = "no-store"

@@ -62,6 +62,20 @@ async def test_patch_rejects_stale_etag() -> None:
     session.add.assert_not_called()
 
 
+async def test_patch_rejects_value_outside_scale() -> None:
+    """Отклонить оценку вне шкалы без изменения записи и аудита."""
+    repo, session, grade, actor = setup_repository()
+    with pytest.raises(ApiError) as error:
+        await repo.patch_grade(
+            grade.id, actor, "9", "Причина изменения", grade_etag(grade.id, grade.updated_at), ("teacher",)
+        )
+    assert error.value.status_code == 422
+    assert error.value.code == "business_rule_violation"
+    assert grade.value == "5"
+    session.add.assert_not_called()
+    session.flush.assert_not_awaited()
+
+
 @pytest.mark.parametrize(("hours", "value"), [(1, "4"), (25, "5")])
 async def test_patch_requires_comment(hours, value) -> None:
     """Не разрешать понижение или позднюю правку без комментария."""

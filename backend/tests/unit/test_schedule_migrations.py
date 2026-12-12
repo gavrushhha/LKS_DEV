@@ -61,7 +61,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
     config = Config(str(BACKEND / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND / "migrations"))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["20261208_01"]
+    assert scripts.get_heads() == ["20261212_01"]
 
     first = load_revision("20261127_01_schedule_snapshot.py")
     second = load_revision("7b44e6b809df_add_grading_scales.py")
@@ -71,6 +71,8 @@ def test_migrations_create_expected_columns_and_are_reversible():
     sixth = load_revision("20261206_02_bulk_expiry_seed_upgrade.py")
     seventh = load_revision("20261206_03_attendance_idempotency.py")
     eighth = load_revision("20261208_01_tandem_outbox.py")
+    ninth = load_revision("20261212_01_grading_rules.py")
+    assert ninth.down_revision == eighth.revision
     assert eighth.down_revision == seventh.revision
     assert seventh.down_revision == sixth.revision
     assert sixth.down_revision == fifth.revision
@@ -126,7 +128,10 @@ def test_migrations_create_expected_columns_and_are_reversible():
         for model in MODELS:
             assert model.__table__.schema == "education"
             columns = {column["name"] for column in inspector.get_columns(model.__tablename__)}
-            assert columns == set(model.__table__.columns.keys())
+            expected_columns = set(model.__table__.columns.keys())
+            if model is Attendance:
+                expected_columns.remove("absence_valid")
+            assert columns == expected_columns
             pk = set(inspector.get_pk_constraint(model.__tablename__)["constrained_columns"])
             assert pk == {column.name for column in model.__table__.primary_key.columns}
         indexes = dict(
@@ -164,12 +169,28 @@ def test_migrations_create_expected_columns_and_are_reversible():
             sixth.upgrade()
             seventh.upgrade()
             eighth.upgrade()
+            ninth.upgrade()
+        assert {"grading_rule_snapshot", "grading_student_source"} <= set(
+            inspect(connection).get_table_names()
+        )
+        absence_valid = next(
+            column
+            for column in inspect(connection).get_columns("attendance")
+            if column["name"] == "absence_valid"
+        )
+        assert not absence_valid["nullable"]
         assert "tandem_outbox" in inspect(connection).get_table_names()
         assert "attendance_bulk_request" in inspect(connection).get_table_names()
         with Operations.context(context):
+            ninth.downgrade()
             eighth.downgrade()
             seventh.downgrade()
         assert "tandem_outbox" not in inspect(connection).get_table_names()
+        assert "grading_rule_snapshot" not in inspect(connection).get_table_names()
+        assert "grading_student_source" not in inspect(connection).get_table_names()
+        assert "absence_valid" not in {
+            column["name"] for column in inspect(connection).get_columns("attendance")
+        }
         assert "attendance_bulk_request" not in inspect(connection).get_table_names()
         assert "bulk_request" in inspect(connection).get_table_names()
         with Operations.context(context):
