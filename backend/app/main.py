@@ -2,8 +2,10 @@
 
 import asyncio
 import re
+import traceback
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -37,11 +39,11 @@ from app.integrations.access import AccessClient
 from app.integrations.access_stub import StubAccessProvider
 from app.integrations.identity import IdentityProvider
 from app.integrations.statement_contracts import (
-    TransientStatementFiles,
+    UnconfiguredStatementFiles,
     UnconfiguredStatementPolicy,
     UnconfiguredStatementRating,
 )
-from app.integrations.statement_files import S3StatementFiles
+from app.integrations.statement_files import LocalStatementFiles, S3StatementFiles
 from app.models.journal import AttendanceBulkRequestRecord, BulkRequestRecord
 from app.models.statement_support import StatementImportRequest
 from app.repositories.dictionary_repository import DictionaryRepository
@@ -192,8 +194,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.statement_files = S3StatementFiles(
             app.state.statement_s3_client, settings.statement_s3_bucket
         )
+    elif settings.statement_files_directory:
+        app.state.statement_files = LocalStatementFiles(Path(settings.statement_files_directory))
     else:
-        app.state.statement_files = TransientStatementFiles()
+        app.state.statement_files = UnconfiguredStatementFiles()
     app.state.schedule_service = None
     app.state.bell_schedule_service = None
     if settings.app_env == "dev" and settings.schedule_mock_enabled:
@@ -247,6 +251,19 @@ async def request_id_middleware(request: Request, call_next: RequestResponseEndp
     try:
         try:
             response = await call_next(request)
+        except SQLAlchemyError as exc:
+            # DETAIL драйвера может содержать ПДн: сохраняем только расположение кадров стека.
+            logger.error(
+                "unhandled_database_error",
+                error_type=type(exc).__name__,
+                frames=[
+                    {"file": Path(frame.filename).name, "line": frame.lineno, "function": frame.name}
+                    for frame in traceback.extract_tb(exc.__traceback__)
+                ],
+            )
+            response = problem_response(
+                500, "internal_error", "Внутренняя ошибка сервера", trace_id=request_id
+            )
         except Exception:
             logger.exception("unhandled_exception")
             response = problem_response(

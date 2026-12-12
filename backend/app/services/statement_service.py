@@ -130,6 +130,14 @@ class StatementService:
                     raise ApiError(409, "idempotency_conflict", "Ключ уже использован для другого запроса")
                 return result
             snapshot = await self._source.get(request.source_guid)
+            try:
+                snapshot = SourceStatement.model_validate(
+                    snapshot.model_dump() | {"signature_observed": snapshot.signature_observed}
+                )
+            except ValidationError as exc:
+                raise ApiError(
+                    503, "statement_source_invalid", "Источник вернул некорректную ведомость"
+                ) from exc
             if snapshot.source_guid != request.source_guid or snapshot.version != request.revision:
                 raise ApiError(
                     409, "statement_revision_conflict", "Идентичность или версия источника изменилась"
@@ -163,6 +171,8 @@ class StatementService:
             if action == "close" and not set(user.roles) & {"methodist", "admin"}:
                 raise ApiError(403, "insufficient_scope", "Нет прав на закрытие ведомости")
             if current.closed_at is not None or record.status == "closed":
+                if action == "close":
+                    raise ApiError(409, "statement_already_closed", "Ведомость уже закрыта")
                 raise ApiError(403, "statement_closed", "Ведомость закрыта")
             if request.revision != current.version:
                 raise ApiError(409, "statement_revision_conflict", "Версия ведомости изменилась")

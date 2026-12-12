@@ -75,3 +75,11 @@ class TransientStatementFiles:
     async def put(self, key: str, content: bytes, media_type: str) -> None:
         """Оставить постоянное хранение отключённым до подключения files/S3."""
         return None
+
+
+class UnconfiguredStatementFiles:
+    """Недоступное постоянное хранилище без ложного подтверждения сохранения."""
+
+    async def put(self, key: str, content: bytes, media_type: str) -> None:
+        """Отказать в выдаче, если обязательное хранение не подключено."""
+        raise ApiError(503, "statement_files_unavailable", "Постоянное хранилище ведомостей не настроено")

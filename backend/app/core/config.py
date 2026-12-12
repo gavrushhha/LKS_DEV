@@ -61,6 +61,8 @@ class Settings(BaseSettings):
     statement_bindings_file: str | None = None
     statement_pdf_font_path: str = ""
     statement_s3_bucket: str = ""
+    statement_files_directory: str = ""
+    statement_events_exchange: str = ""
     statement_s3_endpoint_url: str = ""
     statement_s3_region: str = "us-east-1"
     statement_s3_access_key: SecretStr = Field(default=SecretStr(""), repr=False)
@@ -70,6 +72,10 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_environment(self) -> "Settings":
+        if self.statement_files_directory and self.app_env != "dev":
+            raise ValueError("Локальное хранилище ведомостей разрешено только для dev")
+        if self.statement_files_directory and self.statement_s3_bucket:
+            raise ValueError("Выберите одно хранилище ведомостей")
         if self.statement_s3_bucket and not (
             self.statement_s3_access_key.get_secret_value()
             and self.statement_s3_secret_key.get_secret_value()

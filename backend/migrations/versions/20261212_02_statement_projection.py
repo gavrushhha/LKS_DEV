@@ -27,6 +27,15 @@ _COLUMNS = {
 def upgrade() -> None:
     """Расширить представление без генерации внешних GUID для старых строк."""
     schema = "education" if op.get_bind().dialect.name == "postgresql" else None
+    if schema is not None:
+        op.alter_column(
+            "statement",
+            "status",
+            existing_type=sa.String(32),
+            type_=sa.String(64),
+            existing_nullable=False,
+            schema=schema,
+        )
     for name, kind in _COLUMNS.items():
         op.add_column("statement", sa.Column(name, kind, nullable=True), schema=schema)
     op.add_column(
@@ -84,6 +93,15 @@ def downgrade() -> None:
         unique=True,
         schema=schema,
     )
+    if schema is not None:
+        op.alter_column(
+            "statement",
+            "status",
+            existing_type=sa.String(64),
+            type_=sa.String(32),
+            existing_nullable=False,
+            schema=schema,
+        )
     op.drop_table("statement_import_request", schema=schema)
     op.drop_table("statement_event", schema=schema)
     op.drop_index("ix_statement_offering_period_version", table_name="statement", schema=schema)

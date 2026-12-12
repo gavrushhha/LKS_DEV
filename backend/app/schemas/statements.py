@@ -43,6 +43,7 @@ class SourceStatement(BaseModel):
     fixed_at: datetime | None = None
     signed_at: datetime | None = None
     signature_stub: bool = False
+    signature_observed: bool = Field(default=False, exclude=True)
     signed_by: UUID | None = None
     closed_at: datetime | None = None
     template_id: str = Field(default="technical_v1", min_length=1, max_length=128)

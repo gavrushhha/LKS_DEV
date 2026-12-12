@@ -143,13 +143,16 @@ class Statement(Base):
     """Локальное представление электронной мастер-ведомости."""
 
     __tablename__ = "statement"
-    __table_args__ = (Index("ix_statement_offering_period_version", "offering_id", "period_id", "version"),)
+    __table_args__ = (
+        Index("ix_statement_offering_period_version", "offering_id", "period_id", "version"),
+        Index("uq_statement_source_guid", "source_guid", unique=True),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     offering_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("education.offering.id"))
     period_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     version: Mapped[int] = mapped_column(Integer)
-    status: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(64))
     rows: Mapped[list[dict[str, object]]] = mapped_column(JSONB().with_variant(JSON(), "sqlite"))
     pdf_file_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     source_guid: Mapped[uuid.UUID | None] = mapped_column(Uuid)

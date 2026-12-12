@@ -753,3 +753,160 @@ async def test_sql_scope_filters_before_materializing_foreign_rows(statements_ap
             await session.execute(delete(AuditRecord).where(AuditRecord.entity_id == foreign_id))
             await session.execute(delete(Statement).where(Statement.id == foreign_id))
             await session.execute(delete(Offering).where(Offering.id == foreign_offering))
+
+
+@pytest.mark.parametrize("length", [32, 33, 64, 65])
+async def test_source_status_boundaries_on_postgres(statements_api, length):
+    ctx = statements_api
+    ctx.source.snapshot = ctx.source.snapshot.model_copy(update={"source_status": "s" * length})
+    response = await ctx.client.post(
+        "/api/v1/statements",
+        headers={"Idempotency-Key": str(uuid4())},
+        json={
+            "source_guid": str(ctx.source.snapshot.source_guid),
+            "revision": 1,
+        },
+    )
+    if length <= 64:
+        assert response.status_code == 201, response.text
+        async with ctx.sessions() as session:
+            record = await session.get(Statement, UUID(response.json()["id"]))
+            assert record.status == record.source_status == "s" * length
+    else:
+        assert response.status_code == 503 and response.json()["code"] == "statement_source_invalid"
+
+
+@pytest.mark.parametrize("exchange_confirmed", [False, True])
+async def test_unread_signature_survives_reimport_and_confirmed_absence_conflicts(
+    statements_api, exchange_confirmed
+):
+    ctx = statements_api
+    first = await prepare(ctx)
+    signed_at = datetime.now(UTC)
+
+    async def sign(user, current, action, data):
+        assert action == "sign"
+        return StatementDecision(
+            current.model_copy(
+                update={
+                    "signed_at": signed_at,
+                    "signed_by": ctx.actor,
+                    "signature_stub": True,
+                }
+            )
+        )
+
+    app.state.statement_policy = SimpleNamespace(apply=sign)
+    path = f"/api/v1/statements/{first['id']}"
+    signed = await ctx.client.post(path + "/sign", json={"revision": 1})
+    assert signed.status_code == 200 and signed.json()["signature_stub"] is True
+    async with ctx.sessions.begin() as session:
+        outgoing = list(
+            await session.scalars(
+                select(TandemOutbox).where(
+                    TandemOutbox.source_table == "statement", TandemOutbox.record_id == first["id"]
+                )
+            )
+        )
+        assert len(outgoing) == 1
+        if exchange_confirmed:
+            # Только локальная имитация подтверждения: внешняя доставка не выполняется.
+            outgoing[0].delivered_at = datetime.now(UTC)
+    ctx.source.snapshot = ctx.source.snapshot.model_copy(update={"number": "из источника"})
+    imported = await prepare(ctx)
+    for field in ("signed_at", "signed_by", "signature_stub"):
+        assert imported[field] == signed.json()[field]
+    async with ctx.sessions() as session:
+        audits = list(
+            await session.scalars(
+                select(AuditRecord)
+                .where(AuditRecord.entity_id == UUID(first["id"]))
+                .order_by(AuditRecord.created_at)
+            )
+        )
+        assert len(audits) == 3 and audits[-1].action == "imported"
+        assert audits[-1].before["signed_at"] == audits[-1].after["signed_at"]
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(TandemOutbox)
+                .where(TandemOutbox.source_table == "statement", TandemOutbox.record_id == first["id"])
+            )
+            == 1
+        )
+    ctx.source.snapshot = ctx.source.snapshot.model_copy(update={"signature_observed": True})
+    conflict = await ctx.client.post(
+        "/api/v1/statements",
+        headers={"Idempotency-Key": str(uuid4())},
+        json={
+            "source_guid": first["source_guid"],
+            "revision": 1,
+        },
+    )
+    assert conflict.status_code == 409 and conflict.json()["code"] == "statement_signature_conflict"
+    assert (await ctx.client.get(path)).json()["signed_at"] == signed.json()["signed_at"]
+
+
+async def test_repeat_close_uses_conflict_after_current_authorization(statements_api):
+    ctx = statements_api
+    ctx.source.snapshot = ctx.source.snapshot.model_copy(update={"closed_at": datetime.now(UTC)})
+    first = await prepare(ctx)
+    path = f"/api/v1/statements/{first['id']}"
+    ctx.user["current"] = User(str(ctx.outsider), "test", ("admin",))
+    response = await ctx.client.post(path + "/close", json={"revision": 1})
+    assert response.status_code == 409 and response.json()["code"] == "statement_already_closed"
+    edit = await ctx.client.patch(path, json={"revision": 1})
+    assert edit.status_code == 403 and edit.json()["code"] == "statement_closed"
+    ctx.user["current"] = ctx.teacher
+    teacher = await ctx.client.post(path + "/close", json={"revision": 1})
+    assert teacher.status_code == 403 and teacher.json()["code"] == "insufficient_scope"
+    ctx.user["current"] = User(str(ctx.outsider), "test", ("admin",))
+    ctx.provider.has_access.return_value = False
+    denied = await ctx.client.post(path + "/close", json={"revision": 1})
+    assert denied.status_code == 403 and denied.json()["code"] == "insufficient_scope"
+
+
+async def test_export_persists_actual_bytes_and_worker_uses_confirm_adapter(
+    statements_api, tmp_path, monkeypatch
+):
+    import aio_pika
+    from pamqp.commands import Basic
+
+    from app.core.config import settings
+    from app.integrations.statement_files import LocalStatementFiles
+    from scripts import statement_worker
+
+    ctx = statements_api
+    first = await prepare(ctx)
+    app.state.statement_files = LocalStatementFiles(tmp_path)
+    response = await ctx.client.get(f"/api/v1/statements/{first['id']}/pdf")
+    files = list(tmp_path.rglob("*.pdf"))
+    assert response.status_code == 200 and len(files) == 1
+    assert files[0].read_bytes() == response.content
+    app.state.statement_policy = ExplicitTestPolicy()
+    assert (
+        await ctx.client.post(f"/api/v1/statements/{first['id']}/submit", json={"revision": 1})
+    ).status_code == 200
+    exchange = AsyncMock()
+    exchange.publish.return_value = Basic.Ack()
+    channel = AsyncMock()
+    channel.get_exchange.return_value = exchange
+    connection = AsyncMock()
+    connection.__aenter__.return_value = connection
+    connection.channel.return_value = channel
+    connector = AsyncMock(return_value=connection)
+    monkeypatch.setattr(aio_pika, "connect_robust", connector)
+    monkeypatch.setattr(statement_worker, "create_lks_engine", lambda dsn: ctx.engine)
+    monkeypatch.setattr(settings, "statement_events_exchange", "local-test-statements")
+    assert await statement_worker.run(once=True, status=True) == 0
+    connector.assert_not_awaited()
+    assert await statement_worker.run(once=True, status=False) == 0
+    connection.channel.assert_awaited_once_with(publisher_confirms=True, on_return_raises=True)
+    channel.get_exchange.assert_awaited_once_with("local-test-statements", ensure=True)
+    assert exchange.publish.await_count == 1
+    async with ctx.sessions() as session:
+        event_row = await session.scalar(
+            select(StatementEvent).where(StatementEvent.statement_id == UUID(first["id"]))
+        )
+        assert event_row.delivered_at is not None
+        assert exchange.publish.call_args.args[0].message_id == str(event_row.id)

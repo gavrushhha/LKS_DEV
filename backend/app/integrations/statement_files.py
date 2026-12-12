@@ -1,7 +1,11 @@
 """Хранение бинарных выгрузок в закрытом S3 без выдачи публичных ссылок."""
 
 import asyncio
+import os
+from hashlib import sha256
+from pathlib import Path
 from typing import Protocol
+from uuid import uuid4
 
 from app.core.errors import ApiError
 from app.core.logging import get_logger
@@ -37,3 +41,33 @@ class S3StatementFiles:
         except Exception as exc:
             logger.warning("statement_file_store_failed", error_type=type(exc).__name__)
             raise ApiError(503, "statement_files_unavailable", "Хранилище ведомостей недоступно") from exc
+
+
+class LocalStatementFiles:
+    """Долговременное dev-хранилище для проверки сохранности выгрузок."""
+
+    def __init__(self, root: Path) -> None:
+        """Принять явный корень без подмены files service API."""
+        self._root = root.resolve()
+
+    def _write(self, key: str, content: bytes) -> None:
+        path = self._root.joinpath(*key.split("/"))
+        if ".." in key.split("/") or not path.resolve().is_relative_to(self._root):
+            raise ValueError("Ключ файла выходит за пределы хранилища")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(path.name + "." + str(uuid4()) + ".tmp")
+        try:
+            temporary.write_bytes(content)
+            if sha256(temporary.read_bytes()).digest() != sha256(content).digest():
+                raise OSError("Контрольная сумма файла не совпадает")
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    async def put(self, key: str, content: bytes, media_type: str) -> None:
+        """Атомарно сохранить выгрузку до бинарной выдачи без публичной ссылки."""
+        try:
+            await asyncio.to_thread(self._write, key, content)
+        except (OSError, ValueError) as exc:
+            logger.warning("statement_local_store_failed", error_type=type(exc).__name__)
+            raise ApiError(503, "statement_files_unavailable", "Локальное хранилище недоступно") from exc

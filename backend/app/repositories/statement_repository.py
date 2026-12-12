@@ -148,6 +148,22 @@ class StatementRepository:
             select(Statement).where(Statement.source_guid == snapshot.source_guid).with_for_update()
         )
         before = statement_snapshot(record).model_dump(mode="json") if record else None
+        if imported and record is not None:
+            previous_signature = (record.signed_at, record.signed_by, record.signature_stub)
+            incoming_signature = (snapshot.signed_at, snapshot.signed_by, snapshot.signature_stub)
+            if not snapshot.signature_observed:
+                # Непрочитанная подпись источника не является командой отмены локального подтверждения.
+                snapshot = snapshot.model_copy(
+                    update={
+                        "signed_at": record.signed_at,
+                        "signed_by": record.signed_by,
+                        "signature_stub": record.signature_stub,
+                    }
+                )
+            elif any(previous_signature) and incoming_signature != previous_signature:
+                raise ApiError(
+                    409, "statement_signature_conflict", "Состояние подписи требует согласования с источником"
+                )
         if record is not None:
             if record.offering_id != snapshot.offering_id or record.period_id != snapshot.period_id:
                 raise ApiError(
