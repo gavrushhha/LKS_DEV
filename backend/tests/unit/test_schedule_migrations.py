@@ -226,7 +226,6 @@ def test_migrations_create_expected_columns_and_are_reversible():
             twelfth.downgrade()
             eleventh.downgrade()
             tenth.downgrade()
-            tenth.downgrade()
             ninth.downgrade()
             eighth.downgrade()
             seventh.downgrade()
