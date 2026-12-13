@@ -8,6 +8,7 @@ import httpx
 import pytest
 import uvicorn
 from sqlalchemy import select
+from starlette.types import Receive, Scope, Send
 from test_gradebook_read_postgres import _headers
 from test_gradebook_read_postgres import gradebook as gradebook
 from test_gradebook_storage_postgres import migrated_gradebook as migrated_gradebook
@@ -29,9 +30,21 @@ pytestmark = pytest.mark.e2e
 @pytest.fixture
 async def http_api(gradebook, unused_tcp_port):
     """Открыть реальный HTTP-порт с тестовыми ресурсами через штатный app.state."""
+    request_in_progress = asyncio.Lock()
+
+    async def serve_request(scope: Scope, receive: Receive, send: Send) -> None:
+        async with request_in_progress:
+            await app(scope, receive, send)
+
+    async def wait_for_request_cleanup(response: httpx.Response) -> None:
+        await response.aread()
+        # HTTP-ответ может прийти до закрытия сессии на общем соединении фикстуры.
+        async with asyncio.timeout(10), request_in_progress:
+            pass
+
     server = uvicorn.Server(
         uvicorn.Config(
-            app,
+            serve_request,
             host="127.0.0.1",
             port=unused_tcp_port,
             lifespan="off",
@@ -48,7 +61,11 @@ async def http_api(gradebook, unused_tcp_port):
                     await running
                     pytest.fail("HTTP-сервер остановился до запуска")
                 await asyncio.sleep(0.01)
-        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{unused_tcp_port}", timeout=10) as client:
+        async with httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{unused_tcp_port}",
+            timeout=10,
+            event_hooks={"response": [wait_for_request_cleanup]},
+        ) as client:
             yield client
     finally:
         server.should_exit = True
