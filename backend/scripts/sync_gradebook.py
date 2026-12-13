@@ -15,7 +15,6 @@ from app.core.lks_db import create_lks_engine
 from app.core.logging import configure_logging
 from app.integrations.strict_json import load_unique_json
 from app.services.gradebook_projection import JournalGradebookInput, refresh_journal_gradebook
-from app.services.statement_rating import TandemStatementRating
 
 
 async def run(study: JournalGradebookInput) -> int:
@@ -23,9 +22,7 @@ async def run(study: JournalGradebookInput) -> int:
     engine = create_lks_engine(settings.lks_db_dsn.get_secret_value())
     try:
         async with async_sessionmaker(engine)() as session, session.begin():
-            return await refresh_journal_gradebook(
-                session, study, TandemStatementRating(settings.statement_rating_bindings_file)
-            )
+            return await refresh_journal_gradebook(session, study)
     finally:
         await engine.dispose()
 

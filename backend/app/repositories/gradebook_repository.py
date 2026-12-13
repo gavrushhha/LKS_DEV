@@ -200,16 +200,27 @@ class GradebookRepository:
             (snapshot_confirmed, TranscriptSnapshot.source),
             (journal_confirmed, JOURNAL_PROJECTION_SOURCE),
         )
+        compatible_journal = and_(
+            snapshot_confirmed,
+            journal_confirmed,
+            TranscriptSnapshot.source != JOURNAL_PROJECTION_SOURCE,
+            TranscriptSnapshot.source_plan_id == GradebookJournalPlan.source_plan_id,
+        )
         query = (
             select(
                 plan,
                 _progress_revision(),
+                source,
+                case((compatible_journal, GradebookJournalPlan.plan_disciplines)),
+                GradebookEntry.source,
                 GradebookEntry.discipline_id,
                 GradebookEntry.plan_attestation_id,
-                and_(
-                    GradebookEntry.publication_state == "published",
-                    GradebookEntry.result_positive.is_(True),
-                    ~_under_correction(),
+                case(
+                    (or_(GradebookEntry.publication_state == "correcting", _under_correction()), false()),
+                    (
+                        GradebookEntry.publication_state == "published",
+                        func.coalesce(GradebookEntry.result_positive, false()),
+                    ),
                 ),
             )
             .select_from(JournalStudent)
@@ -219,7 +230,10 @@ class GradebookRepository:
                 GradebookEntry,
                 and_(
                     GradebookEntry.student_id == JournalStudent.id,
-                    GradebookEntry.source == source,
+                    or_(
+                        GradebookEntry.source == source,
+                        and_(compatible_journal, GradebookEntry.source == JOURNAL_PROJECTION_SOURCE),
+                    ),
                     GradebookEntry.plan_attestation_id.is_not(None),
                 ),
             )
@@ -228,13 +242,40 @@ class GradebookRepository:
         rows = (await self._session.execute(query)).all()
         if not rows:
             return None
-        plan, revision, *_ = rows[0]
+        selected_plan, revision, selected_source, journal_plan, *_ = rows[0]
+        matching_pairs = (
+            {
+                (discipline, attestation)
+                for discipline, attestations in selected_plan.items()
+                for attestation in attestations
+                if attestation in journal_plan.get(discipline, ())
+            }
+            if selected_plan and journal_plan
+            else set()
+        )
+        authoritative_pairs = {
+            (discipline, attestation)
+            for _, _, _, _, entry_source, discipline, attestation, result in rows
+            if entry_source == selected_source and result is not None
+        }
+        fallback_pairs = matching_pairs - authoritative_pairs
+        journal_pairs = {
+            (discipline, attestation)
+            for _, _, _, _, entry_source, discipline, attestation, _ in rows
+            if entry_source == JOURNAL_PROJECTION_SOURCE and (discipline, attestation) in fallback_pairs
+        }
         evidence = [
-            AttestationEvidence(discipline, attestation, bool(passed))
-            for _, _, discipline, attestation, passed in rows
-            if discipline is not None and attestation is not None
+            AttestationEvidence(discipline, attestation, bool(result))
+            for _, _, _, _, entry_source, discipline, attestation, result in rows
+            if discipline is not None
+            and attestation is not None
+            and (
+                entry_source == JOURNAL_PROJECTION_SOURCE
+                if (discipline, attestation) in journal_pairs
+                else entry_source == selected_source
+            )
         ]
-        return ProgramBasis(plan, revision, evidence)
+        return ProgramBasis(selected_plan, revision, evidence)
 
     async def import_journal_plan(self, plan: GradebookJournalPlan) -> None:
         """Сохранить план журнала отдельно и защитить несовместимые назначения."""

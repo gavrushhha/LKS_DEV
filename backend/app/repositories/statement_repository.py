@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import ColumnElement, String, and_, cast, false, func, or_, select, text, true
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.core.deps import User
 from app.core.errors import ApiError
@@ -190,6 +191,36 @@ class StatementRepository:
                 .order_by(StatementRevision.revision.desc())
             )
         )
+
+    async def last_rating_snapshot(self, record: Statement) -> StatementResponse | None:
+        """Прочитать редакцию после штатного расчёта в текущем поколении периода."""
+        before = aliased(StatementRevision)
+        snapshot = await self.session.scalar(
+            select(StatementRevision.snapshot)
+            .join(
+                before,
+                and_(
+                    before.statement_id == StatementRevision.statement_id,
+                    before.revision + 1 == StatementRevision.revision,
+                ),
+            )
+            .outerjoin(
+                StatementPeriod,
+                and_(
+                    StatementPeriod.offering_id == record.offering_id,
+                    StatementPeriod.period_id == record.period_id,
+                ),
+            )
+            .where(
+                StatementRevision.statement_id == record.id,
+                before.action == "refresh_rating",
+                StatementRevision.revision < record.workflow_revision,
+                or_(StatementPeriod.reopened_at.is_(None), before.created_at >= StatementPeriod.reopened_at),
+            )
+            .order_by(StatementRevision.revision.desc())
+            .limit(1)
+        )
+        return StatementResponse.model_validate(snapshot) if snapshot is not None else None
 
     async def get(self, statement_id: UUID) -> Statement:
         """Получить сохранённую ведомость по локальному идентификатору."""

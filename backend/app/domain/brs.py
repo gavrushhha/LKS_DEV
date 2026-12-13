@@ -221,6 +221,15 @@ def current_rating(rules: GradingRules, marks: tuple[Mark, ...]) -> CurrentRatin
     )
 
 
+def traditional_grade_positive(grade: str | None) -> bool | None:
+    """Определить положительность сохранённого итога общей шкалы БРС."""
+    if grade in {"Зачтено", "5", "4", "3"}:
+        return True
+    if grade in {"Не зачтено", "2"}:
+        return False
+    return None
+
+
 def session_rating(
     rules: GradingRules,
     current: float | None,
@@ -244,10 +253,10 @@ def session_rating(
         raise ValueError("Итоговая оценка должна быть конечной")
     if rules.grade_scale == "SCALE_2":
         threshold = 5.0 if rules.script_hash == WEIGHTED_SCRIPT else 3.0
-        positive = value >= threshold
-        grade = "Зачтено" if positive else "Не зачтено"
+        grade = "Зачтено" if value >= threshold else "Не зачтено"
     else:
         bounds = (8.0, 6.0, 4.0) if rules.script_hash == WEIGHTED_SCRIPT else (4.5, 3.5, 3.0)
-        positive = value >= bounds[2]
-        grade = "5" if value >= bounds[0] else "4" if value >= bounds[1] else "3" if positive else "2"
-    return SessionRating(value, grade, current_value, "calculated", positive)
+        grade = (
+            "5" if value >= bounds[0] else "4" if value >= bounds[1] else "3" if value >= bounds[2] else "2"
+        )
+    return SessionRating(value, grade, current_value, "calculated", traditional_grade_positive(grade))

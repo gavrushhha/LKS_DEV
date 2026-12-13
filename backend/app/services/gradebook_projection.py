@@ -10,11 +10,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ApiError
+from app.domain.brs import traditional_grade_positive
 from app.models.gradebook import JOURNAL_PROJECTION_SOURCE, GradebookEntry, GradebookJournalPlan
 from app.models.journal import JournalStudent, Statement
 from app.repositories.gradebook_repository import GradebookRepository
 from app.repositories.statement_repository import StatementRepository, statement_snapshot
-from app.services.statement_rating import RatedStatement, TandemStatementRating
+from app.schemas.statements import StatementResponse, StatementRow
 
 AcademicKey = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
 TermNumber = Annotated[int, Field(strict=True, ge=1, le=2147483647)]
@@ -62,9 +63,28 @@ def _entry_key(student_id: UUID, study: JournalGradebookInput) -> str:
     return str(uuid5(NAMESPACE_URL, name))
 
 
+def _rating_identity(statement: StatementResponse) -> tuple[object, ...]:
+    return (
+        statement.id,
+        statement.source_guid,
+        statement.source_identity_hash,
+        statement.version,
+        statement.offering_id,
+        statement.period_id,
+        statement.kind,
+    )
+
+
+def _rating_rows(statement: StatementResponse) -> dict[str, dict[str, object]]:
+    return {
+        row.source_slot_id: row.model_dump(exclude={"student_name", "admitted", "final_points_entered"})
+        for row in statement.rows
+    }
+
+
 async def _read_confirmation(
-    repository: StatementRepository, rating: TandemStatementRating, study: JournalGradebookInput
-) -> tuple[Statement | None, RatedStatement | None]:
+    repository: StatementRepository, study: JournalGradebookInput
+) -> tuple[Statement | None, dict[UUID, tuple[StatementRow, bool]] | None]:
     if study.statement_id is None:
         return None, None
     record = await repository.get(study.statement_id)
@@ -77,36 +97,51 @@ async def _read_confirmation(
     if record.status != "closed" or record.closed_at is None:
         return record, None
     saved = statement_snapshot(record)
-    rated = await rating.calculate(saved, session=repository.session)
-    for old, calculated in zip(saved.rows, rated.statement.rows, strict=True):
-        if old.calculation_state != "calculated" or (old.final_mark, old.total) != (
-            calculated.final_mark,
-            calculated.total,
+    calculated = await repository.last_rating_snapshot(record)
+    if (
+        calculated is None
+        or saved.source_identity_hash is None
+        or _rating_identity(saved) != _rating_identity(calculated)
+        or _rating_rows(saved) != _rating_rows(calculated)
+    ):
+        raise _unconfirmed_result()
+    rows = {}
+    for row in saved.rows:
+        positive = traditional_grade_positive(row.final_mark)
+        if (
+            row.calculation_state != "calculated"
+            or row.total is None
+            or positive is None
+            or row.student_id in rows
         ):
-            raise ApiError(
-                409,
-                "gradebook_statement_total_unconfirmed",
-                "Итог закрытой ведомости не подтверждён общим расчётом",
-            )
-    return record, rated
+            raise _unconfirmed_result()
+        rows[row.student_id] = (row, positive)
+    return record, rows
 
 
-async def refresh_journal_gradebook(
-    session: AsyncSession, study: JournalGradebookInput, rating: TandemStatementRating
-) -> int:
+def _unconfirmed_result() -> ApiError:
+    return ApiError(
+        409, "gradebook_statement_total_unconfirmed", "Итог закрытой ведомости не подтверждён общим расчётом"
+    )
+
+
+async def refresh_journal_gradebook(session: AsyncSession, study: JournalGradebookInput) -> int:
     """Обновить проекцию в общей транзакции с журналом и outbox."""
     statements = StatementRepository(session)
     offering = await statements.offering(study.offering_id, lock=True)
     if offering.period_id != study.period_id:
         raise ApiError(409, "gradebook_period_mismatch", "Карта зачётки не соответствует периоду журнала")
-    record, rated = await _read_confirmation(statements, rating, study)
-    roster = list(
-        await session.scalars(
-            select(JournalStudent.id)
-            .where(JournalStudent.group_id == offering.group_id)
-            .order_by(JournalStudent.id)
+    record, confirmed_rows = await _read_confirmation(statements, study)
+    if confirmed_rows is not None:
+        roster = sorted(confirmed_rows)
+    else:
+        roster = list(
+            await session.scalars(
+                select(JournalStudent.id)
+                .where(JournalStudent.group_id == offering.group_id)
+                .order_by(JournalStudent.id)
+            )
         )
-    )
     if set(study.plans) - set(roster):
         raise ApiError(409, "gradebook_plan_scope_mismatch", "Назначение плана отсутствует в составе журнала")
     if await session.scalar(
@@ -143,13 +178,20 @@ async def refresh_journal_gradebook(
             )
         )
     }
-    final_rows = {row.student_id: row for row in rated.statement.rows} if rated else {}
+    final_rows = confirmed_rows or {}
     observation = datetime.now(UTC)
     for student_id, external_id in keys.items():
         previous_entry = existing.get(external_id)
         if record is None and previous_entry is not None and previous_entry.source_statement_id is not None:
             continue
-        final = final_rows.get(student_id)
+        if (
+            record is not None
+            and previous_entry is not None
+            and previous_entry.publication_state != "pending"
+            and previous_entry.source_statement_id != str(record.id)
+        ):
+            raise ApiError(409, "gradebook_statement_source_conflict", "Итог относится к другой ведомости")
+        final, positive = final_rows.get(student_id, (None, None))
         closed_at = record.closed_at if record is not None and final is not None else None
         if (
             previous_entry is not None
@@ -183,7 +225,7 @@ async def refresh_journal_gradebook(
                 teachers=[],
                 publication_state=publication,
                 result_value=final.final_mark if final is not None else None,
-                result_positive=rated.positive_by_slot[final.source_slot_id] if rated and final else None,
+                result_positive=positive,
                 result_date=closed_at.date() if closed_at is not None else None,
                 source_result_id=final.source_slot_id if final is not None else None,
                 source_statement_id=str(record.id) if record is not None else None,
