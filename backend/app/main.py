@@ -4,6 +4,7 @@ import asyncio
 import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+from time import monotonic
 from typing import Any
 from uuid import uuid4
 
@@ -220,6 +221,7 @@ async def request_id_middleware(request: Request, call_next: RequestResponseEndp
     request.state.trace_id = request_id
     structlog.contextvars.clear_contextvars()
     structlog.contextvars.bind_contextvars(trace_id=request_id)
+    started = monotonic()
     try:
         try:
             response = await call_next(request)
@@ -229,6 +231,16 @@ async def request_id_middleware(request: Request, call_next: RequestResponseEndp
                 500, "internal_error", "Внутренняя ошибка сервера", trace_id=request_id
             )
         response.headers["X-Request-ID"] = request_id
+        route = request.scope.get("route")
+        path = getattr(route, "path", "")
+        if path.endswith("/summary") or path.startswith(("/api/v1/statements", "/api/v1/gradebook")):
+            logger.info(
+                "observability_http_request",
+                route=path,
+                method=request.method,
+                status_code=response.status_code,
+                duration_seconds=max(0.0, monotonic() - started),
+            )
         return response
     finally:
         structlog.contextvars.clear_contextvars()
