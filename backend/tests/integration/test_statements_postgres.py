@@ -419,9 +419,10 @@ async def test_atomic_events_delivery_and_rating_dependency(statements_api):
             )
         )
         assert [e.event_type for e in events] == ["statement.formed", "statement.closed"]
-        for event in events:
-            assert event.envelope["specversion"] == "1.0" and event.envelope["id"] == str(event.id)
-            assert event.envelope["data"]["offering_id"] == str(ctx.offering_id)
+        for statement_event in events:
+            assert statement_event.envelope["specversion"] == "1.0"
+            assert statement_event.envelope["id"] == str(statement_event.id)
+            assert statement_event.envelope["data"]["offering_id"] == str(ctx.offering_id)
         assert (
             await session.scalar(
                 select(func.count())

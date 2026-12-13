@@ -1089,20 +1089,44 @@ async def test_reimport_cannot_remove_stage_without_dates(statements_api, initia
         headers={"Idempotency-Key": str(key)},
         json={"source_guid": first["source_guid"], "revision": 1},
     )
-    assert response.status_code == 409
-    assert response.json()["code"] == (
-        "statement_signature_conflict" if initial == "signed" else "statement_fixed_conflict"
-    )
-    assert await state(ctx, first["id"]) == before
-    async with ctx.sessions() as session:
-        assert (
-            await session.scalar(
-                select(func.count())
-                .select_from(StatementImportRequest)
-                .where(StatementImportRequest.key == key)
-            )
-            == 0
+    if incoming == "unmapped":
+        assert response.status_code == 201, response.text
+        imported = response.json()
+        assert imported["source_status"] == incoming and imported["workflow_state"] == initial
+        assert imported["rows"] == repeated["rows"]
+        assert imported["version"] == before[0]["version"]
+        assert imported["fixed_at"] is imported["signed_at"] is None
+        assert imported["signed_by"] is None and imported["signature_stub"] is False
+        async with ctx.sessions() as session:
+            record = await session.get(Statement, UUID(first["id"]))
+            assert record.status == initial
+        protected = await state(ctx, first["id"])
+        assert protected[1][0] == before[1][0] + 1
+        assert protected[1][1:] == before[1][1:]
+        for method, suffix, body in [
+            ("PATCH", "", {"revision": 1, "rows": [{"source_slot_id": "10", "final_mark": "4"}]}),
+            ("POST", "/refresh-rating", {"revision": 1}),
+            ("POST", "/submit", {"revision": 1}),
+        ]:
+            denied = await ctx.client.request(method, f"/api/v1/statements/{first['id']}" + suffix, json=body)
+            assert denied.status_code == 403 and denied.json()["code"] == "statement_closed"
+        journal = await ctx.client.post(
+            f"/api/v1/journal/offerings/{ctx.offering_id}/grades:bulk",
+            headers={"Idempotency-Key": str(uuid4())},
+            json={"items": [{"student_id": str(ctx.student_id), "value": "5", "grade_type": "current"}]},
         )
+        assert journal.status_code == 403 and journal.json()["code"] == "statement_closed"
+        assert await state(ctx, first["id"]) == protected
+    else:
+        assert response.status_code == 409
+        assert response.json()["code"] == (
+            "statement_signature_conflict" if initial == "signed" else "statement_fixed_conflict"
+        )
+        assert await state(ctx, first["id"]) == before
+    async with ctx.sessions() as session:
+        assert await session.scalar(
+            select(func.count()).select_from(StatementImportRequest).where(StatementImportRequest.key == key)
+        ) == (1 if incoming == "unmapped" else 0)
 
 
 @pytest.mark.parametrize(

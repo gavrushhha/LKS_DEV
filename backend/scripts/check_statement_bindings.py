@@ -29,7 +29,7 @@ async def check(source_guid: UUID, *, calculate: bool = False) -> dict[str, obje
                     snapshot = await TandemStatementRating(settings.statement_rating_bindings_file).refresh(
                         snapshot, session=session
                     )
-                result = {
+                result: dict[str, object] = {
                     "valid": True,
                     "kind": snapshot.kind,
                     "rows": len(snapshot.rows),

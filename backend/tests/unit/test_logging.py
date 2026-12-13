@@ -29,6 +29,7 @@ def configured_logging():
         for name in names
     }
     config = structlog.get_config().copy()
+    logging.getLogger("httpx").setLevel(logging.INFO)
     yield
     for handler in root.handlers:
         handler.close()

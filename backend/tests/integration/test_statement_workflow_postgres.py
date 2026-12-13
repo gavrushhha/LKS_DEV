@@ -1390,9 +1390,8 @@ async def test_all_cancelled_office_revisions_remain_rejected(
                 headers={"Idempotency-Key": str(uuid4())},
                 json={"source_guid": str(original.source_guid), "revision": 1},
             )
-            assert (
-                response.status_code == 409 and response.json()["code"] == "statement_sync_conflict"
-            ), response.text
+            assert response.status_code == 409, response.text
+            assert response.json()["code"] == "statement_sync_conflict"
             assert await snapshot_state() == before
     grade = await ctx.client.post(
         f"/api/v1/journal/offerings/{ctx.offering_id}/grades:bulk",
