@@ -50,6 +50,7 @@ JOURNAL_EXTRA_STATUSES = {
         "403",
         "404",
         "409",
+        "422",
         "503",
     },
     ("/api/v1/journal/offerings", "get"): {"400", "401", "403", "503"},

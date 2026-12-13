@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.attendance_rules import require_attendance_edit_window
 from app.core.config import settings
 from app.core.deps import User, grade_actor_id
 from app.core.errors import ApiError
@@ -69,6 +70,7 @@ class AttendanceBasisService:
                     raise ApiError(
                         403, "insufficient_scope", "Строка не относится к зачисленному контингенту и занятию"
                     )
+                require_attendance_edit_window(lessons[item.lesson_id].date, now, user.roles, data.reason)
                 if item.completed is True and (
                     item.completed_at is None
                     or item.completed_at > now

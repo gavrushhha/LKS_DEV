@@ -14,7 +14,7 @@ from app.core.errors import ApiError
 
 
 def create_lks_engine(dsn: str) -> AsyncEngine:
-    engine = create_async_engine(dsn, pool_pre_ping=True)
+    engine = create_async_engine(dsn, pool_pre_ping=True, hide_parameters=True)
 
     @event.listens_for(engine.sync_engine, "do_connect")
     def connect(

@@ -37,7 +37,7 @@ SOURCE_MODELS = {
 }
 RESULT = "trJournalGroupEventStudentResult"
 ASPECTS = {"grade": ("value", "gradeAsLong", int), "attendance": ("status", "absent", bool)}
-LKS_OWNED = {"lesson", "offering", "statement", "grading_scale"}
+LKS_OWNED = {"lesson", "offering", "grading_scale"}
 # Постоянное пространство UUID ЛКС для вновь создаваемых результатов занятий.
 RESULT_NAMESPACE = UUID("c72ccb49-023e-40f8-a96c-ba4bb7869f44")
 

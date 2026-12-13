@@ -54,9 +54,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
       - name: Lint
-        run: ruff check app tests scripts
+        run: ruff check app tests scripts migrations
       - name: Format check
-        run: ruff format --check app tests scripts
+        run: ruff format --check app tests scripts migrations
       - name: Types
         run: mypy app scripts
       - name: Tests
@@ -122,6 +122,7 @@ jobs:
       LKS_T84_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_t8_test
       LKS_T91_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_journal_test
       LKS_M3_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_journal_test
+      LKS_STATEMENTS_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_statements_test
     defaults:
       run:
         working-directory: backend
@@ -151,6 +152,7 @@ jobs:
                   await connection.execute("CREATE DATABASE lks_t63_test")
                   await connection.execute("CREATE DATABASE lks_t8_test")
                   await connection.execute("CREATE DATABASE lks_journal_test")
+                  await connection.execute("CREATE DATABASE lks_statements_test")
               finally:
                   await connection.close()
 
@@ -160,8 +162,31 @@ jobs:
         run: LKS_DB_DSN="$LKS_T82_TEST_DSN" alembic upgrade head
       - name: Migrate dedicated journal test database
         run: LKS_DB_DSN="$LKS_T91_TEST_DSN" python -m alembic upgrade head
+      - name: Migrate dedicated statements test database
+        run: LKS_DB_DSN="$LKS_STATEMENTS_TEST_DSN" python -m alembic upgrade head
+      - name: Statements PostgreSQL scenarios without skips
+        run: |
+          python -m pytest -o addopts='' -q tests/integration/test_statements_postgres.py tests/integration/test_statement_t11_postgres.py tests/integration/test_statement_workflow_postgres.py --junitxml=statement-postgres.xml
+          python - <<'PY'
+          from xml.etree import ElementTree
+
+          report = ElementTree.parse("statement-postgres.xml").getroot()
+          suites = [report] if report.tag == "testsuite" else list(report.findall("testsuite"))
+          tests = sum(int(suite.attrib.get("tests", "0")) for suite in suites)
+          skipped = sum(int(suite.attrib.get("skipped", "0")) for suite in suites)
+          if not tests or skipped:
+              raise SystemExit("Обязательные PostgreSQL сценарии ведомостей не должны пропускаться")
+          print(f"PostgreSQL ведомостей: {tests} сценариев, {skipped} пропусков")
+          PY
+      - name: Statement worker runtime image smoke without broker
+        run: |
+          docker build --tag lks-worker-smoke .
+          docker run --rm --network host --entrypoint python \
+            -e APP_ENV=dev -e LKS_DB_DSN="$LKS_STATEMENTS_TEST_DSN" \
+            -e RABBITMQ_DSN=amqp://unused:unused@127.0.0.1:1/ \
+            lks-worker-smoke -m scripts.statement_worker --status
       - name: Integration tests
-        run: pytest -q -m integration -k "not test_bulk_500_p95"
+        run: pytest -q -m integration -k "not test_bulk_500_p95" --ignore=tests/integration/test_statements_postgres.py --ignore=tests/integration/test_statement_t11_postgres.py --ignore=tests/integration/test_statement_workflow_postgres.py
       - name: Grade bulk p95 (500 rows, 20 samples, limit 1.5 s)
         run: pytest -q -s tests/integration/test_t8_http_postgres.py::test_bulk_500_p95
       - name: Seed T5.2 search p95 data

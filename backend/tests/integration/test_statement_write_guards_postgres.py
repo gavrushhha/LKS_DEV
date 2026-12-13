@@ -7,9 +7,9 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import func, select, text, update
-from test_brs_summary_postgres import prepared as prepared
+from test_brs_summary_postgres import prepared as _prepared
 from test_summary_scope_postgres import HEADERS
-from test_summary_scope_postgres import world as world
+from test_summary_scope_postgres import world as _world
 
 from app.core.deps import User
 from app.core.errors import ApiError
@@ -23,6 +23,7 @@ from app.schemas.attendance import AttendanceBulkItem
 from app.schemas.journal import GradeBulkItem, LessonPatch
 from app.services.journal_service import JournalService, _lesson_response
 
+prepared, world = _prepared, _world
 pytestmark = pytest.mark.integration
 
 
@@ -290,4 +291,26 @@ async def test_summary_read_does_not_update_statement_rating(client, writing, pr
     assert [row["student"]["id"] for row in response.json()["students"]] == [str(writing.grade.student_id)]
     async with writing.world.sessions() as session:
         assert (await session.get(Statement, statement_id)).rows == rows
+    assert await write_counts(writing) == before
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_equal_legacy_versions_do_not_choose_draft_by_row_order(writing, reverse):
+    """Сохранить фиксацию при неоднозначных равных версиях legacy-истории."""
+    rows = [
+        Statement(
+            offering_id=writing.offering.id,
+            period_id=writing.offering.period_id,
+            version=1,
+            status=status,
+            rows=[],
+        )
+        for status in ("formed", "draft")
+    ]
+    async with writing.world.sessions.begin() as session:
+        session.add_all(list(reversed(rows)) if reverse else rows)
+    before = await write_counts(writing)
+    with pytest.raises(ApiError) as error:
+        await perform(writing, "bulk_create")
+    assert error.value.status_code == 403 and error.value.code == "statement_closed"
     assert await write_counts(writing) == before
