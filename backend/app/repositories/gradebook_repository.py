@@ -3,12 +3,16 @@
 from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy import and_, case, false, or_, select, true
+from sqlalchemy import ColumnElement, Uuid, and_, case, cast, false, or_, select, true
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.domain.program_progress import AttestationEvidence
+from app.events.gradebook import mark_gradebook_updated
 from app.models.gradebook import GradebookEntry, RetakeHistory, TranscriptSnapshot
-from app.models.journal import JournalStudent, Offering
+from app.models.journal import JournalStudent, Offering, Statement
+
+_STATEMENT_GUID = r"^[A-Fa-f0-9]{8}(-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}$"
 
 
 @dataclass(frozen=True)
@@ -19,6 +23,10 @@ class GradebookReadScope:
     group_ids: frozenset[str]
     teacher_id: UUID | None
 
+    def full_student_filter(self) -> ColumnElement[bool]:
+        """Ограничить полный доступ личной ролью или подтверждённой группой."""
+        return true() if self.all_student_data else JournalStudent.group_id.in_(self.group_ids)
+
 
 @dataclass(frozen=True)
 class GradebookRead:
@@ -27,6 +35,45 @@ class GradebookRead:
     book_number: str | None
     has_snapshot: bool
     entries: list[GradebookEntry]
+    correcting: frozenset[UUID]
+
+
+@dataclass(frozen=True)
+class ProgramBasis:
+    """План, версия и подтверждённые аттестации из одного снимка."""
+
+    plan: dict[str, list[str]] | None
+    revision: UUID | None
+    evidence: list[AttestationEvidence]
+
+
+def _under_correction() -> ColumnElement[bool]:
+    # Старые записи могут ссылаться на численный ID, который нельзя приводить к GUID.
+    guid = case(
+        (
+            GradebookEntry.source_statement_id.regexp_match(_STATEMENT_GUID),
+            cast(GradebookEntry.source_statement_id, Uuid),
+        )
+    )
+    statement_changed = (
+        select(1)
+        .where(
+            Statement.source_guid == guid,
+            or_(
+                Statement.status != "closed",
+                Statement.source_status.is_distinct_from("closed"),
+                Statement.closed_at.is_(None),
+                Statement.closed_at > GradebookEntry.source_statement_closed_at,
+            ),
+        )
+        .correlate(GradebookEntry)
+        .exists()
+    )
+    return and_(
+        GradebookEntry.source == "tandem",
+        GradebookEntry.publication_state == "published",
+        statement_changed,
+    )
 
 
 class GradebookRepository:
@@ -42,9 +89,10 @@ class GradebookRepository:
         *,
         semester: int | None = None,
         discipline_id: str | None = None,
+        offering_id: UUID | None = None,
     ) -> GradebookRead | None:
         """Прочитать только разрешённые аттестации и реквизиты студента."""
-        full = true() if scope.all_student_data else JournalStudent.group_id.in_(scope.group_ids)
+        full = scope.full_student_filter()
         teacher_entries = (
             GradebookEntry.offering_id.in_(select(Offering.id).where(Offering.teacher_id == scope.teacher_id))
             if scope.teacher_id is not None
@@ -58,11 +106,14 @@ class GradebookRepository:
             conditions.append(GradebookEntry.semester == semester)
         if discipline_id is not None:
             conditions.append(GradebookEntry.discipline_id == discipline_id)
+        if offering_id is not None:
+            conditions.append(GradebookEntry.offering_id == offering_id)
         query = (
             select(
                 case((full, TranscriptSnapshot.book_number)),
                 case((full, TranscriptSnapshot.id.is_not(None)), else_=False),
                 GradebookEntry,
+                _under_correction(),
             )
             .select_from(JournalStudent)
             .outerjoin(TranscriptSnapshot, TranscriptSnapshot.student_id == JournalStudent.id)
@@ -73,8 +124,60 @@ class GradebookRepository:
         rows = (await self._session.execute(query)).all()
         if not rows:
             return None
-        book_number, has_snapshot, _ = rows[0]
-        return GradebookRead(book_number, has_snapshot, [row[2] for row in rows if row[2] is not None])
+        book_number, has_snapshot, _, _ = rows[0]
+        entries = [entry for _, _, entry, _ in rows if entry is not None]
+        correcting = frozenset(entry.id for _, _, entry, changed in rows if entry is not None and changed)
+        return GradebookRead(book_number, has_snapshot, entries, correcting)
+
+    async def program_revision(
+        self, student_id: UUID, scope: GradebookReadScope
+    ) -> tuple[UUID | None] | None:
+        """Прочитать версию только при полной области этого студента."""
+        query = (
+            select(TranscriptSnapshot.progress_revision)
+            .select_from(JournalStudent)
+            .outerjoin(TranscriptSnapshot, TranscriptSnapshot.student_id == JournalStudent.id)
+            .where(JournalStudent.id == student_id, scope.full_student_filter())
+        )
+        row = (await self._session.execute(query)).one_or_none()
+        return (row[0],) if row is not None else None
+
+    async def program_basis(self, student_id: UUID, scope: GradebookReadScope) -> ProgramBasis | None:
+        """Прочитать полный план и относящиеся к нему факты аттестаций."""
+        query = (
+            select(
+                TranscriptSnapshot.plan_disciplines,
+                TranscriptSnapshot.progress_revision,
+                GradebookEntry.discipline_id,
+                GradebookEntry.plan_attestation_id,
+                and_(
+                    GradebookEntry.publication_state == "published",
+                    GradebookEntry.result_positive.is_(True),
+                    ~_under_correction(),
+                ),
+            )
+            .select_from(JournalStudent)
+            .outerjoin(TranscriptSnapshot, TranscriptSnapshot.student_id == JournalStudent.id)
+            .outerjoin(
+                GradebookEntry,
+                and_(
+                    GradebookEntry.student_id == JournalStudent.id,
+                    GradebookEntry.source == TranscriptSnapshot.source,
+                    GradebookEntry.plan_attestation_id.is_not(None),
+                ),
+            )
+            .where(JournalStudent.id == student_id, scope.full_student_filter())
+        )
+        rows = (await self._session.execute(query)).all()
+        if not rows:
+            return None
+        plan, revision, *_ = rows[0]
+        evidence = [
+            AttestationEvidence(discipline, attestation, bool(passed))
+            for _, _, discipline, attestation, passed in rows
+            if discipline is not None and attestation is not None
+        ]
+        return ProgramBasis(plan, revision, evidence)
 
     async def import_projection(self, row: GradebookEntry | RetakeHistory | TranscriptSnapshot) -> UUID:
         """Сохранить полное состояние строки источника в транзакции вызывающего кода."""
@@ -88,11 +191,18 @@ class GradebookRepository:
         else:
             model = GradebookEntry if isinstance(row, GradebookEntry) else TranscriptSnapshot
             owner = model.student_id
-        protected = {"id", "local_state", "source", "external_id", owner.key}
+            # Снимок плана и итоговые строки могут импортироваться в одной транзакции.
+            await self._session.scalar(
+                select(JournalStudent.id)
+                .where(JournalStudent.id == row.student_id)
+                .with_for_update(key_share=True)
+            )
+        generated = {"id", "local_state", "progress_revision"}
+        protected = generated | {"source", "external_id", owner.key}
         values = {
             column.key: getattr(row, column.key)
             for column in row.__mapper__.column_attrs
-            if column.key not in {"id", "local_state"}
+            if column.key not in generated
         }
         statement = insert(model).values(values)
         upsert = statement.on_conflict_do_update(
@@ -105,6 +215,8 @@ class GradebookRepository:
         )
         projection_id = (await self._session.scalars(upsert.returning(model.id))).one_or_none()
         if projection_id is not None:
+            if not isinstance(row, RetakeHistory):
+                await mark_gradebook_updated(self._session, (row.student_id,), "source_projection")
             return projection_id
 
         existing = await self._session.execute(

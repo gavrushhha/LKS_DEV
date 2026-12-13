@@ -3,9 +3,12 @@
 from datetime import date as Date
 from decimal import Decimal
 from enum import StrEnum
+from typing import Annotated
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+from app.domain.program_progress import ProgramProgressStatus
 
 
 class GradebookSemester(BaseModel):
@@ -69,3 +72,26 @@ class GradebookDisciplineDetail(GradebookSemesterDetail):
     """Доступные аттестации по одной дисциплине семестра."""
 
     discipline_id: str
+
+
+class GradebookProgramProgress(BaseModel):
+    """Готовый процент по полному назначенному плану."""
+
+    percent: Annotated[float, Field(ge=0, le=100)] | None
+    status: ProgramProgressStatus
+
+
+class GradebookOfferingAssessment(BaseModel):
+    """Состояние аттестации в разрешённой реализации дисциплины."""
+
+    assessment_id: UUID
+    publication_state: GradebookPublicationState
+    completed: bool
+
+
+class GradebookOfferingProgress(BaseModel):
+    """Доступные состояния аттестаций одной реализации."""
+
+    student_id: UUID
+    offering_id: UUID
+    assessments: list[GradebookOfferingAssessment]

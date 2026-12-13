@@ -10,7 +10,13 @@ from app.core.deps import CurrentUser
 from app.core.errors import PROBLEM_CONTENT_TYPE
 from app.core.gradebook_deps import GradebookServiceDep
 from app.core.http_cache import etag_matches, weak_etag
-from app.schemas.gradebook import GradebookDisciplineDetail, GradebookSemesterDetail, GradebookSemesterList
+from app.schemas.gradebook import (
+    GradebookDisciplineDetail,
+    GradebookOfferingProgress,
+    GradebookProgramProgress,
+    GradebookSemesterDetail,
+    GradebookSemesterList,
+)
 
 _ERRORS: dict[int | str, dict[str, Any]] = {
     code: {
@@ -110,3 +116,40 @@ async def get_discipline(
     return _conditional(
         await service.discipline(user, student_id, semester, discipline_id), response, validator
     )
+
+
+@router.get(
+    "/{student_id}/progress",
+    response_model=GradebookProgramProgress,
+    operation_id="getGradebookProgramProgress",
+    summary="Прогресс по назначенной образовательной программе",
+    responses=_RESPONSES,
+)
+async def get_program_progress(
+    student_id: UUID,
+    user: CurrentUser,
+    service: GradebookServiceDep,
+    response: Response,
+    validator: Validator,
+) -> GradebookProgramProgress | Response:
+    """Получить процент завершённых дисциплин полного плана."""
+    return _conditional(await service.program_progress(user, student_id), response, validator)
+
+
+@router.get(
+    "/{student_id}/progress/offerings/{offering_id}",
+    response_model=GradebookOfferingProgress,
+    operation_id="getGradebookOfferingProgress",
+    summary="Состояния аттестаций одной реализации",
+    responses=_RESPONSES,
+)
+async def get_offering_progress(
+    student_id: UUID,
+    offering_id: UUID,
+    user: CurrentUser,
+    service: GradebookServiceDep,
+    response: Response,
+    validator: Validator,
+) -> GradebookOfferingProgress | Response:
+    """Получить состояния аттестаций в пределах выбранного offering."""
+    return _conditional(await service.offering_progress(user, student_id, offering_id), response, validator)

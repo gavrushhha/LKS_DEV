@@ -18,6 +18,8 @@ from app.models.journal import Grade, Lesson, Offering
 from app.repositories.journal_repository import JournalRepository
 from app.services.journal_service import JournalService
 
+pytestmark = pytest.mark.usefixtures("trusted_resource_access", "isolated_gradebook_updates")
+
 
 def make_repository(status=None):
     """Подготовить синтетическую оценку и сессию."""
@@ -46,10 +48,11 @@ def make_repository(status=None):
     return JournalRepository(session), session, grade, actor_id
 
 
-async def test_delete_marks_record_and_records_reason() -> None:
+async def test_delete_marks_record_and_records_reason(isolated_gradebook_updates: AsyncMock) -> None:
     """Сохранить прежнее значение, причину и автора удаления."""
     repo, session, grade, actor = make_repository()
     await repo.delete_grade(grade.id, actor, ("teacher",), "Ошибка ввода")
+    isolated_gradebook_updates.assert_awaited_once_with(session, (grade.student_id,), "journal_grade")
     assert grade.deleted_at is not None
     audit = session.add.call_args.args[0]
     assert audit.action == "deleted"
@@ -247,6 +250,3 @@ async def test_external_identity_requires_uuid(environment, monkeypatch):
     assert error.value.code == "authentication_unavailable"
     actor = User(str(uuid4()), "external", ("teacher",))
     assert await require_grade_delete_access(uuid4(), actor) == actor
-
-
-pytestmark = pytest.mark.usefixtures("trusted_resource_access")

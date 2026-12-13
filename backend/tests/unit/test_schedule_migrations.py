@@ -63,7 +63,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
     config = Config(str(BACKEND / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND / "migrations"))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["20261213_01"]
+    assert scripts.get_heads() == ["20261213_03"]
 
     first = load_revision("20261127_01_schedule_snapshot.py")
     second = load_revision("7b44e6b809df_add_grading_scales.py")
@@ -75,10 +75,12 @@ def test_migrations_create_expected_columns_and_are_reversible():
     eighth = load_revision("20261208_01_tandem_outbox.py")
     ninth = load_revision("20261212_01_grading_rules.py")
     tenth = load_revision("20261212_02_statement_projection.py")
-    eleventh = load_revision("20261207_01_outbox.py")
-    twelfth = load_revision("20261213_01_gradebook.py")
-    assert twelfth.down_revision == eleventh.revision
-    assert eleventh.down_revision == tenth.revision
+    outbox = load_revision("20261207_01_outbox.py")
+    gradebook = load_revision("20261213_01_gradebook.py")
+    progress = load_revision("20261213_03_progress_revision.py")
+    assert progress.down_revision == gradebook.revision
+    assert gradebook.down_revision == outbox.revision
+    assert outbox.down_revision == tenth.revision
     assert tenth.down_revision == ninth.revision
     assert ninth.down_revision == eighth.revision
     assert eighth.down_revision == seventh.revision
@@ -199,8 +201,9 @@ def test_migrations_create_expected_columns_and_are_reversible():
         assert not absence_valid["nullable"]
         with Operations.context(context):
             tenth.upgrade()
-            eleventh.upgrade()
-            twelfth.upgrade()
+            outbox.upgrade()
+            gradebook.upgrade()
+            progress.upgrade()
         for model in (GradebookEntry, RetakeHistory, TranscriptSnapshot):
             inspector = inspect(connection)
             columns = {column["name"] for column in inspector.get_columns(model.__tablename__)}
@@ -223,8 +226,9 @@ def test_migrations_create_expected_columns_and_are_reversible():
         assert "tandem_outbox" in inspect(connection).get_table_names()
         assert "attendance_bulk_request" in inspect(connection).get_table_names()
         with Operations.context(context):
-            twelfth.downgrade()
-            eleventh.downgrade()
+            progress.downgrade()
+            gradebook.downgrade()
+            outbox.downgrade()
             tenth.downgrade()
             ninth.downgrade()
             eighth.downgrade()
