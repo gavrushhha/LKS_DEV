@@ -13,8 +13,10 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.events.types import GRADEBOOK_UPDATED
 from app.models.gradebook import GradebookEntry, RetakeHistory, TranscriptSnapshot
 from app.models.journal import JournalStudent
+from app.models.outbox import OutboxEvent
 from app.repositories.gradebook_repository import GradebookRepository
 
 pytestmark = pytest.mark.integration
@@ -128,6 +130,41 @@ async def test_source_identity_and_out_of_order_snapshots(projection_session):
     assert (attempt.attempt_number, attempt.source_state, attempt.local_state) == (None, None, "in_progress")
     assert (await session.scalars(select(GradebookEntry.id))).all() == [entry_id]
     assert (await session.scalars(select(RetakeHistory.id))).all() == [retake_id]
+
+
+async def test_entry_without_plan_emits_event_in_same_transaction(projection_session):
+    """Откатить запись и её уведомление вместе у студента без снимка плана."""
+    session = projection_session
+    student = uuid4()
+    session.add(JournalStudent(id=student, name="Студент"))
+    await session.flush()
+    entry = GradebookEntry(
+        source="tandem",
+        external_id=str(uuid4()),
+        observed_at=datetime.now(UTC),
+        student_id=student,
+        semester=1,
+        discipline_id="algebra",
+        discipline_name="Алгебра",
+        teachers=[],
+        publication_state="pending",
+    )
+    events = select(OutboxEvent).where(
+        OutboxEvent.event_type == GRADEBOOK_UPDATED, OutboxEvent.subject == str(student)
+    )
+    async with session.begin_nested() as transaction:
+        entry_id = await GradebookRepository(session).import_projection(entry)
+        assert await session.get(GradebookEntry, entry_id) is not None
+        assert (
+            await session.scalar(select(TranscriptSnapshot).where(TranscriptSnapshot.student_id == student))
+            is None
+        )
+        event = (await session.scalars(events)).one()
+        assert event.data["student_id"] == str(student)
+        assert event.data["reason"] == "source_projection" and event.data["revision"]
+        await transaction.rollback()
+    assert await session.get(GradebookEntry, entry_id) is None
+    assert (await session.scalars(events)).one_or_none() is None
 
 
 async def test_student_semester_query_plan(projection_session):

@@ -1,7 +1,9 @@
 """Явное обновление ведомости общим ядром БРС по проверенным связям."""
 
 import asyncio
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Never
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -58,6 +60,14 @@ class StatementRatingBinding(BaseModel):
     slots: dict[str, RatingSlotBinding]
 
 
+@dataclass(frozen=True)
+class RatedStatement:
+    """Итоги общего расчёта и их положительность по строкам ведомости."""
+
+    statement: SourceStatement
+    positive_by_slot: dict[str, bool]
+
+
 class TandemStatementRating:
     """Адаптер общего расчёта БРС без собственного вывода формулы и привязок."""
 
@@ -67,6 +77,10 @@ class TandemStatementRating:
 
     async def refresh(self, current: SourceStatement, *, session: AsyncSession) -> SourceStatement:
         """Рассчитать только явную команду внутри транзакции ведомости."""
+        return (await self.calculate(current, session=session)).statement
+
+    async def calculate(self, current: SourceStatement, *, session: AsyncSession) -> RatedStatement:
+        """Получить общий расчёт для ведомости и зачётной книжки."""
         try:
             if not self._bindings_file:
                 raise ValueError("Нет карты")
@@ -135,6 +149,7 @@ class TandemStatementRating:
             else {}
         )
         rows = []
+        positive_by_slot: dict[str, bool] = {}
         try:
             for row in current.rows:
                 final_points = (
@@ -148,8 +163,9 @@ class TandemStatementRating:
                     final_points,
                     KINDS[current.kind],
                 )
-                if result.state != "calculated":
+                if result.state != "calculated" or result.positive is None:
                     self._invalid()
+                positive_by_slot[row.source_slot_id] = result.positive
                 rows.append(
                     row.model_copy(
                         update={
@@ -168,10 +184,10 @@ class TandemStatementRating:
             raise ApiError(
                 503, "statement_rating_data_inconsistent", "Нельзя рассчитать итог по проверенным данным"
             ) from exc
-        return current.model_copy(update={"rows": rows}, deep=True)
+        return RatedStatement(current.model_copy(update={"rows": rows}, deep=True), positive_by_slot)
 
     @staticmethod
-    def _invalid() -> None:
+    def _invalid() -> Never:
         raise ApiError(
             503,
             "statement_rating_mapping_inconsistent",

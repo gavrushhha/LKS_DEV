@@ -16,38 +16,55 @@ from app.repositories.statement_state import read_statement_status, require_writ
 from app.schemas.retakes import RetakeList, RetakeResponse, RetakeTransition
 from app.services.gradebook import GradebookService
 
+_TERMINAL_STATES = frozenset({RetakeState.PASSED, RetakeState.FAILED})
+
 
 def _state(attempt: RetakeHistory) -> RetakeState | None:
     value = attempt.source_state or attempt.local_state
     return RetakeState(value) if value is not None else None
 
 
-def _response(attempt: RetakeHistory, correcting: bool = False) -> RetakeResponse:
+def _source_closure_current(attempt: RetakeHistory, statement: Statement | None) -> bool:
+    closed_at = attempt.source_statement_closed_at
+    if closed_at is None or attempt.source_statement_status != "closed":
+        return False
+    return statement is None or (
+        statement.status == "closed"
+        and statement.source_status == "closed"
+        and statement.closed_at is not None
+        and statement.closed_at <= closed_at
+    )
+
+
+def _confirmed_result(attempt: RetakeHistory, statement: Statement | None) -> RetakeState | None:
+    if (
+        not _source_closure_current(attempt, statement)
+        or not (attempt.source_result_id and attempt.source_result_id.strip())
+        or not (attempt.result_value and attempt.result_value.strip())
+        or attempt.result_positive is None
+    ):
+        return None
+    return RetakeState.PASSED if attempt.result_positive else RetakeState.FAILED
+
+
+def _response(attempt: RetakeHistory, statement: Statement | None) -> RetakeResponse:
+    state = _state(attempt)
+    if state in _TERMINAL_STATES or attempt.local_state in _TERMINAL_STATES:
+        result = _confirmed_result(attempt, statement)
+        correcting = result is None or (attempt.source_state is not None and result != state)
+        state = result
+    else:
+        correcting = attempt.source_statement_closed_at is not None and not _source_closure_current(
+            attempt, statement
+        )
     return RetakeResponse(
         id=attempt.id,
         assessment_id=attempt.gradebook_entry_id,
         attempt_number=attempt.attempt_number,
         scheduled_date=attempt.scheduled_date,
-        state=None if correcting else _state(attempt),
+        state=None if correcting else state,
         result=None if correcting else attempt.result_value,
         status_label="На исправлении" if correcting else None,
-    )
-
-
-def _correcting(attempt: RetakeHistory, statement: Statement | None) -> bool:
-    """Скрыть прежний итог при открытии или замене исходной ведомости."""
-    if attempt.source_statement_closed_at is not None and attempt.source_statement_status != "closed":
-        return True
-    if statement is None or attempt.source_statement_closed_at is None:
-        return False
-    return (
-        statement.status != "closed"
-        or statement.source_status != "closed"
-        or statement.closed_at is None
-        or (
-            attempt.source_statement_closed_at is not None
-            and statement.closed_at > attempt.source_statement_closed_at
-        )
     )
 
 
@@ -74,7 +91,7 @@ class RetakeService:
         return RetakeList(
             student_id=student_id,
             assessment_id=assessment_id,
-            attempts=[_response(attempt, _correcting(attempt, statement)) for attempt, statement in rows],
+            attempts=[_response(attempt, statement) for attempt, statement in rows],
         )
 
     async def transition(
@@ -95,7 +112,11 @@ class RetakeService:
             if (
                 offering is None
                 or group != offering.group_id
-                or ("admin" not in user.roles and group not in user.managed_group_ids)
+                or (
+                    "admin" not in user.roles
+                    and group not in user.gradebook_group_ids
+                    and offering.id not in user.gradebook_offering_ids
+                )
             ):
                 raise ApiError(403, "insufficient_scope", "Нет доступа к области пересдачи")
             for resource, identifier in (("offering", str(offering.id)), ("group", offering.group_id)):
@@ -111,15 +132,8 @@ class RetakeService:
             if attempt.source_state is not None:
                 raise ApiError(409, "retake_source_controlled", "Состояние попытки управляется источником")
             statement = await self._repository.source_statement(attempt)
-            if change.state in {RetakeState.PASSED, RetakeState.FAILED}:
-                if (
-                    attempt.source_statement_status != "closed"
-                    or attempt.source_statement_closed_at is None
-                    or attempt.source_result_id is None
-                    or attempt.result_value is None
-                    or attempt.result_positive is not (change.state == RetakeState.PASSED)
-                    or _correcting(attempt, statement)
-                ):
+            if change.state in _TERMINAL_STATES:
+                if _confirmed_result(attempt, statement) != change.state:
                     raise ApiError(
                         409, "retake_result_unconfirmed", "Итог попытки не подтверждён закрытой ведомостью"
                     )
@@ -164,4 +178,4 @@ class RetakeService:
             )
             await mark_gradebook_updated(self._session, (student_id,), "retake_state")
             await self._session.flush()
-            return _response(attempt)
+            return _response(attempt, statement)

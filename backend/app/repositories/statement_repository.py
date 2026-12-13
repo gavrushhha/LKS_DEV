@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from uuid import UUID, uuid4
 
-from sqlalchemy import ColumnElement, and_, cast, false, func, or_, select, text, true
+from sqlalchemy import ColumnElement, String, and_, cast, false, func, or_, select, text, true
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,6 +12,7 @@ from app.core.deps import User
 from app.core.errors import ApiError
 from app.domain.statement_workflow import SOURCE_STATES, statement_state
 from app.events.gradebook import mark_gradebook_updated
+from app.models.gradebook import JOURNAL_PROJECTION_SOURCE, GradebookEntry
 from app.models.grading_scale import GradingScale
 from app.models.journal import AuditRecord, Offering, Statement
 from app.models.statement_support import (
@@ -137,6 +138,23 @@ class StatementRepository:
         period.generation += 1
         period.reopened_at, period.reopened_by, period.reason = datetime.now(UTC), actor, reason
         await self.session.flush()
+
+    async def _reopened_gradebook_students(self, record: Statement) -> set[UUID]:
+        """Найти владельцев локальных итогов, устаревших при смене поколения периода."""
+        students = await self.session.scalars(
+            select(GradebookEntry.student_id)
+            .join(Statement, cast(Statement.id, String) == GradebookEntry.source_statement_id)
+            .where(
+                GradebookEntry.source == JOURNAL_PROJECTION_SOURCE,
+                GradebookEntry.publication_state == "published",
+                GradebookEntry.offering_id == record.offering_id,
+                Statement.offering_id == record.offering_id,
+                Statement.period_id == record.period_id,
+                or_(Statement.period_generation < record.period_generation, Statement.id == record.id),
+            )
+            .distinct()
+        )
+        return set(students)
 
     async def period_closed(self, offering_id: UUID, period_id: UUID) -> bool:
         """Проверить закрытие текущего поколения выбранного периода."""
@@ -748,6 +766,8 @@ class StatementRepository:
             affected = {row.student_id for row in snapshot.rows}
             if previous_snapshot is not None:
                 affected.update(row.student_id for row in previous_snapshot.rows)
+            if action == "reopen":
+                affected.update(await self._reopened_gradebook_students(record))
             await mark_gradebook_updated(self.session, affected, "statement")
         await self.session.flush()
         return record

@@ -40,10 +40,21 @@ async def gradebook(migrated_gradebook):
         "curator": StubPrincipal(id=uuid4(), login="curator", roles=("curator",), group_ids=(own_group,)),
         "teacher": StubPrincipal(id=teacher, login="teacher", roles=("teacher",)),
         "methodist": StubPrincipal(
-            id=uuid4(), login="methodist", roles=("methodist",), managed_group_ids=(own_group,)
+            id=uuid4(),
+            login="methodist",
+            roles=("methodist",),
+            managed_group_ids=(other_group,),
+            gradebook_group_ids=(own_group,),
+        ),
+        "offering-office": StubPrincipal(
+            id=uuid4(), login="offering-office", roles=("methodist",), gradebook_offering_ids=(offering,)
         ),
         "unassigned": StubPrincipal(
-            id=uuid4(), login="unassigned", roles=("methodist",), group_ids=(own_group,)
+            id=uuid4(),
+            login="unassigned",
+            roles=("methodist",),
+            group_ids=(own_group,),
+            managed_group_ids=(own_group,),
         ),
         "admin": StubPrincipal(id=uuid4(), login="admin", roles=("admin",)),
     }
@@ -255,3 +266,28 @@ async def test_unknown_resource_and_missing_permissions(client, gradebook):
     assert malformed.json()["trace_id"]
     empty = await client.get(gradebook.other, headers=_headers("other"))
     assert empty.status_code == 200 and empty.json()["semesters"] == []
+
+
+async def test_methodist_uses_only_the_assigned_gradebook_scope(client, gradebook):
+    """Различить назначение учёта группы, дисциплины и отдельную зону БРС."""
+    program = gradebook.root.removesuffix("/semesters") + "/progress"
+    assert (await client.get(gradebook.other, headers=_headers("methodist"))).status_code == 403
+    assert (await client.get(gradebook.root, headers=_headers("unassigned"))).status_code == 403
+    assert (await client.get(program, headers=_headers("unassigned"))).status_code == 403
+
+    group = await client.get(f"{gradebook.root}/1", headers=_headers("methodist"))
+    assert group.status_code == 200 and group.json()["book_number"] == "А-001"
+    assert len(group.json()["assessments"]) == 2
+    assert (await client.get(program, headers=_headers("methodist"))).status_code == 200
+
+    headers = _headers("offering-office")
+    offering = await client.get(f"{gradebook.root}/1", headers=headers)
+    assert offering.status_code == 200 and offering.json()["book_number"] is None
+    assert [row["id"] for row in offering.json()["assessments"]] == [str(gradebook.entry_id)]
+    assert (await client.get(program, headers=headers)).status_code == 403
+    assert (await client.get(f"{program}/offerings/{gradebook.offering}", headers=headers)).status_code == 200
+    assert (
+        await client.get(f"{program}/offerings/{gradebook.second_offering}", headers=headers)
+    ).status_code == 404
+    gradebook.install_access(exclude="offering-office")
+    assert (await client.get(gradebook.root, headers=headers)).status_code == 403

@@ -3,14 +3,22 @@
 from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, Uuid, and_, case, cast, false, or_, select, true
+from sqlalchemy import ColumnElement, Uuid, and_, case, cast, false, func, or_, select, true
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.errors import ApiError
 from app.domain.program_progress import AttestationEvidence
 from app.events.gradebook import mark_gradebook_updated
-from app.models.gradebook import GradebookEntry, RetakeHistory, TranscriptSnapshot
+from app.models.gradebook import (
+    JOURNAL_PROJECTION_SOURCE,
+    GradebookEntry,
+    GradebookJournalPlan,
+    RetakeHistory,
+    TranscriptSnapshot,
+)
 from app.models.journal import JournalStudent, Offering, Statement
+from app.models.statement_support import StatementPeriod
 
 _STATEMENT_GUID = r"^[A-Fa-f0-9]{8}(-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}$"
 
@@ -22,6 +30,7 @@ class GradebookReadScope:
     all_student_data: bool
     group_ids: frozenset[str]
     teacher_id: UUID | None
+    offering_ids: frozenset[UUID] = frozenset()
 
     def full_student_filter(self) -> ColumnElement[bool]:
         """Ограничить полный доступ личной ролью или подтверждённой группой."""
@@ -55,7 +64,7 @@ def _under_correction() -> ColumnElement[bool]:
             cast(GradebookEntry.source_statement_id, Uuid),
         )
     )
-    statement_changed = (
+    tandem_statement_changed = (
         select(1)
         .where(
             Statement.source_guid == guid,
@@ -69,11 +78,40 @@ def _under_correction() -> ColumnElement[bool]:
         .correlate(GradebookEntry)
         .exists()
     )
-    return and_(
-        GradebookEntry.source == "tandem",
-        GradebookEntry.publication_state == "published",
-        statement_changed,
+    journal_statement_current = (
+        select(1)
+        .select_from(Statement)
+        .outerjoin(
+            StatementPeriod,
+            and_(
+                StatementPeriod.offering_id == Statement.offering_id,
+                StatementPeriod.period_id == Statement.period_id,
+            ),
+        )
+        .where(
+            Statement.id == guid,
+            Statement.offering_id == GradebookEntry.offering_id,
+            Statement.status == "closed",
+            Statement.closed_at == GradebookEntry.source_statement_closed_at,
+            or_(
+                StatementPeriod.generation.is_(None),
+                StatementPeriod.generation == Statement.period_generation,
+            ),
+        )
+        .correlate(GradebookEntry)
+        .exists()
     )
+    return and_(
+        GradebookEntry.publication_state == "published",
+        or_(
+            and_(GradebookEntry.source == "tandem", tandem_statement_changed),
+            and_(GradebookEntry.source == JOURNAL_PROJECTION_SOURCE, ~journal_statement_current),
+        ),
+    )
+
+
+def _progress_revision() -> ColumnElement[UUID | None]:
+    return func.coalesce(TranscriptSnapshot.progress_revision, GradebookJournalPlan.progress_revision)
 
 
 class GradebookRepository:
@@ -98,10 +136,11 @@ class GradebookRepository:
             if scope.teacher_id is not None
             else false()
         )
-        has_teacher_entry = (
-            select(1).where(GradebookEntry.student_id == student_id, teacher_entries).correlate(None).exists()
+        scoped_entries = or_(teacher_entries, GradebookEntry.offering_id.in_(scope.offering_ids))
+        has_scoped_entry = (
+            select(1).where(GradebookEntry.student_id == student_id, scoped_entries).correlate(None).exists()
         )
-        conditions = [GradebookEntry.student_id == JournalStudent.id, or_(full, teacher_entries)]
+        conditions = [GradebookEntry.student_id == JournalStudent.id, or_(full, scoped_entries)]
         if semester is not None:
             conditions.append(GradebookEntry.semester == semester)
         if discipline_id is not None:
@@ -118,7 +157,7 @@ class GradebookRepository:
             .select_from(JournalStudent)
             .outerjoin(TranscriptSnapshot, TranscriptSnapshot.student_id == JournalStudent.id)
             .outerjoin(GradebookEntry, and_(*conditions))
-            .where(JournalStudent.id == student_id, or_(full, has_teacher_entry))
+            .where(JournalStudent.id == student_id, or_(full, has_scoped_entry))
             .order_by(GradebookEntry.semester, GradebookEntry.discipline_id, GradebookEntry.id)
         )
         rows = (await self._session.execute(query)).all()
@@ -134,9 +173,10 @@ class GradebookRepository:
     ) -> tuple[UUID | None] | None:
         """Прочитать версию только при полной области этого студента."""
         query = (
-            select(TranscriptSnapshot.progress_revision)
+            select(_progress_revision())
             .select_from(JournalStudent)
             .outerjoin(TranscriptSnapshot, TranscriptSnapshot.student_id == JournalStudent.id)
+            .outerjoin(GradebookJournalPlan, GradebookJournalPlan.student_id == JournalStudent.id)
             .where(JournalStudent.id == student_id, scope.full_student_filter())
         )
         row = (await self._session.execute(query)).one_or_none()
@@ -144,10 +184,26 @@ class GradebookRepository:
 
     async def program_basis(self, student_id: UUID, scope: GradebookReadScope) -> ProgramBasis | None:
         """Прочитать полный план и относящиеся к нему факты аттестаций."""
+        snapshot_confirmed = TranscriptSnapshot.plan_disciplines.is_not(None)
+        journal_confirmed = and_(
+            GradebookJournalPlan.plan_disciplines.is_not(None),
+            or_(
+                TranscriptSnapshot.source_plan_id.is_(None),
+                TranscriptSnapshot.source_plan_id == GradebookJournalPlan.source_plan_id,
+            ),
+        )
+        plan = case(
+            (snapshot_confirmed, TranscriptSnapshot.plan_disciplines),
+            (journal_confirmed, GradebookJournalPlan.plan_disciplines),
+        )
+        source = case(
+            (snapshot_confirmed, TranscriptSnapshot.source),
+            (journal_confirmed, JOURNAL_PROJECTION_SOURCE),
+        )
         query = (
             select(
-                TranscriptSnapshot.plan_disciplines,
-                TranscriptSnapshot.progress_revision,
+                plan,
+                _progress_revision(),
                 GradebookEntry.discipline_id,
                 GradebookEntry.plan_attestation_id,
                 and_(
@@ -158,11 +214,12 @@ class GradebookRepository:
             )
             .select_from(JournalStudent)
             .outerjoin(TranscriptSnapshot, TranscriptSnapshot.student_id == JournalStudent.id)
+            .outerjoin(GradebookJournalPlan, GradebookJournalPlan.student_id == JournalStudent.id)
             .outerjoin(
                 GradebookEntry,
                 and_(
                     GradebookEntry.student_id == JournalStudent.id,
-                    GradebookEntry.source == TranscriptSnapshot.source,
+                    GradebookEntry.source == source,
                     GradebookEntry.plan_attestation_id.is_not(None),
                 ),
             )
@@ -179,7 +236,44 @@ class GradebookRepository:
         ]
         return ProgramBasis(plan, revision, evidence)
 
-    async def import_projection(self, row: GradebookEntry | RetakeHistory | TranscriptSnapshot) -> UUID:
+    async def import_journal_plan(self, plan: GradebookJournalPlan) -> None:
+        """Сохранить план журнала отдельно и защитить несовместимые назначения."""
+        await self._session.scalar(
+            select(JournalStudent.id)
+            .where(JournalStudent.id == plan.student_id)
+            .with_for_update(key_share=True)
+        )
+        snapshot = await self._session.scalar(
+            select(TranscriptSnapshot)
+            .where(TranscriptSnapshot.student_id == plan.student_id)
+            .with_for_update()
+        )
+        if snapshot is not None and (
+            snapshot.plan_disciplines is not None
+            or (snapshot.source_plan_id is not None and snapshot.source_plan_id != plan.source_plan_id)
+        ):
+            raise ApiError(409, "gradebook_plan_source_conflict", "У студента есть другой назначенный план")
+        insertion = insert(GradebookJournalPlan).values(
+            student_id=plan.student_id,
+            source_plan_id=plan.source_plan_id,
+            observed_at=plan.observed_at,
+            plan_disciplines=plan.plan_disciplines,
+        )
+        upsert = insertion.on_conflict_do_update(
+            index_elements=[GradebookJournalPlan.student_id],
+            set_={
+                "source_plan_id": insertion.excluded.source_plan_id,
+                "observed_at": insertion.excluded.observed_at,
+                "plan_disciplines": insertion.excluded.plan_disciplines,
+            },
+            where=GradebookJournalPlan.observed_at < insertion.excluded.observed_at,
+        )
+        if await self._session.scalar(upsert.returning(GradebookJournalPlan.student_id)) is not None:
+            await mark_gradebook_updated(self._session, (plan.student_id,), "source_projection")
+
+    async def import_projection(
+        self, row: GradebookEntry | RetakeHistory | TranscriptSnapshot, *, skip_unchanged: bool = False
+    ) -> UUID:
         """Сохранить полное состояние строки источника в транзакции вызывающего кода."""
         if not row.source.strip() or not row.external_id.strip() or row.observed_at.utcoffset() is None:
             raise ValueError("Для импорта нужна внешняя идентичность и время снимка с часовым поясом")
@@ -205,13 +299,25 @@ class GradebookRepository:
             if column.key not in generated
         }
         statement = insert(model).values(values)
+        write_filter = and_(
+            owner == statement.excluded[owner.key],
+            model.observed_at < statement.excluded.observed_at,
+        )
+        update_keys = values.keys() - protected
+        if skip_unchanged:
+            write_filter = and_(
+                write_filter,
+                or_(
+                    *(
+                        getattr(model, key).is_distinct_from(statement.excluded[key])
+                        for key in sorted(update_keys - {"observed_at"})
+                    )
+                ),
+            )
         upsert = statement.on_conflict_do_update(
             index_elements=[model.source, model.external_id],
-            set_={key: statement.excluded[key] for key in values.keys() - protected},
-            where=and_(
-                owner == statement.excluded[owner.key],
-                model.observed_at < statement.excluded.observed_at,
-            ),
+            set_={key: statement.excluded[key] for key in update_keys},
+            where=write_filter,
         )
         projection_id = (await self._session.scalars(upsert.returning(model.id))).one_or_none()
         if projection_id is not None:

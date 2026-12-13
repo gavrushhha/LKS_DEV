@@ -22,6 +22,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
 
+JOURNAL_PROJECTION_SOURCE = "journal"
+
 
 class GradebookProjection(Base):
     """Внешняя идентичность и время чтения согласованного снимка источника."""
@@ -53,6 +55,22 @@ class TranscriptSnapshot(GradebookProjection):
     plan_disciplines: Mapped[dict[str, list[str]] | None] = mapped_column(
         JSONB(none_as_null=True).with_variant(JSON(none_as_null=True), "sqlite")
     )
+
+
+class GradebookJournalPlan(Base):
+    """Состав плана из карты журнала с независимым происхождением и временем."""
+
+    __tablename__ = "gradebook_journal_plan"
+
+    student_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("education.journal_student.id"), primary_key=True
+    )
+    source_plan_id: Mapped[str] = mapped_column(String(64))
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    plan_disciplines: Mapped[dict[str, list[str]] | None] = mapped_column(
+        JSONB(none_as_null=True).with_variant(JSON(none_as_null=True), "sqlite")
+    )
+    progress_revision: Mapped[uuid.UUID | None] = mapped_column(Uuid)
 
 
 class GradebookEntry(GradebookProjection):

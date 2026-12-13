@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.events.outbox import publish
 from app.events.types import GRADEBOOK_UPDATED
-from app.models.gradebook import TranscriptSnapshot
+from app.models.gradebook import GradebookJournalPlan, TranscriptSnapshot
 
 GradebookChange = Literal["source_projection", "journal_grade", "statement", "retake_state"]
 
@@ -21,23 +21,21 @@ async def mark_gradebook_updated(
     target_ids = frozenset(student_ids)
     if not target_ids:
         return
-    ids = (
-        await session.scalars(
-            select(TranscriptSnapshot.student_id)
-            .where(TranscriptSnapshot.student_id.in_(target_ids))
-            .order_by(TranscriptSnapshot.student_id)
-            .with_for_update()
-        )
-    ).all()
-    if not ids:
-        return
     revision = uuid4()
-    await session.execute(
-        update(TranscriptSnapshot)
-        .where(TranscriptSnapshot.student_id.in_(ids))
-        .values(progress_revision=revision)
-    )
-    for student_id in ids:
+    for model in (TranscriptSnapshot, GradebookJournalPlan):
+        ids = (
+            await session.scalars(
+                select(model.student_id)
+                .where(model.student_id.in_(target_ids))
+                .order_by(model.student_id)
+                .with_for_update()
+            )
+        ).all()
+        if ids:
+            await session.execute(
+                update(model).where(model.student_id.in_(ids)).values(progress_revision=revision)
+            )
+    for student_id in sorted(target_ids):
         await publish(
             session,
             GRADEBOOK_UPDATED,

@@ -108,6 +108,7 @@ class SessionRating:
     traditional_grade: str | None
     current_rating: float | None
     state: Literal["calculated", "missing_final_control", "empty"]
+    positive: bool | None = None
 
 
 def java_round(value: float) -> int:
@@ -243,10 +244,10 @@ def session_rating(
         raise ValueError("Итоговая оценка должна быть конечной")
     if rules.grade_scale == "SCALE_2":
         threshold = 5.0 if rules.script_hash == WEIGHTED_SCRIPT else 3.0
-        grade = "Зачтено" if value >= threshold else "Не зачтено"
+        positive = value >= threshold
+        grade = "Зачтено" if positive else "Не зачтено"
     else:
         bounds = (8.0, 6.0, 4.0) if rules.script_hash == WEIGHTED_SCRIPT else (4.5, 3.5, 3.0)
-        grade = (
-            "5" if value >= bounds[0] else "4" if value >= bounds[1] else "3" if value >= bounds[2] else "2"
-        )
-    return SessionRating(value, grade, current_value, "calculated")
+        positive = value >= bounds[2]
+        grade = "5" if value >= bounds[0] else "4" if value >= bounds[1] else "3" if positive else "2"
+    return SessionRating(value, grade, current_value, "calculated", positive)

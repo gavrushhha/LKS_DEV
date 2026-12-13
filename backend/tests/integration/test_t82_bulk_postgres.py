@@ -101,9 +101,10 @@ async def test_bulk_replay_and_partial_failure() -> None:
                         select(OutboxEvent).where(OutboxEvent.data["student_id"].as_string() == str(student))
                     )
                 ).all()
-                assert len(events) == 1
-                assert events[0].event_type == "grade.created"
-                assert events[0].data["value"] == "5"
+                assert len(events) == 2
+                payloads = {event.event_type: event.data for event in events}
+                assert payloads["grade.created"]["value"] == "5"
+                assert payloads["gradebook.updated"]["reason"] == "journal_grade"
                 assert (
                     await connection.scalar(
                         select(func.count()).select_from(Grade).where(Grade.offering_id == offering)

@@ -2,34 +2,45 @@
 
 import asyncio
 import json
+import os
+import sys
 from datetime import UTC, date, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_brs_summary_postgres import MetadataSource
+from test_gradebook_progress_postgres import redis_cache as redis_cache
 from test_statements_postgres import ExplicitTestPolicy, prepare
 from test_statements_postgres import statements_api as _statements_api
 
 from app.core.deps import User
 from app.domain.brs import AVERAGE_SCRIPT, WEIGHTED_SCRIPT
+from app.events.types import GRADEBOOK_UPDATED
+from app.integrations.access import AccessClient
 from app.integrations.statement_contracts import StatementDecision
 from app.main import app
+from app.models.gradebook import GradebookEntry, GradebookJournalPlan, TranscriptSnapshot
 from app.models.grading_rules import GradingRuleSnapshot, GradingStudentSource
-from app.models.journal import Attendance, AuditRecord, Grade, Lesson, Offering, Statement
+from app.models.journal import Attendance, AuditRecord, Grade, JournalStudent, Lesson, Offering, Statement
+from app.models.outbox import OutboxEvent
 from app.models.statement_support import StatementEvent, StatementImportRequest
 from app.models.tandem_outbox import TandemOutbox
+from app.repositories.gradebook_repository import GradebookRepository
 from app.repositories.statement_repository import statement_snapshot
 from app.services.grading_rule_import import GradingRuleImporter
+from app.services.statement_policy import StatementWorkflowPolicy
 from app.services.statement_rating import TandemStatementRating
 from app.source.tandem.grading_rules import GradingRuleSource
 from app.source.tandem.statement_reader import TandemStatementSource
 
 statements_api = _statements_api
 pytestmark = pytest.mark.integration
+BACKEND = Path(__file__).resolve().parents[2]
 
 
 async def state(ctx, statement_id):
@@ -264,6 +275,293 @@ async def test_refresh_uses_current_t11_only_after_command(rating_world):
         tuple(response.json()["rows"][0][key] for key in ("current_rating", "total", "final_mark"))
         == expected
     )
+
+
+@pytest.mark.parametrize("legacy_book", [False, True])
+async def test_journal_populates_gradebook_via_cli_and_shared_rating(rating_world, tmp_path, legacy_book):
+    """Прочитать через HTTP записи штатной команды над обычными данными журнала."""
+    world, ctx = rating_world, rating_world.ctx
+    app.state.statement_policy = StatementWorkflowPolicy(AccessClient(ctx.provider))
+    env = {
+        **os.environ,
+        "APP_ENV": "dev",
+        "LKS_DB_DSN": os.environ["LKS_STATEMENTS_TEST_DSN"],
+        "STATEMENT_RATING_BINDINGS_FILE": str(world.file),
+    }
+    student_id = str(ctx.student_id)
+    student = User(student_id, "student", ("student",))
+    base = f"/api/v1/gradebook/{student_id}"
+    mapping = tmp_path / "gradebook.json"
+    academic = {
+        "offering_id": str(ctx.offering_id),
+        "period_id": str(ctx.period),
+        "attestation_id": "exam",
+        "semester": 1,
+        "discipline_name": "Алгебра",
+    }
+
+    async def sync(data, *, error=None):
+        mapping.write_text(json.dumps(data), encoding="utf-8")
+        process = await asyncio.create_subprocess_exec(  # noqa: S603
+            sys.executable,
+            "-m",
+            "scripts.sync_gradebook",
+            "--mapping",
+            str(mapping),
+            cwd=BACKEND,
+            env=env,
+            stdout=asyncio.subprocess.PIPE,
+        )
+        stdout, _ = await asyncio.wait_for(process.communicate(), timeout=30)
+        if error is None:
+            assert process.returncode == 0, stdout.decode()
+            assert json.loads(stdout) == {"synced": True, "students": 1}
+        else:
+            assert process.returncode == 1
+            assert json.loads(stdout) == {"synced": False, "code": error}
+
+    async def import_legacy(book_number, *, plan_id=None, disciplines=None):
+        async with ctx.sessions.begin() as session:
+            return await GradebookRepository(session).import_projection(
+                TranscriptSnapshot(
+                    source="tandem",
+                    external_id="legacy-" + student_id,
+                    student_id=ctx.student_id,
+                    observed_at=datetime.now(UTC),
+                    book_number=book_number,
+                    source_plan_id=plan_id,
+                    plan_disciplines=disciplines,
+                )
+            )
+
+    try:
+        ctx.user["current"] = student
+        assert (await ctx.client.get(base + "/semesters")).status_code == 404
+        legacy_id = await import_legacy("Старая книжка") if legacy_book else None
+        await sync(academic)
+        semester = await ctx.client.get(base + "/semesters/1")
+        assert semester.status_code == 200
+        assert semester.json()["book_number"] == ("Старая книжка" if legacy_book else None)
+        assessment = semester.json()["assessments"][0]
+        assert assessment["publication_state"] == "pending" and assessment["result"] is None
+        assert (await ctx.client.get(base + "/progress")).json() == {
+            "status": "plan_unavailable",
+            "percent": None,
+        }
+
+        ctx.user["current"] = ctx.teacher
+        first = await prepare(ctx)
+        workflow = f"/api/v1/statements/{first['id']}"
+        calculated = await ctx.client.post(workflow + "/refresh-rating", json={"revision": 1})
+        assert calculated.status_code == 200, calculated.text
+        final_mark = calculated.json()["rows"][0]["final_mark"]
+        assert final_mark == "3"
+        for action in ("submit", "sign"):
+            result = await ctx.client.post(workflow + "/" + action, json={"revision": 1})
+            assert result.status_code == 200, result.text
+        ctx.user["current"] = User(str(ctx.outsider), "office", ("admin",))
+        closed = await ctx.client.post(workflow + "/close", json={"revision": 1})
+        assert closed.status_code == 200, closed.text
+
+        selected = academic | {"statement_id": first["id"]}
+        await sync(selected)
+        ctx.user["current"] = student
+        published = (await ctx.client.get(base + "/semesters/1")).json()["assessments"][0]
+        assert published["id"] == assessment["id"] and published["publication_state"] == "published"
+        assert published["result"]["value"] == final_mark and published["result"]["positive"] is True
+        assert (await ctx.client.get(base + "/progress")).json()["status"] == "plan_unavailable"
+        async with ctx.sessions() as session:
+            entry = await session.get(GradebookEntry, UUID(assessment["id"]))
+            assert entry.source == "journal" and entry.source_statement_id == first["id"]
+            assert entry.source_result_id == "10"
+            assert entry.source_statement_closed_at == datetime.fromisoformat(closed.json()["closed_at"])
+        study = selected | {
+            "plans": {
+                student_id: {
+                    "plan_id": "verified-plan",
+                    "observed_at": datetime.now(UTC).isoformat(),
+                    "confirmed": True,
+                    "disciplines": {published["discipline_id"]: ["exam"]},
+                }
+            }
+        }
+        await sync(study)
+        assert (await ctx.client.get(base + "/progress")).json() == {"status": "available", "percent": 100.0}
+        events = select(func.count()).select_from(OutboxEvent).where(OutboxEvent.subject == student_id)
+        async with ctx.sessions() as session:
+            before = await session.scalar(events)
+        await sync(study)
+        async with ctx.sessions() as session:
+            assert await session.scalar(events) == before
+
+        if legacy_book:
+            assert (await ctx.client.get(base + "/semesters")).json()["book_number"] == "Старая книжка"
+            assert await import_legacy("Уточнённая книжка") == legacy_id
+            assert (await ctx.client.get(base + "/semesters")).json()["book_number"] == "Уточнённая книжка"
+            assert (await ctx.client.get(base + "/progress")).json() == {
+                "status": "available",
+                "percent": 100.0,
+            }
+            assert (
+                await import_legacy(
+                    "Уточнённая книжка",
+                    plan_id="verified-plan",
+                    disciplines={published["discipline_id"]: ["exam"]},
+                )
+                == legacy_id
+            )
+            assert (await ctx.client.get(base + "/progress")).json() == {
+                "status": "available",
+                "percent": 0.0,
+            }
+            assert (
+                await import_legacy("Уточнённая книжка", plan_id="verified-plan", disciplines={}) == legacy_id
+            )
+            await sync(study, error="gradebook_plan_source_conflict")
+            assert (await ctx.client.get(base + "/progress")).json() == {
+                "status": "empty_plan",
+                "percent": None,
+            }
+            return
+
+        ctx.user["current"] = User(str(ctx.outsider), "office", ("admin",))
+        reopened = await ctx.client.post(
+            workflow + "/reopen",
+            json={
+                "revision": 1,
+                "workflow_revision": closed.json()["workflow_revision"],
+                "reason": "Открытие периода для исправления результатов",
+            },
+        )
+        assert reopened.status_code == 200, reopened.text
+        ctx.user["current"] = student
+        reopened_entry = (await ctx.client.get(base + "/semesters/1")).json()["assessments"][0]
+        assert reopened_entry["publication_state"] == "correcting" and reopened_entry["result"] is None
+        assert (await ctx.client.get(base + "/progress")).json() == {"status": "available", "percent": 0.0}
+        study["plans"][student_id].update(
+            observed_at=datetime.now(UTC).isoformat(), confirmed=False, disciplines=None
+        )
+        await sync(academic | {"plans": study["plans"]})
+        assert (await ctx.client.get(base + "/progress")).json() == {
+            "status": "plan_unavailable",
+            "percent": None,
+        }
+    finally:
+        async with ctx.sessions.begin() as session:
+            await session.execute(delete(GradebookEntry).where(GradebookEntry.student_id == ctx.student_id))
+            await session.execute(
+                delete(GradebookJournalPlan).where(GradebookJournalPlan.student_id == ctx.student_id)
+            )
+            await session.execute(
+                delete(TranscriptSnapshot).where(TranscriptSnapshot.student_id == ctx.student_id)
+            )
+
+
+async def test_reopening_period_invalidates_cached_progress_of_another_statement(statements_api, redis_cache):
+    """Сменить поколение двух закрытых ведомостей с разным составом студентов."""
+    ctx = statements_api
+    app.state.statement_policy = StatementWorkflowPolicy(AccessClient(ctx.provider))
+    second = uuid4()
+    async with ctx.sessions.begin() as session:
+        session.add(JournalStudent(id=second, name="Студент второй ведомости", group_id=ctx.group))
+    path = f"/api/v1/gradebook/{second}/progress"
+    try:
+        first = await prepare(ctx)
+        original = ctx.source.snapshot
+        ctx.source.snapshot = original.model_copy(
+            update={
+                "source_guid": uuid4(),
+                "version": 2,
+                "rows": [original.rows[0].model_copy(update={"student_id": second})],
+            }
+        )
+        other = await prepare(ctx)
+        workflows = [f"/api/v1/statements/{sheet['id']}" for sheet in (first, other)]
+        for version, workflow in enumerate(workflows, start=1):
+            for action in ("submit", "sign"):
+                result = await ctx.client.post(f"{workflow}/{action}", json={"revision": version})
+                assert result.status_code == 200, result.text
+        office = User(str(ctx.outsider), "office", ("admin",))
+        ctx.user["current"] = office
+        closed = []
+        for version, workflow in enumerate(workflows, start=1):
+            result = await ctx.client.post(f"{workflow}/close", json={"revision": version})
+            assert result.status_code == 200, result.text
+            closed.append(result.json())
+
+        async with ctx.sessions.begin() as session:
+            offering = await session.get(Offering, ctx.offering_id)
+            discipline = str(offering.curriculum_unit_id)
+            repository = GradebookRepository(session)
+            await repository.import_journal_plan(
+                GradebookJournalPlan(
+                    student_id=second,
+                    source_plan_id="confirmed-plan",
+                    observed_at=datetime.now(UTC),
+                    plan_disciplines={discipline: ["exam"]},
+                )
+            )
+            await repository.import_projection(
+                GradebookEntry(
+                    source="journal",
+                    external_id=str(uuid4()),
+                    observed_at=datetime.now(UTC),
+                    student_id=second,
+                    offering_id=ctx.offering_id,
+                    semester=1,
+                    discipline_id=discipline,
+                    discipline_name="Алгебра",
+                    plan_attestation_id="exam",
+                    teachers=[],
+                    publication_state="published",
+                    result_value="5",
+                    result_positive=True,
+                    source_result_id="10",
+                    source_statement_id=other["id"],
+                    source_statement_closed_at=datetime.fromisoformat(closed[1]["closed_at"]),
+                )
+            )
+
+        events = select(OutboxEvent).where(
+            OutboxEvent.event_type == GRADEBOOK_UPDATED, OutboxEvent.subject == str(second)
+        )
+        async with ctx.sessions() as session:
+            before_revision = (await session.get(GradebookJournalPlan, second)).progress_revision
+            before_events = {event.id for event in await session.scalars(events)}
+        assert before_revision is not None
+        ctx.user["current"] = User(str(second), "student", ("student",))
+        assert (await ctx.client.get(path)).json() == {"status": "available", "percent": 100.0}
+        assert (await ctx.client.get(path)).json() == {"status": "available", "percent": 100.0}
+        assert redis_cache.set.await_count == 1
+
+        ctx.user["current"] = office
+        reopened = await ctx.client.post(
+            workflows[0] + "/reopen",
+            json={
+                "revision": 1,
+                "workflow_revision": closed[0]["workflow_revision"],
+                "reason": "Открытие периода для исправления результатов",
+            },
+        )
+        assert reopened.status_code == 200, reopened.text
+        async with ctx.sessions() as session:
+            new_revision = (await session.get(GradebookJournalPlan, second)).progress_revision
+            new_events = [event for event in await session.scalars(events) if event.id not in before_events]
+        assert new_revision is not None and new_revision != before_revision
+        assert [event.data for event in new_events] == [
+            {"student_id": str(second), "revision": str(new_revision), "reason": "statement"}
+        ]
+        ctx.user["current"] = User(str(second), "student", ("student",))
+        assert (await ctx.client.get(path)).json() == {"status": "available", "percent": 0.0}
+        assert redis_cache.set.await_count == 2
+    finally:
+        async with ctx.sessions.begin() as session:
+            await session.execute(delete(GradebookEntry).where(GradebookEntry.student_id == second))
+            await session.execute(
+                delete(GradebookJournalPlan).where(GradebookJournalPlan.student_id == second)
+            )
+            await session.execute(delete(OutboxEvent).where(OutboxEvent.subject == str(second)))
+            await session.execute(delete(JournalStudent).where(JournalStudent.id == second))
 
 
 @pytest.mark.parametrize(

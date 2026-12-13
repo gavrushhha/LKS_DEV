@@ -36,11 +36,13 @@ def _read_scope(user: User, student_id: UUID) -> GradebookReadScope:
     except ValueError as exc:
         raise ApiError(503, "authentication_unavailable", "Учебная область личности не подтверждена") from exc
     groups = set(user.schedule_group_ids) if "curator" in roles else set()
+    offerings: frozenset[UUID] = frozenset()
     if "methodist" in roles:
-        groups.update(user.managed_group_ids)
-    if not (personal or groups or teacher_id is not None):
+        groups.update(user.gradebook_group_ids)
+        offerings = frozenset(user.gradebook_offering_ids)
+    if not (personal or groups or teacher_id is not None or offerings):
         raise ApiError(403, "insufficient_scope", "Нет доступа к зачётке")
-    return GradebookReadScope(personal, frozenset(groups), teacher_id)
+    return GradebookReadScope(personal, frozenset(groups), teacher_id, offerings)
 
 
 def _course(entries: list[GradebookEntry]) -> int | None:
