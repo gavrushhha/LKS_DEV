@@ -2870,7 +2870,467 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
           description: Не настроена обязательная зависимость или политика
-
+  /api/v1/statements/{statement_id}/return:
+    post:
+      tags:
+      - Statements
+      summary: Вернуть фиксацию на исправление
+      description: Проверить полномочие УО и сохранить основание нового черновика.
+      operationId: return_statement_api_v1_statements__statement_id__return_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: statement_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatementRevisionRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatementResponse'
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+  /api/v1/statements/{statement_id}/annul:
+    post:
+      tags:
+      - Statements
+      summary: Аннулировать подписанную редакцию
+      description: Архивировать подпись и открыть новую локальную редакцию по полномочию УО.
+      operationId: annul_statement_api_v1_statements__statement_id__annul_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: statement_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatementRevisionRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatementResponse'
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+  /api/v1/statements/{statement_id}/reopen:
+    post:
+      tags:
+      - Statements
+      summary: Повторно открыть учебный период
+      description: Требовать полномочие руководителя, причину и неизменяемый архив закрытой редакции.
+      operationId: reopen_statement_api_v1_statements__statement_id__reopen_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: statement_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatementRevisionRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatementResponse'
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+  /api/v1/statements/{statement_id}/versions:
+    get:
+      tags:
+      - Statements
+      summary: Получить историю редакций ведомости
+      description: Ограничить каждую архивную редакцию актуальной областью пользователя.
+      operationId: list_statement_versions_api_v1_statements__statement_id__versions_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: statement_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/StatementVersionInfo'
+                title: Response List Statement Versions Api V1 Statements  Statement Id  Versions Get
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+  /api/v1/statements/{statement_id}/versions/{revision}:
+    get:
+      tags:
+      - Statements
+      summary: Получить архивную редакцию ведомости
+      description: Прочитать точный снимок без изменения текущей редакции.
+      operationId: get_statement_version_api_v1_statements__statement_id__versions__revision__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: statement_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      - name: revision
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Revision
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatementResponse'
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+  /api/v1/statements/{statement_id}/versions/{revision}/pdf:
+    get:
+      tags:
+      - Statements
+      summary: Выгрузить архивную редакцию PDF
+      description: Проверить область архивного снимка при каждой бинарной выдаче.
+      operationId: download_statement_version_pdf_api_v1_statements__statement_id__versions__revision__pdf_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: statement_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      - name: revision
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Revision
+      responses:
+        '200':
+          description: Бинарный PDF
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+  /api/v1/statements/{statement_id}/versions/{revision}/excel:
+    get:
+      tags:
+      - Statements
+      summary: Выгрузить архивную редакцию Excel
+      description: Проверить область архивного снимка перед выгрузкой таблицы.
+      operationId: download_statement_version_excel_api_v1_statements__statement_id__versions__revision__excel_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: statement_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      - name: revision
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Revision
+      responses:
+        '200':
+          description: Бинарный Excel
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
 components:
   securitySchemes:
     bearerAuth:
@@ -2941,6 +3401,61 @@ components:
           schema: {$ref: "#/components/schemas/Problem"}
 
   schemas:
+    StatementVersionInfo:
+      properties:
+        workflow_revision:
+          type: integer
+          title: Workflow Revision
+        workflow_state:
+          type: string
+          title: Workflow State
+        archived:
+          type: boolean
+          title: Archived
+        action:
+          type: string
+          title: Action
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+      type: object
+      required:
+      - workflow_revision
+      - workflow_state
+      - archived
+      - action
+      - created_at
+      title: StatementVersionInfo
+      description: Открытая редакция или неизменяемый архив в области доступа пользователя.
+    StatementRevisionRequest:
+      properties:
+        revision:
+          type: integer
+          minimum: 1.0
+          title: Revision
+        workflow_revision:
+          type: integer
+          minimum: 1.0
+          title: Workflow Revision
+        reason:
+          type: string
+          maxLength: 1000
+          minLength: 10
+          title: Reason
+      additionalProperties: false
+      type: object
+      required:
+      - revision
+      - workflow_revision
+      - reason
+      title: StatementRevisionRequest
+      description: Предметная и локальная версии с обязательным основанием действия УО.
     StatementImport:
       properties:
         source_guid:

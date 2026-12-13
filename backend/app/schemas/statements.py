@@ -143,3 +143,36 @@ class StatementMutation(BaseModel):
     rows: list[StatementRowChange] = Field(default_factory=list, max_length=10000)
     workflow_revision: int | None = Field(default=None, ge=1, strict=True)
     reason: str | None = Field(default=None, max_length=1000)
+
+
+StatementRevisionAction = Literal["return", "annul", "reopen"]
+
+
+class StatementRevisionRequest(BaseModel):
+    """Предметная и локальная версии с обязательным основанием действия УО."""
+
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(ge=1, strict=True)
+    workflow_revision: int = Field(ge=1, strict=True)
+    reason: str = Field(min_length=10, max_length=1000)
+
+    @field_validator("reason", mode="before")
+    @classmethod
+    def validate_reason(cls, value: object) -> object:
+        """Проверить длину после trim и исключить NUL."""
+        if isinstance(value, str):
+            value = value.strip()
+            if "\x00" in value or not 10 <= len(value) <= 1000:
+                raise ValueError("Причина должна содержать 10–1000 символов без NUL")
+        return value
+
+
+class StatementVersionInfo(BaseModel):
+    """Открытая редакция или неизменяемый архив в области доступа пользователя."""
+
+    workflow_revision: int
+    workflow_state: str
+    archived: bool
+    action: str
+    created_at: datetime
+    reason: str | None = None

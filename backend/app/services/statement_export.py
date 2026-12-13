@@ -64,7 +64,7 @@ def _caption(snapshot: StatementResponse) -> list[str]:
     closure = (
         snapshot.closed_at.isoformat()
         if snapshot.closed_at
-        else ("закрыта, дата отсутствует в снимке" if snapshot.source_status == "closed" else "не закрыта")
+        else ("закрыта, дата отсутствует в снимке" if stage == "closed" else "не закрыта")
     )
     signature = "Подпись: нет сведений в снимке"
     if snapshot.signed_at or snapshot.signed_by or snapshot.signature_stub:

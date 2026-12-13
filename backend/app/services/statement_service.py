@@ -29,6 +29,9 @@ from app.schemas.statements import (
     StatementMutation,
     StatementPage,
     StatementResponse,
+    StatementRevisionAction,
+    StatementRevisionRequest,
+    StatementVersionInfo,
 )
 from app.services.statement_export import render_statement
 
@@ -241,9 +244,15 @@ class StatementService:
                 raise ApiError(503, "statement_policy_invalid", "После фиксации строки ведомости неизменяемы")
             if action == "sign" and not fixed:
                 raise ApiError(503, "statement_policy_invalid", "Подпись требует предыдущей фиксации")
-            if action != "close" and (
-                snapshot.closed_at != current.closed_at or snapshot.source_status == "closed"
-            ):
+            next_stage = statement_state(
+                snapshot.source_status,
+                workflow_state=snapshot.workflow_state,
+                fixed_at=snapshot.fixed_at,
+                signed_at=snapshot.signed_at,
+                signature_stub=snapshot.signature_stub,
+                closed_at=snapshot.closed_at,
+            )
+            if action != "close" and (snapshot.closed_at != current.closed_at or next_stage == "closed"):
                 raise ApiError(503, "statement_policy_invalid", "Закрытие требует отдельного действия")
             if action == "close" and (snapshot.closed_at is None or not signed):
                 raise ApiError(503, "statement_policy_invalid", "Закрытие требует подписанной ведомости")
@@ -266,6 +275,120 @@ class StatementService:
                 action=action,
             )
             return statement_snapshot(saved)
+
+    async def revise(
+        self,
+        user: User,
+        statement_id: UUID,
+        action: StatementRevisionAction,
+        request: StatementRevisionRequest,
+    ) -> StatementResponse:
+        """Выполнить подтверждённое действие УО с архивом и обязательной причиной."""
+        require_statement_role(user, write=True)
+        async with self._repository.session.begin():
+            record = await self._repository.get(statement_id)
+            offering = await self._repository.offering(record.offering_id, lock=True)
+            record = await self._repository.get(statement_id)
+            current = SourceStatement.model_validate(
+                statement_snapshot(record).model_dump(exclude={"id", "imported_at"})
+            )
+            await self._authorize(user, current, offering, write=True)
+            if request.revision != current.version or request.workflow_revision != current.workflow_revision:
+                raise ApiError(409, "statement_revision_conflict", "Редакция ведомости изменилась")
+            if not set(user.roles) & {"methodist", "admin"}:
+                raise ApiError(403, "insufficient_scope", "Нет полномочий учебного офиса")
+            for kind, identifier in [("offering", str(offering.id))] + [
+                ("group", group)
+                for group in sorted({offering.group_id} | {row.group_id for row in current.rows})
+            ]:
+                if not await self._access.has_access(user.id, kind, identifier, "statement_" + action):
+                    raise ApiError(
+                        403, "insufficient_scope", "Нет отдельного полномочия УО в области ведомости"
+                    )
+            decision = await self._policy.revise(user, current.model_copy(deep=True), action, request)
+            snapshot = self._validate_decision(current, decision.snapshot)
+            if action == "reopen":
+                await self._repository.open_period(
+                    current.offering_id, current.period_id, grade_actor_id(user), request.reason
+                )
+            saved = await self._repository.save(
+                snapshot, grade_actor_id(user), imported=False, action=action, reason=request.reason
+            )
+            return statement_snapshot(saved)
+
+    async def version(self, user: User, statement_id: UUID, revision: int) -> StatementResponse:
+        """Проверить текущую и архивную область перед выдачей снимка редакции."""
+        require_statement_role(user)
+        async with self._repository.session.begin():
+            record = await self._repository.get(statement_id)
+            offering = await self._repository.offering(record.offering_id)
+            current = statement_snapshot(record)
+            await self._authorize(user, current, offering)
+            snapshot = (
+                current
+                if revision == record.workflow_revision
+                else StatementResponse.model_validate(
+                    (await self._repository.revision(statement_id, revision)).snapshot
+                )
+            )
+            await self._authorize(user, snapshot, offering)
+            return snapshot
+
+    async def versions(self, user: User, statement_id: UUID) -> list[StatementVersionInfo]:
+        """Показать только доступные пользователю текущую и архивные редакции."""
+        require_statement_role(user)
+        result = []
+        async with self._repository.session.begin():
+            record = await self._repository.get(statement_id)
+            offering = await self._repository.offering(record.offering_id)
+            current = statement_snapshot(record)
+            await self._authorize(user, current, offering)
+            result.append(
+                StatementVersionInfo(
+                    workflow_revision=current.workflow_revision,
+                    workflow_state=record.status,
+                    archived=False,
+                    action="current",
+                    created_at=current.imported_at,
+                )
+            )
+            for archived in await self._repository.revisions(statement_id):
+                snapshot = StatementResponse.model_validate(archived.snapshot)
+                try:
+                    await self._authorize(user, snapshot, offering)
+                except ApiError as exc:
+                    if exc.status_code == 403:
+                        continue
+                    raise
+                result.append(
+                    StatementVersionInfo(
+                        workflow_revision=archived.revision,
+                        workflow_state=statement_state(
+                            snapshot.source_status,
+                            workflow_state=snapshot.workflow_state,
+                            fixed_at=snapshot.fixed_at,
+                            signed_at=snapshot.signed_at,
+                            signature_stub=snapshot.signature_stub,
+                            closed_at=snapshot.closed_at,
+                        ),
+                        archived=True,
+                        action=archived.action,
+                        created_at=archived.created_at,
+                        reason=archived.reason,
+                    )
+                )
+        return result
+
+    async def export_version(self, user: User, statement_id: UUID, revision: int, extension: str) -> bytes:
+        """Отрендерить точный архивный снимок после актуальной авторизации."""
+        snapshot = await self.version(user, statement_id, revision)
+        content, media_type = await asyncio.to_thread(render_statement, snapshot, extension)
+        await self._files.put(
+            f"statements/{snapshot.id}/revisions/{revision}/{sha256(content).hexdigest()}.{extension}",
+            content,
+            media_type,
+        )
+        return content
 
     @staticmethod
     def _validate_decision(current: SourceStatement, candidate: SourceStatement) -> SourceStatement:

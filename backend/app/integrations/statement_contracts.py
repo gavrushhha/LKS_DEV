@@ -8,7 +8,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import User
 from app.core.errors import ApiError
-from app.schemas.statements import SourceStatement, StatementAction, StatementMutation
+from app.schemas.statements import (
+    SourceStatement,
+    StatementAction,
+    StatementMutation,
+    StatementRevisionAction,
+    StatementRevisionRequest,
+)
 
 
 class StatementSource(Protocol):
@@ -36,6 +42,16 @@ class StatementPolicy(Protocol):
         """Проверить состояние и построить разрешённое изменение."""
         ...
 
+    async def revise(
+        self,
+        user: User,
+        current: SourceStatement,
+        action: StatementRevisionAction,
+        data: StatementRevisionRequest,
+    ) -> StatementDecision:
+        """Вернуть или аннулировать редакцию по подтверждённому полномочию УО."""
+        ...
+
 
 class UnconfiguredStatementPolicy:
     """Явная граница открытых решений о состояниях и полях."""
@@ -45,6 +61,16 @@ class UnconfiguredStatementPolicy:
     ) -> StatementDecision:
         """Сообщить о несогласованном контракте без подмены запретом роли."""
         raise ApiError(503, "statement_policy_unavailable", "Правила переходов ведомости не согласованы")
+
+    async def revise(
+        self,
+        user: User,
+        current: SourceStatement,
+        action: StatementRevisionAction,
+        data: StatementRevisionRequest,
+    ) -> StatementDecision:
+        """Сообщить о неподключённой политике без обхода прав."""
+        raise ApiError(503, "statement_policy_unavailable", "Политика ведомостей не подключена")
 
 
 class StatementRating(Protocol):

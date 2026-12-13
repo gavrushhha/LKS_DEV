@@ -48,3 +48,15 @@ class StatementRevision(Base):
     reason: Mapped[str | None] = mapped_column(String(1000))
     action: Mapped[str] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class StatementPeriod(Base):
+    """Поколение учебного периода после подтверждённого открытия руководителем УО."""
+
+    __tablename__ = "statement_period"
+    offering_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    period_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    generation: Mapped[int] = mapped_column(Integer, nullable=False)
+    reopened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    reopened_by: Mapped[UUID] = mapped_column(Uuid)
+    reason: Mapped[str] = mapped_column(String(1000))

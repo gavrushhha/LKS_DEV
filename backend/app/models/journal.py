@@ -161,6 +161,8 @@ class Statement(Base):
     workflow_state: Mapped[str | None] = mapped_column(String(32))
     workflow_revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     local_pending: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    pending_workflow_action: Mapped[str | None] = mapped_column(String(32))
+    period_generation: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     number: Mapped[str | None] = mapped_column(String(128))
     discipline: Mapped[str | None] = mapped_column(String(500))
     period: Mapped[str | None] = mapped_column(String(500))

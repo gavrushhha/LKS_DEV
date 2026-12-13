@@ -54,6 +54,22 @@ def upgrade() -> None:
         sa.Column("local_pending", sa.Boolean(), nullable=False, server_default=sa.false()),
         schema=schema,
     )
+    op.add_column("statement", sa.Column("pending_workflow_action", sa.String(32)), schema=schema)
+    op.add_column(
+        "statement",
+        sa.Column("period_generation", sa.Integer(), nullable=False, server_default="1"),
+        schema=schema,
+    )
+    op.create_table(
+        "statement_period",
+        sa.Column("offering_id", sa.Uuid(), primary_key=True),
+        sa.Column("period_id", sa.Uuid(), primary_key=True),
+        sa.Column("generation", sa.Integer(), nullable=False),
+        sa.Column("reopened_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("reopened_by", sa.Uuid(), nullable=False),
+        sa.Column("reason", sa.String(1000), nullable=False),
+        schema=schema,
+    )
     op.create_table(
         "statement_revision",
         sa.Column("statement_id", sa.Uuid(), primary_key=True),
@@ -129,6 +145,9 @@ def downgrade() -> None:
             existing_nullable=False,
             schema=schema,
         )
+    op.drop_table("statement_period", schema=schema)
+    op.drop_column("statement", "pending_workflow_action", schema=schema)
+    op.drop_column("statement", "period_generation", schema=schema)
     op.drop_table("statement_revision", schema=schema)
     op.drop_column("statement", "local_pending", schema=schema)
     op.drop_column("statement", "workflow_revision", schema=schema)

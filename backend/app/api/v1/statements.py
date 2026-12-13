@@ -13,6 +13,8 @@ from app.schemas.statements import (
     StatementMutation,
     StatementPage,
     StatementResponse,
+    StatementRevisionRequest,
+    StatementVersionInfo,
 )
 from app.services.statement_export import PDF_MEDIA, XLSX_MEDIA
 
@@ -169,3 +171,101 @@ async def close_statement(
 ) -> StatementResponse:
     """Проверить роль и согласованные условия закрытия под блокировкой дисциплины."""
     return await service.mutate(user, statement_id, "close", data)
+
+
+@router.post(
+    "/{statement_id}/return", response_model=StatementResponse, summary="Вернуть фиксацию на исправление"
+)
+async def return_statement(
+    statement_id: UUID, data: StatementRevisionRequest, user: CurrentUser, service: StatementServiceDep
+) -> StatementResponse:
+    """Проверить полномочие УО и сохранить основание нового черновика."""
+    return await service.revise(user, statement_id, "return", data)
+
+
+@router.post(
+    "/{statement_id}/annul", response_model=StatementResponse, summary="Аннулировать подписанную редакцию"
+)
+async def annul_statement(
+    statement_id: UUID, data: StatementRevisionRequest, user: CurrentUser, service: StatementServiceDep
+) -> StatementResponse:
+    """Архивировать подпись и открыть новую локальную редакцию по полномочию УО."""
+    return await service.revise(user, statement_id, "annul", data)
+
+
+@router.post(
+    "/{statement_id}/reopen", response_model=StatementResponse, summary="Повторно открыть учебный период"
+)
+async def reopen_statement(
+    statement_id: UUID, data: StatementRevisionRequest, user: CurrentUser, service: StatementServiceDep
+) -> StatementResponse:
+    """Требовать полномочие руководителя, причину и неизменяемый архив закрытой редакции."""
+    return await service.revise(user, statement_id, "reopen", data)
+
+
+@router.get(
+    "/{statement_id}/versions",
+    response_model=list[StatementVersionInfo],
+    summary="Получить историю редакций ведомости",
+)
+async def list_statement_versions(
+    statement_id: UUID, user: CurrentUser, service: StatementServiceDep
+) -> list[StatementVersionInfo]:
+    """Ограничить каждую архивную редакцию актуальной областью пользователя."""
+    return await service.versions(user, statement_id)
+
+
+@router.get(
+    "/{statement_id}/versions/{revision}",
+    response_model=StatementResponse,
+    summary="Получить архивную редакцию ведомости",
+)
+async def get_statement_version(
+    statement_id: UUID, revision: int, user: CurrentUser, service: StatementServiceDep
+) -> StatementResponse:
+    """Прочитать точный снимок без изменения текущей редакции."""
+    return await service.version(user, statement_id, revision)
+
+
+@router.get(
+    "/{statement_id}/versions/{revision}/pdf",
+    response_class=Response,
+    responses={
+        200: {
+            "description": "Бинарный PDF",
+            "content": {PDF_MEDIA: {"schema": {"type": "string", "format": "binary"}}},
+        }
+    },
+    summary="Выгрузить архивную редакцию PDF",
+)
+async def download_statement_version_pdf(
+    statement_id: UUID, revision: int, user: CurrentUser, service: StatementServiceDep
+) -> Response:
+    """Проверить область архивного снимка при каждой бинарной выдаче."""
+    return Response(
+        await service.export_version(user, statement_id, revision, "pdf"),
+        media_type=PDF_MEDIA,
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+@router.get(
+    "/{statement_id}/versions/{revision}/excel",
+    response_class=Response,
+    responses={
+        200: {
+            "description": "Бинарный Excel",
+            "content": {XLSX_MEDIA: {"schema": {"type": "string", "format": "binary"}}},
+        }
+    },
+    summary="Выгрузить архивную редакцию Excel",
+)
+async def download_statement_version_excel(
+    statement_id: UUID, revision: int, user: CurrentUser, service: StatementServiceDep
+) -> Response:
+    """Проверить область архивного снимка перед выгрузкой таблицы."""
+    return Response(
+        await service.export_version(user, statement_id, revision, "xlsx"),
+        media_type=XLSX_MEDIA,
+        headers={"Cache-Control": "private, no-store"},
+    )

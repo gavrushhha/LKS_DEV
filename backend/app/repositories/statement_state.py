@@ -9,6 +9,7 @@ from sqlalchemy.orm import aliased
 from app.core.errors import ApiError
 from app.domain.rules import statement_is_locked
 from app.models.journal import Offering, Statement
+from app.models.statement_support import StatementPeriod
 
 
 def require_writable_statement(status: str | None, *, closed_status: int = 403) -> None:
@@ -47,9 +48,21 @@ def offering_statement_status() -> ColumnElement[str]:
         Statement.source_guid.is_not(None),
         Statement.version == latest_legacy,
     )
+    generation = (
+        select(StatementPeriod.generation)
+        .where(StatementPeriod.offering_id == Offering.id, StatementPeriod.period_id == Offering.period_id)
+        .correlate(Offering)
+        .scalar_subquery()
+    )
+    in_open_generation = or_(~closed, Statement.period_generation >= func.coalesce(generation, 1))
     return (
         select(status)
-        .where(Statement.offering_id == Offering.id, Statement.period_id == Offering.period_id, active)
+        .where(
+            Statement.offering_id == Offering.id,
+            Statement.period_id == Offering.period_id,
+            active,
+            in_open_generation,
+        )
         .order_by(priority)
         .limit(1)
         .correlate(Offering)

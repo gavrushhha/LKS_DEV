@@ -141,6 +141,8 @@ def test_migrations_create_expected_columns_and_are_reversible():
                     "source_signature_confirmed",
                     "workflow_revision",
                     "local_pending",
+                    "pending_workflow_action",
+                    "period_generation",
                 }
             assert columns == expected_columns
             pk = set(inspector.get_pk_constraint(model.__tablename__)["constrained_columns"])
@@ -195,7 +197,9 @@ def test_migrations_create_expected_columns_and_are_reversible():
         assert {c["name"] for c in inspect(connection).get_columns("statement")} == set(
             Statement.__table__.columns.keys()
         )
-        assert {"statement_event", "statement_revision"} <= set(inspect(connection).get_table_names())
+        assert {"statement_event", "statement_revision", "statement_period"} <= set(
+            inspect(connection).get_table_names()
+        )
         assert {
             column["name"] for column in inspect(connection).get_columns("statement_import_request")
         } == set(StatementImportRequest.__table__.columns.keys())
@@ -210,6 +214,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
             eighth.downgrade()
             seventh.downgrade()
         assert "statement_revision" not in inspect(connection).get_table_names()
+        assert "statement_period" not in inspect(connection).get_table_names()
         assert "statement_import_request" not in inspect(connection).get_table_names()
         assert "tandem_outbox" not in inspect(connection).get_table_names()
         assert "grading_rule_snapshot" not in inspect(connection).get_table_names()

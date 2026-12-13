@@ -41,7 +41,12 @@ from app.models.journal import (
     Statement,
 )
 from app.models.schedule_dictionary import ScheduleGroup
-from app.models.statement_support import StatementEvent, StatementImportRequest, StatementRevision
+from app.models.statement_support import (
+    StatementEvent,
+    StatementImportRequest,
+    StatementPeriod,
+    StatementRevision,
+)
 from app.models.tandem_outbox import TandemOutbox
 from app.repositories.statement_repository import StatementRepository
 from app.schemas.statements import RATING_KINDS, SourceStatement, StatementRow
@@ -170,6 +175,7 @@ async def statements_api(monkeypatch):
             await session.execute(
                 delete(GradingRuleSnapshot).where(GradingRuleSnapshot.offering_id == offering_id)
             )
+            await session.execute(delete(StatementPeriod).where(StatementPeriod.offering_id == offering_id))
             await session.execute(delete(Offering).where(Offering.id == offering_id))
             await session.execute(delete(JournalStudent).where(JournalStudent.id == student_id))
             await session.execute(delete(ScheduleGroup).where(ScheduleGroup.source_id == group))

@@ -12,7 +12,12 @@ from app.core.errors import ApiError
 from app.domain.statement_workflow import statement_state
 from app.models.grading_scale import GradingScale
 from app.models.journal import AuditRecord, Offering, Statement
-from app.models.statement_support import StatementEvent, StatementImportRequest, StatementRevision
+from app.models.statement_support import (
+    StatementEvent,
+    StatementImportRequest,
+    StatementPeriod,
+    StatementRevision,
+)
 from app.schemas.statements import SourceStatement, StatementMutation, StatementResponse
 
 
@@ -94,8 +99,24 @@ class StatementRepository:
                 )
             )
 
+    async def generation(self, offering_id: UUID, period_id: UUID) -> int:
+        """Получить текущее поколение периода без отмены ограничений отдельных документов."""
+        period = await self.session.get(StatementPeriod, (offering_id, period_id))
+        return period.generation if period else 1
+
+    async def open_period(self, offering_id: UUID, period_id: UUID, actor: UUID, reason: str) -> None:
+        """Зафиксировать открытие руководителем УО внутри общей блокировки offering."""
+        period = await self.session.get(StatementPeriod, (offering_id, period_id))
+        if period is None:
+            period = StatementPeriod(offering_id=offering_id, period_id=period_id, generation=1)
+            self.session.add(period)
+        period.generation += 1
+        period.reopened_at, period.reopened_by, period.reason = datetime.now(UTC), actor, reason
+        await self.session.flush()
+
     async def period_closed(self, offering_id: UUID, period_id: UUID) -> bool:
-        """Проверить закрытие любой ведомости выбранного периода под блокировкой offering."""
+        """Проверить закрытие текущего поколения выбранного периода."""
+        generation = await self.generation(offering_id, period_id)
         return bool(
             await self.session.scalar(
                 select(
@@ -103,10 +124,28 @@ class StatementRepository:
                     .where(
                         Statement.offering_id == offering_id,
                         Statement.period_id == period_id,
+                        Statement.period_generation >= generation,
                         or_(Statement.status == "closed", Statement.closed_at.is_not(None)),
                     )
                     .exists()
                 )
+            )
+        )
+
+    async def revision(self, statement_id: UUID, revision: int) -> StatementRevision:
+        """Прочитать неизменяемую локальную редакцию по её точному ключу."""
+        result = await self.session.get(StatementRevision, (statement_id, revision))
+        if result is None:
+            raise ApiError(404, "statement_version_not_found", "Редакция ведомости не найдена")
+        return result
+
+    async def revisions(self, statement_id: UUID) -> list[StatementRevision]:
+        """Получить список архивных редакций без изменения снимков."""
+        return list(
+            await self.session.scalars(
+                select(StatementRevision)
+                .where(StatementRevision.statement_id == statement_id)
+                .order_by(StatementRevision.revision.desc())
             )
         )
 
@@ -216,7 +255,17 @@ class StatementRepository:
         )
         before = statement_snapshot(record).model_dump(mode="json") if record else None
         was_closed = record is not None and (record.closed_at is not None or record.status == "closed")
-        is_closed = snapshot.closed_at is not None or snapshot.source_status == "closed"
+        is_closed = (
+            statement_state(
+                snapshot.source_status,
+                workflow_state=snapshot.workflow_state,
+                fixed_at=snapshot.fixed_at,
+                signed_at=snapshot.signed_at,
+                signature_stub=snapshot.signature_stub,
+                closed_at=snapshot.closed_at,
+            )
+            == "closed"
+        )
         if event_type not in {None, "statement.formed", "statement.closed"}:
             raise ApiError(503, "statement_event_unavailable", "Тип события не согласован")
         if (imported and event_type is not None) or (
@@ -245,6 +294,17 @@ class StatementRepository:
                 signed or record.fixed_at is not None or record.status in {"formed", "closed"} or was_closed
             )
             if record.local_pending:
+                wire_stage = statement_state(
+                    snapshot.source_status,
+                    fixed_at=snapshot.fixed_at,
+                    signed_at=snapshot.signed_at if snapshot.signature_observed else None,
+                    signature_stub=snapshot.signature_stub if snapshot.signature_observed else False,
+                    closed_at=snapshot.closed_at,
+                )
+                if record.pending_workflow_action in {"return", "annul", "reopen"} and wire_stage != "draft":
+                    raise ApiError(
+                        409, "statement_sync_conflict", "Источник ещё не подтвердил новую редакцию УО"
+                    )
                 excluded = {
                     "id",
                     "imported_at",
@@ -268,7 +328,16 @@ class StatementRepository:
                         else ("statement_fixed_conflict" if fixed else "statement_sync_conflict")
                     )
                     raise ApiError(409, code, "Локальная редакция ожидает сверки с мастером")
-                snapshot = snapshot.model_copy(update={"workflow_state": record.workflow_state})
+                ranks = {"draft": 0, "formed": 1, "signed": 2, "closed": 3}
+                previous_stage = record.workflow_state or record.status
+                if (
+                    wire_stage in ranks
+                    and previous_stage in ranks
+                    and ranks[wire_stage] > ranks[previous_stage]
+                ):
+                    snapshot = snapshot.model_copy(update={"workflow_state": wire_stage})
+                else:
+                    snapshot = snapshot.model_copy(update={"workflow_state": record.workflow_state})
             if fixed:
                 previous = statement_snapshot(record)
                 metadata = {
@@ -328,8 +397,10 @@ class StatementRepository:
                 )
             if record.version > snapshot.version:
                 raise ApiError(409, "statement_revision_conflict", "Получена устаревшая версия ведомости")
-            if (record.closed_at is not None or record.status == "closed") and (
-                snapshot.closed_at is None and snapshot.source_status != "closed"
+            if (
+                (record.closed_at is not None or record.status == "closed")
+                and not is_closed
+                and action != "reopen"
             ):
                 raise ApiError(409, "statement_reopen_unavailable", "Повторное открытие не согласовано")
         else:
@@ -349,7 +420,32 @@ class StatementRepository:
             signature_stub=snapshot.signature_stub if snapshot.signature_observed else False,
             closed_at=snapshot.closed_at,
         )
-        record.local_pending = (not imported) or bool(record.local_pending and wire_state != record.status)
+        accepted_stage = statement_state(
+            snapshot.source_status,
+            workflow_state=snapshot.workflow_state,
+            fixed_at=snapshot.fixed_at,
+            signed_at=snapshot.signed_at,
+            signature_stub=snapshot.signature_stub,
+            closed_at=snapshot.closed_at,
+        )
+        record.local_pending = (not imported) or bool(record.local_pending and wire_state != accepted_stage)
+        if not imported:
+            if (
+                snapshot.workflow_state != "draft"
+                or record.pending_workflow_action not in {"return", "annul", "reopen"}
+                or action
+                in {
+                    "return",
+                    "annul",
+                    "reopen",
+                }
+            ):
+                record.pending_workflow_action = action
+        elif not record.local_pending:
+            record.pending_workflow_action = None
+        if not imported or before is None or (is_closed and not was_closed):
+            with self.session.no_autoflush:
+                record.period_generation = await self.generation(snapshot.offering_id, snapshot.period_id)
         for key, value in snapshot.model_dump(exclude={"rows"}).items():
             setattr(record, key, value)
         record.rows = [row.model_dump(mode="json") for row in snapshot.rows]

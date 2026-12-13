@@ -8,7 +8,13 @@ from app.core.errors import ApiError
 from app.domain.statement_workflow import statement_state
 from app.integrations.access import AccessClient
 from app.integrations.statement_contracts import StatementDecision
-from app.schemas.statements import SourceStatement, StatementAction, StatementMutation
+from app.schemas.statements import (
+    SourceStatement,
+    StatementAction,
+    StatementMutation,
+    StatementRevisionAction,
+    StatementRevisionRequest,
+)
 
 
 class StatementWorkflowPolicy:
@@ -112,4 +118,39 @@ class StatementWorkflowPolicy:
             await self.office_grant(user, current, "statement_close")
         return StatementDecision(
             current.model_copy(update={"closed_at": now, "workflow_state": "closed"}), "statement.closed"
+        )
+
+    async def revise(
+        self,
+        user: User,
+        current: SourceStatement,
+        action: StatementRevisionAction,
+        data: StatementRevisionRequest,
+    ) -> StatementDecision:
+        """Создать новый локальный черновик, сохранив прежнюю редакцию в архиве."""
+        state = statement_state(
+            current.source_status,
+            workflow_state=current.workflow_state,
+            fixed_at=current.fixed_at,
+            signed_at=current.signed_at,
+            signature_stub=current.signature_stub,
+            closed_at=current.closed_at,
+        )
+        required = {"return": "formed", "annul": "signed", "reopen": "closed"}[action]
+        if state != required:
+            raise ApiError(409, "statement_transition_conflict", "Действие недоступно в текущей стадии")
+        await self.office_grant(user, current, "statement_" + action)
+        return StatementDecision(
+            current.model_copy(
+                update={
+                    "workflow_state": "draft",
+                    "fixed_at": None,
+                    "signed_at": None,
+                    "signed_by": None,
+                    "signature_stub": False,
+                    "source_signature_confirmed": False,
+                    "closed_at": None,
+                },
+                deep=True,
+            )
         )
