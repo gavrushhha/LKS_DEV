@@ -11,16 +11,21 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.0.32",
     "asyncpg>=0.29",
     "aio-pika>=9.4,<10",
+    "aiokafka>=0.12,<1",
     "alembic>=1.13",
     "redis>=5.0",
     "httpx>=0.27",
     "structlog>=24.1",
     "python-json-logger>=2.0",
+    "reportlab>=4.2,<5",
+    "openpyxl>=3.1,<4",
+    "boto3>=1.35,<2",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8.3",
+    "pypdf>=5,<7",
     "PyYAML>=6.0",
     "jsonschema>=4.23",
     "pytest-asyncio>=0.24",
@@ -50,6 +55,9 @@ target-version = "py312"
 select = ["E", "F", "I", "B", "UP", "ASYNC", "S", "C4"]
 ignore = ["S101"]
 
+[tool.ruff.lint.isort]
+known-first-party = ["app", "scripts"]
+
 [tool.mypy]
 python_version = "3.12"
 strict = true
@@ -71,3 +79,6 @@ markers = [
     "contract: проверка соответствия OpenAPI-спеке",
     "e2e: сквозные сценарии через API",
 ]
+
+[tool.coverage.run]
+concurrency = ["greenlet", "thread"]

@@ -2,13 +2,18 @@
 
 import asyncio
 import re
+import traceback
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 from time import monotonic
 from typing import Any
 from uuid import uuid4
 
+import boto3  # type: ignore[import-untyped]
+import httpx
 import structlog
+from botocore.config import Config as S3Config  # type: ignore[import-untyped]
 from fastapi import FastAPI, Request
 from pydantic import BaseModel
 from redis.asyncio import Redis
@@ -25,15 +30,24 @@ from app.api.v1 import system
 from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.dictionary_cache import RedisDictionaryCache, dictionary_cache_prefix
+from app.core.documentation import install_stage_documentation
 from app.core.errors import problem_response, register_exception_handlers
 from app.core.lks_db import create_lks_engine
 from app.core.logging import configure_logging, get_logger
+from app.core.outbox_monitor import monitor_outboxes
 from app.core.schedule_cache import ScheduleCache
 from app.core.schedule_snapshot_store import RedisScheduleSnapshotStore
 from app.core.schedule_source_status_store import RedisScheduleSourceStatusStore
 from app.integrations.access import AccessClient
 from app.integrations.access_stub import StubAccessProvider
+from app.integrations.http import ExternalHttpClient
+from app.integrations.identity import IdentityClient, IdentityProvider
+from app.integrations.statement_contracts import (
+    UnconfiguredStatementFiles,
+)
+from app.integrations.statement_files import LocalStatementFiles, S3StatementFiles
 from app.models.journal import AttendanceBulkRequestRecord, BulkRequestRecord
+from app.models.statement_support import StatementImportRequest
 from app.repositories.dictionary_repository import DictionaryRepository
 from app.repositories.lks_dictionaries import LksDictionarySource
 from app.repositories.schedule_repository import ScheduleRepository
@@ -42,8 +56,11 @@ from app.services.dictionary_service import DictionaryService
 from app.services.lks_schedule_source import LksScheduleSource
 from app.services.schedule_circuit_breaker import ScheduleCircuitBreaker
 from app.services.schedule_service import ScheduleService
+from app.services.statement_policy import StatementWorkflowPolicy
+from app.services.statement_rating import TandemStatementRating
 from app.source.mock.schedule import MockScheduleSource
 from app.source.tandem.client import TandemClient
+from app.source.tandem.statement_reader import TandemStatementSource
 
 configure_logging(settings.log_level)
 logger = get_logger(__name__)
@@ -85,7 +102,7 @@ class LKSApp(FastAPI):
 
 async def purge_expired_bulk_results(sessions: async_sessionmaker[AsyncSession]) -> None:
     async with sessions.begin() as session:
-        for model in (BulkRequestRecord, AttendanceBulkRequestRecord):
+        for model in (BulkRequestRecord, AttendanceBulkRequestRecord, StatementImportRequest):
             await session.execute(delete(model).where(model.expires_at <= func.now()))
 
 
@@ -108,6 +125,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         else None
     )
     app.state.access_stub = stub
+    app.state.external_http = httpx.AsyncClient()
+    app.state.external_transport = ExternalHttpClient(app.state.external_http)
+    app.state.identity_client = IdentityClient(app.state.external_transport)
     app.state.rabbitmq = None
     app.state.rabbitmq_lock = asyncio.Lock()
     app.state.db = create_lks_engine(settings.lks_db_dsn.get_secret_value())
@@ -163,6 +183,28 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.schedule_breaker = ScheduleCircuitBreaker()
     app.state.schedule_status_repository = ScheduleRepository(app.state.schedule_db_sessions)
     app.state.tandem_client = TandemClient()
+    app.state.statement_source = TandemStatementSource(
+        app.state.tandem_client, settings.statement_bindings_file
+    )
+    app.state.statement_policy = StatementWorkflowPolicy(app.state.access_client)
+    app.state.statement_rating = TandemStatementRating(settings.statement_rating_bindings_file)
+    app.state.statement_s3_client = None
+    if settings.statement_s3_bucket:
+        app.state.statement_s3_client = boto3.client(
+            "s3",
+            endpoint_url=settings.statement_s3_endpoint_url or None,
+            region_name=settings.statement_s3_region,
+            aws_access_key_id=settings.statement_s3_access_key.get_secret_value(),
+            aws_secret_access_key=settings.statement_s3_secret_key.get_secret_value(),
+            config=S3Config(connect_timeout=2, read_timeout=5, retries={"max_attempts": 1}),
+        )
+        app.state.statement_files = S3StatementFiles(
+            app.state.statement_s3_client, settings.statement_s3_bucket
+        )
+    elif settings.statement_files_directory:
+        app.state.statement_files = LocalStatementFiles(Path(settings.statement_files_directory))
+    else:
+        app.state.statement_files = UnconfiguredStatementFiles()
     app.state.schedule_service = None
     app.state.bell_schedule_service = None
     if settings.app_env == "dev" and settings.schedule_mock_enabled:
@@ -190,32 +232,29 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             access_scope="lks:snapshot:all:v1",
         )
     cleanup = asyncio.create_task(_maintain_bulk_results(app.state.db_sessions))
+    outbox_monitor = asyncio.create_task(monitor_outboxes(app.state.db_sessions))
     try:
         yield
     finally:
         cleanup.cancel()
+        outbox_monitor.cancel()
         with suppress(asyncio.CancelledError):
             await cleanup
+        with suppress(asyncio.CancelledError):
+            await outbox_monitor
         if app.state.rabbitmq is not None:
             await app.state.rabbitmq.close()
+        if app.state.statement_s3_client is not None:
+            await asyncio.to_thread(app.state.statement_s3_client.close)
+        await app.state.external_http.aclose()
         await app.state.redis.aclose()
         await app.state.db.dispose()
         await app.state.tandem_client.close()
         logger.info("app_stopped")
 
 
-app = LKSApp(
-    title="ЛКС — Расписание и Журнал",
-    version=__version__,
-    description=("Витрина расписания над БД «Тандем.Университет» (только чтение) и журнал успеваемости ЛКС."),
-    lifespan=lifespan,
-    docs_url=None if settings.app_env == "prod" else "/docs",
-    openapi_url=None if settings.app_env == "prod" else "/openapi.json",
-)
-
-
-@app.middleware("http")
 async def request_id_middleware(request: Request, call_next: RequestResponseEndpoint) -> Response:
+    """Связать ответ и безопасные логи с проверенным идентификатором запроса."""
     incoming = request.headers.get("X-Request-ID", "")
     request_id = incoming if re.fullmatch(r"[A-Za-z0-9._-]{1,128}", incoming) else str(uuid4())
     request.state.trace_id = request_id
@@ -225,6 +264,19 @@ async def request_id_middleware(request: Request, call_next: RequestResponseEndp
     try:
         try:
             response = await call_next(request)
+        except SQLAlchemyError as exc:
+            # DETAIL драйвера может содержать ПДн: сохраняем только расположение кадров стека.
+            logger.error(
+                "unhandled_database_error",
+                error_type=type(exc).__name__,
+                frames=[
+                    {"file": Path(frame.filename).name, "line": frame.lineno, "function": frame.name}
+                    for frame in traceback.extract_tb(exc.__traceback__)
+                ],
+            )
+            response = problem_response(
+                500, "internal_error", "Внутренняя ошибка сервера", trace_id=request_id
+            )
         except Exception:
             logger.exception("unhandled_exception")
             response = problem_response(
@@ -246,13 +298,40 @@ async def request_id_middleware(request: Request, call_next: RequestResponseEndp
         structlog.contextvars.clear_contextvars()
 
 
-register_exception_handlers(app)
-app.include_router(api_router, prefix="/api/v1")
-
-
-@app.get("/health", tags=["System"], summary="Живость процесса", response_model=HealthResponse)
 async def health() -> dict[str, str]:
+    """Получить публичный статус живости процесса."""
     return {"status": "ok", "version": __version__}
 
 
-app.include_router(system.router)
+def create_application(identity_provider: IdentityProvider | None = None) -> LKSApp:
+    """Собрать приложение с доступом к документации по настроенной среде."""
+    application = LKSApp(
+        title="ЛКС — Расписание и Журнал",
+        version=__version__,
+        description=(
+            "Витрина расписания над БД «Тандем.Университет» (только чтение) и журнал успеваемости ЛКС."
+        ),
+        lifespan=lifespan,
+        docs_url="/docs" if settings.app_env == "dev" else None,
+        redoc_url="/redoc" if settings.app_env == "dev" else None,
+        openapi_url="/openapi.json" if settings.app_env == "dev" else None,
+    )
+    if settings.app_env == "stage":
+        install_stage_documentation(application)
+    application.state.identity_provider = identity_provider
+    application.middleware("http")(request_id_middleware)
+    register_exception_handlers(application)
+    application.include_router(api_router, prefix="/api/v1")
+    application.add_api_route(
+        "/health",
+        health,
+        methods=["GET"],
+        tags=["System"],
+        summary="Живость процесса",
+        response_model=HealthResponse,
+    )
+    application.include_router(system.router)
+    return application
+
+
+app = create_application()

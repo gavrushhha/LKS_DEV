@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 import pytest
 from httpx import ASGITransport, AsyncClient
 from pydantic import SecretStr
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -20,16 +20,20 @@ from app.core.deps import User, get_current_user
 from app.core.errors import ApiError
 from app.integrations.access import AccessClient
 from app.main import app, lifespan, purge_expired_bulk_results
+from app.models.grading_rules import GradingAttendanceBasis
 from app.models.journal import (
     Attendance,
     AttendanceBulkRequestRecord,
     AuditRecord,
     BulkRequestRecord,
+    JournalStudent,
     Lesson,
     Offering,
     Statement,
 )
+from app.models.outbox import OutboxEvent
 from app.models.schedule_dictionary import ScheduleGroup
+from app.models.tandem_outbox import TandemOutbox
 from app.repositories.attendance_repository import AttendanceRepository
 from app.schemas.attendance import AttendanceBulkRequest
 from app.services.attendance_service import AttendanceService
@@ -75,18 +79,31 @@ async def journal_data():
         yield sessions, offering, lesson, user, period
     finally:
         async with sessions.begin() as s:
-            ids = select(Attendance.id).where(Attendance.lesson_id == lesson)
+            lesson_ids = select(Lesson.id).where(Lesson.offering_id == offering)
+            ids = select(Attendance.id).where(Attendance.lesson_id.in_(lesson_ids))
+            await s.execute(
+                delete(AuditRecord).where(
+                    AuditRecord.entity == "attendance_basis", AuditRecord.entity_id.in_(lesson_ids)
+                )
+            )
+            await s.execute(
+                delete(GradingAttendanceBasis).where(GradingAttendanceBasis.offering_id == offering)
+            )
             await s.execute(
                 delete(AuditRecord).where(AuditRecord.entity == "attendance", AuditRecord.entity_id.in_(ids))
             )
-            await s.execute(delete(Attendance).where(Attendance.lesson_id == lesson))
+            await s.execute(
+                delete(OutboxEvent).where(OutboxEvent.data["lesson_id"].as_string() == str(lesson))
+            )
+            await s.execute(delete(Attendance).where(Attendance.lesson_id.in_(lesson_ids)))
             await s.execute(
                 delete(AttendanceBulkRequestRecord).where(AttendanceBulkRequestRecord.offering_id == offering)
             )
             await s.execute(delete(BulkRequestRecord).where(BulkRequestRecord.offering_id == offering))
             await s.execute(delete(Statement).where(Statement.offering_id == offering))
-            await s.execute(delete(Lesson).where(Lesson.id == lesson))
+            await s.execute(delete(Lesson).where(Lesson.offering_id == offering))
             await s.execute(delete(Offering).where(Offering.id == offering))
+            await s.execute(delete(JournalStudent).where(JournalStudent.group_id == group))
             await s.execute(delete(ScheduleGroup).where(ScheduleGroup.source_id == group))
         await engine.dispose()
 
@@ -138,6 +155,13 @@ async def test_upsert_defaults_partial_errors_audit_and_replay(stand):
             await s.scalars(select(AuditRecord).where(AuditRecord.entity_id.in_([a.id for a in marks])))
         )
         assert len(audit) == 7
+        events = list(
+            await s.scalars(
+                select(OutboxEvent).where(OutboxEvent.data["lesson_id"].as_string() == str(lesson))
+            )
+        )
+        assert len(events) == 7
+        assert all(event.event_type == "attendance.marked" for event in events)
         update = next(a for a in audit if a.action == "updated")
         assert update.before["status"] == "present"
         assert update.before["lesson_id"] == str(lesson)
@@ -158,6 +182,14 @@ async def test_concurrent_replays_and_distinct_keys_do_not_duplicate(stand):
     c, d = await asyncio.gather(apply(body), apply(body))
     assert c.skipped == d.skipped == 1
     async with sessions() as s:
+        assert (
+            await s.scalar(
+                select(func.count())
+                .select_from(OutboxEvent)
+                .where(OutboxEvent.data["lesson_id"].as_string() == str(lesson))
+            )
+            == 1
+        )
         assert (
             await s.scalar(select(func.count()).select_from(Attendance).where(Attendance.lesson_id == lesson))
             == 1
@@ -298,15 +330,29 @@ async def test_duplicates_empty_batch_and_soft_deleted_history(stand):
         assert all(a.student_id != untouched for a in marks)
 
 
-async def test_old_attendance_has_no_unrequested_grade_edit_window(stand):
-    """Не переносить правило 30 дней для оценок на посещаемость без требования ТЗ."""
+async def test_existing_attendance_cannot_bypass_lesson_window(stand):
+    """Запретить позднее изменение существующей отметки без побочных записей."""
     sessions, _, lesson, _, _, apply = stand
     student = uuid4()
     await apply([{"student_id": str(student)}])
     async with sessions.begin() as s:
         row = await s.get(Lesson, lesson)
         row.date = date.today() - timedelta(days=31)
-    assert (await apply([{"student_id": str(student), "status": "excused"}])).updated == 1
+    async with sessions() as s:
+        counts = [
+            await s.scalar(select(func.count()).select_from(model))
+            for model in [Attendance, AuditRecord, AttendanceBulkRequestRecord, TandemOutbox]
+        ]
+    with pytest.raises(ApiError) as error:
+        await apply([{"student_id": str(student), "status": "excused"}])
+    assert error.value.status_code == 403 and error.value.code == "edit_window_expired"
+    async with sessions() as s:
+        assert counts == [
+            await s.scalar(select(func.count()).select_from(model))
+            for model in [Attendance, AuditRecord, AttendanceBulkRequestRecord, TandemOutbox]
+        ]
+        mark = await s.scalar(select(Attendance).where(Attendance.lesson_id == lesson))
+        assert mark.status == "absent"
 
 
 async def test_api_retains_valid_row_with_invalid_unicode(stand):
@@ -334,17 +380,19 @@ async def test_api_retains_valid_row_with_invalid_unicode(stand):
         app.state.db_sessions = previous_sessions
 
 
-async def test_replay_still_returns_applied_result_after_statement_closes(stand):
-    """Закрытие запрещает новые записи, но не чтение результата прежнего запроса."""
+async def test_replay_checks_current_statement_state(stand):
+    """Проверить актуальное состояние до ответа на повтор write-операции."""
     sessions, offering, _, _, period, apply = stand
     key = uuid4()
     items = [{"student_id": str(uuid4()), "status": "present"}]
-    applied = await apply(items, key)
+    await apply(items, key)
     async with sessions.begin() as session:
         session.add(
             Statement(id=uuid4(), offering_id=offering, period_id=period, version=1, status="closed", rows=[])
         )
-    assert await apply(items, key) == applied
+    with pytest.raises(ApiError) as error:
+        await apply(items, key)
+    assert error.value.code == "statement_closed"
     with pytest.raises(ApiError) as error:
         await apply(items)
     assert error.value.code == "statement_closed"
@@ -639,3 +687,227 @@ async def test_purge_expired_results_for_both_bulk_operations(journal_data):
         for model in models:
             assert await session.get(model, (expired, actor, offering)) is None
             assert (await session.get(model, (active, actor, offering))).result == {"created": 1}
+
+
+@pytest.fixture
+async def attendance_http(stand, monkeypatch):
+    from types import SimpleNamespace
+
+    import app.repositories.attendance_repository as attendance_module
+    import app.services.attendance_basis as basis_module
+    from app.core.config import settings
+
+    sessions, offering, lesson, user, period, _ = stand
+    current = {"user": user, "time": datetime(2026, 12, 13, 12, tzinfo=UTC)}
+
+    class Clock:
+        @staticmethod
+        def now(tz):
+            return current["time"].astimezone(tz)
+
+    monkeypatch.setattr(attendance_module, "datetime", Clock)
+    monkeypatch.setattr(basis_module, "datetime", Clock)
+    monkeypatch.setattr(settings, "journal_utc_offset_minutes", 180)
+    monkeypatch.setattr(app.state, "db_sessions", sessions, raising=False)
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: current["user"])
+    async with sessions() as session:
+        group = (await session.get(Offering, offering)).group_id
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        yield SimpleNamespace(
+            sessions=sessions,
+            offering=offering,
+            lesson=lesson,
+            user=user,
+            period=period,
+            group=group,
+            current=current,
+            client=client,
+            path=f"/api/v1/journal/offerings/{offering}/attendance:bulk",
+            basis_path=f"/api/v1/journal/offerings/{offering}/attendance-basis",
+        )
+
+
+async def _attendance_counts(ctx):
+    async with ctx.sessions() as session:
+        return tuple(
+            [
+                await session.scalar(select(func.count()).select_from(model))
+                for model in [
+                    Attendance,
+                    GradingAttendanceBasis,
+                    AuditRecord,
+                    AttendanceBulkRequestRecord,
+                    TandemOutbox,
+                ]
+            ]
+        )
+
+
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize(
+    "age,role,reason,expected",
+    [
+        (30, "teacher", None, 200),
+        (30, "methodist", None, 200),
+        (30, "admin", None, 200),
+        (31, "teacher", "Причина", 403),
+        (31, "methodist", None, 422),
+        (31, "methodist", "", 422),
+        (31, "admin", "  ", 422),
+        (31, "methodist", " а ", 200),
+        (31, "admin", "Основание", 200),
+        (30, "student", "Основание", 403),
+        (30, "parent", None, 403),
+        (30, "curator", None, 403),
+    ],
+)
+async def test_attendance_window_covers_initial_and_existing_http(
+    attendance_http, existing, age, role, reason, expected
+):
+    ctx = attendance_http
+    ctx.current["user"] = User(ctx.user.id, "test", (role,))
+    student = uuid4()
+    async with ctx.sessions.begin() as session:
+        await session.execute(
+            update(Lesson)
+            .where(Lesson.id == ctx.lesson)
+            .values(date=date(2026, 12, 13) - timedelta(days=age))
+        )
+        if existing:
+            session.add(Attendance(id=uuid4(), lesson_id=ctx.lesson, student_id=student, status="absent"))
+    before = await _attendance_counts(ctx)
+    body = {"lesson_id": str(ctx.lesson), "items": [{"student_id": str(student), "status": "present"}]}
+    if reason is not None:
+        body["reason"] = reason
+    response = await ctx.client.post(ctx.path, json=body, headers={"Idempotency-Key": str(uuid4())})
+    assert response.status_code == expected, response.text
+    if expected != 200:
+        assert await _attendance_counts(ctx) == before
+    else:
+        assert response.json()["applied"] == 1
+        assert response.json()["updated" if existing else "created"] == 1
+        async with ctx.sessions() as session:
+            audit = await session.scalar(
+                select(AuditRecord)
+                .where(AuditRecord.entity == "attendance")
+                .order_by(AuditRecord.created_at.desc())
+            )
+            if reason is None:
+                assert "reason" not in audit.after
+            else:
+                assert audit.after["reason"] == reason.strip()
+
+
+async def test_attendance_replay_uses_current_local_day_and_reason(attendance_http):
+    ctx = attendance_http
+    ctx.current["time"] = datetime(2026, 12, 13, 20, 59, tzinfo=UTC)
+    async with ctx.sessions.begin() as session:
+        await session.execute(update(Lesson).where(Lesson.id == ctx.lesson).values(date=date(2026, 11, 13)))
+    body = {"lesson_id": str(ctx.lesson), "items": [{"student_id": str(uuid4()), "status": "present"}]}
+    key = str(uuid4())
+    first = await ctx.client.post(ctx.path, json=body, headers={"Idempotency-Key": key})
+    assert first.status_code == 200
+    async with ctx.sessions() as session:
+        record = await session.scalar(
+            select(AttendanceBulkRequestRecord).where(AttendanceBulkRequestRecord.key == UUID(key))
+        )
+        expected_hash = sha256(
+            json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+        ).hexdigest()
+        assert record.request_hash == expected_hash
+    before = await _attendance_counts(ctx)
+    ctx.current["time"] = datetime(2026, 12, 13, 21, 1, tzinfo=UTC)
+    for request_key in [key, str(uuid4())]:
+        denied = await ctx.client.post(ctx.path, json=body, headers={"Idempotency-Key": request_key})
+        assert denied.status_code == 403 and denied.json()["code"] == "edit_window_expired"
+    ctx.current["user"] = User(ctx.user.id, "test", ("methodist",))
+    assert (await ctx.client.post(ctx.path, json=body, headers={"Idempotency-Key": key})).status_code == 422
+    changed_body = body | {"reason": "Основание"}
+    assert (
+        await ctx.client.post(ctx.path, json=changed_body, headers={"Idempotency-Key": key})
+    ).status_code == 409
+    assert await _attendance_counts(ctx) == before
+    accepted = await ctx.client.post(ctx.path, json=changed_body, headers={"Idempotency-Key": str(uuid4())})
+    assert accepted.status_code == 200 and accepted.json()["skipped"] == 1
+
+
+@pytest.mark.parametrize("state", ["formed", "signed", "closed"])
+async def test_late_attendance_does_not_bypass_access_or_statement(attendance_http, state):
+    ctx = attendance_http
+    ctx.current["user"] = User(ctx.user.id, "test", ("admin",))
+    async with ctx.sessions.begin() as session:
+        await session.execute(update(Lesson).where(Lesson.id == ctx.lesson).values(date=date(2026, 11, 12)))
+        session.add(
+            Statement(
+                id=uuid4(), offering_id=ctx.offering, period_id=ctx.period, version=1, status=state, rows=[]
+            )
+        )
+    before = await _attendance_counts(ctx)
+    body = {"lesson_id": str(ctx.lesson), "items": [{"student_id": str(uuid4())}], "reason": "Основание"}
+    blocked = await ctx.client.post(ctx.path, json=body, headers={"Idempotency-Key": str(uuid4())})
+    assert blocked.status_code == 403 and blocked.json()["code"] == "statement_closed"
+    app.state.access_client.has_access.return_value = False
+    denied = await ctx.client.post(ctx.path, json=body, headers={"Idempotency-Key": str(uuid4())})
+    assert denied.status_code == 403 and denied.json()["code"] == "insufficient_scope"
+    assert await _attendance_counts(ctx) == before
+
+
+@pytest.mark.parametrize("role,expected", [("teacher", 403), ("methodist", 200), ("admin", 200)])
+async def test_attendance_basis_checks_all_lesson_windows_before_writes(attendance_http, role, expected):
+    ctx = attendance_http
+    ctx.current["user"] = User(ctx.user.id, "test", (role,))
+    student, second = uuid4(), uuid4()
+    async with ctx.sessions.begin() as session:
+        session.add(JournalStudent(id=student, name="Студент", group_id=ctx.group))
+        await session.execute(update(Lesson).where(Lesson.id == ctx.lesson).values(date=date(2026, 11, 13)))
+        session.add(
+            Lesson(
+                id=second,
+                offering_id=ctx.offering,
+                date=date(2026, 11, 12),
+                pair_number=2,
+                lesson_type="practice",
+                extra=True,
+            )
+        )
+    before = await _attendance_counts(ctx)
+    body = {
+        "items": [
+            {"student_id": str(student), "lesson_id": str(lesson), "required": True}
+            for lesson in [ctx.lesson, second]
+        ],
+        "reason": " а ",
+    }
+    response = await ctx.client.put(ctx.basis_path, json=body)
+    assert response.status_code == expected, response.text
+    if expected != 200:
+        assert await _attendance_counts(ctx) == before
+    else:
+        after = await _attendance_counts(ctx)
+        assert after[0] == before[0] and after[1] == before[1] + 2 and after[2] == before[2] + 2
+        assert (await ctx.client.put(ctx.basis_path, json=body)).status_code == 200
+        assert await _attendance_counts(ctx) == after
+        async with ctx.sessions() as session:
+            audits = list(
+                await session.scalars(select(AuditRecord).where(AuditRecord.entity == "attendance_basis"))
+            )
+            assert len(audits) == 2 and all(a.after["reason"] == "а" for a in audits)
+
+
+async def test_attendance_basis_revalidates_unchanged_confirmation_after_midnight(attendance_http):
+    ctx = attendance_http
+    student = uuid4()
+    ctx.current["time"] = datetime(2026, 12, 13, 20, 59, tzinfo=UTC)
+    async with ctx.sessions.begin() as session:
+        session.add(JournalStudent(id=student, name="Студент", group_id=ctx.group))
+        await session.execute(update(Lesson).where(Lesson.id == ctx.lesson).values(date=date(2026, 11, 13)))
+    body = {
+        "items": [{"student_id": str(student), "lesson_id": str(ctx.lesson), "required": True}],
+        "reason": "Основание",
+    }
+    assert (await ctx.client.put(ctx.basis_path, json=body)).status_code == 200
+    before = await _attendance_counts(ctx)
+    ctx.current["time"] = datetime(2026, 12, 13, 21, 1, tzinfo=UTC)
+    refused = await ctx.client.put(ctx.basis_path, json=body)
+    assert refused.status_code == 403 and refused.json()["code"] == "edit_window_expired"
+    assert await _attendance_counts(ctx) == before

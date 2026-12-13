@@ -15,6 +15,7 @@ from app.domain.rules import grade_etag, within_edit_window
 from app.models.journal import AuditRecord, Grade, Lesson
 from app.repositories.journal_audit import snapshot_lesson
 from app.repositories.journal_repository import JournalRepository, OfferingReadScope
+from app.repositories.statement_state import require_writable_statement
 from app.schemas.common import PageMeta, Ref
 from app.schemas.journal import (
     BulkError,
@@ -181,7 +182,7 @@ class JournalService:
 
     async def require_writable_group(self, user: User, offering_id: UUID, *, lock: bool) -> str:
         """Подтвердить доступ к дисциплине и вернуть её группу."""
-        is_methodist = "methodist" in user.roles
+        is_methodist = bool(set(user.roles) & {"methodist", "admin"})
         if not is_methodist and "teacher" not in user.roles:
             raise ApiError(403, "insufficient_scope", "Нет прав на создание занятия")
         offering = await self._repository.get_offering(offering_id, lock=lock)
@@ -193,7 +194,7 @@ class JournalService:
             await self._access.require_resource(
                 user, JournalResource(offering.id, offering.teacher_id, offering.group_id), "write"
             )
-        await self._repository.require_open_offering(offering_id)
+        await self._repository.require_open_offering(offering_id, closed_status=403)
         return offering.group_id
 
     async def create_lesson(
@@ -234,7 +235,7 @@ class JournalService:
         self, user: User, lesson_id: UUID, data: LessonPatch, if_match: str
     ) -> LessonResponse:
         """Изменить занятие после проверки ресурса, срока и версии."""
-        is_methodist = "methodist" in user.roles
+        is_methodist = bool(set(user.roles) & {"methodist", "admin"})
         if not is_methodist and "teacher" not in user.roles:
             raise ApiError(403, "insufficient_scope", "Нет прав на редактирование занятия")
         locked = await self._repository.get_lesson_for_update(lesson_id)
@@ -248,6 +249,7 @@ class JournalService:
                 JournalResource(locked.offering.id, locked.offering.teacher_id, locked.offering.group_id),
                 "write",
             )
+        require_writable_statement(getattr(locked, "statement_status", None))
         if locked.closed:
             raise ApiError(403, "statement_closed", "Ведомость закрыта")
 
@@ -340,11 +342,11 @@ class JournalService:
     async def delete_grade(self, grade_id: UUID, actor: User, reason: str) -> None:
         """Удалить оценку и записать аудит в единой транзакции."""
         reason = reason.strip()
-        if not 3 <= len(reason) <= 300 or "\x00" in reason:
+        if not 10 <= len(reason) <= 300 or "\x00" in reason:
             raise ApiError(
                 422,
                 "business_rule_violation",
-                "Причина должна содержать от 3 до 300 символов и не включать нулевые символы",
+                "Причина должна содержать от 10 до 300 символов и не включать нулевые символы",
             )
         async with self._repository.transaction():
             if self._access is not None:

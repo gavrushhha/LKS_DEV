@@ -9,6 +9,7 @@ from httpx import AsyncClient
 from sqlalchemy import create_engine, text
 
 from app import main
+from app.core import outbox_monitor
 from app.core.errors import ApiError
 from scripts import tandem_worker
 
@@ -22,12 +23,12 @@ async def test_http_request_records_template_status(client: AsyncClient, monkeyp
         "/api/v1/statements/synthetic-identifier?private=synthetic-secret",
         headers={"X-Request-ID": "synthetic-trace"},
     )
-    assert response.status_code == 501
+    assert response.status_code in {400, 401, 403, 503}
     (name,) = logger.info.call_args.args
     fields = logger.info.call_args.kwargs
     assert name == "observability_http_request"
     assert fields["route"] == "/api/v1/statements/{statement_id}"
-    assert fields["status_code"] == 501
+    assert fields["status_code"] == response.status_code
     assert fields["duration_seconds"] >= 0
     assert contexts == [{"trace_id": "synthetic-trace"}]
     assert "synthetic-identifier" not in str(fields)
@@ -104,3 +105,51 @@ async def test_queue_snapshot_counts_only_undelivered_rows(monkeypatch) -> None:
         assert 120 <= fields["oldest_pending_seconds"] < 135
     finally:
         engine.dispose()
+
+
+async def test_event_queues_count_pending_separately(monkeypatch) -> None:
+    logger = MagicMock()
+    monkeypatch.setattr(outbox_monitor, "logger", logger)
+    engine = create_engine("sqlite://")
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("ATTACH DATABASE ':memory:' AS education"))
+            conn.execute(
+                text("CREATE TABLE education.outbox_event (occurred_at DATETIME, published_at DATETIME)")
+            )
+            conn.execute(
+                text("CREATE TABLE education.statement_event (created_at DATETIME, delivered_at DATETIME)")
+            )
+            now = datetime.now(UTC).replace(tzinfo=None)
+            conn.execute(
+                text("INSERT INTO education.outbox_event VALUES (:created, NULL), (:created, :done)"),
+                {"created": now - timedelta(seconds=120), "done": now},
+            )
+            session = AsyncMock()
+            session.execute.side_effect = lambda statement: conn.execute(statement)
+            context = MagicMock()
+            context.__aenter__ = AsyncMock(return_value=session)
+            context.__aexit__ = AsyncMock(return_value=None)
+            await outbox_monitor.sample_outboxes(lambda: context)
+        events, statements = [call.kwargs for call in logger.info.call_args_list]
+        assert events["queue"] == "events" and events["pending_count"] == 1
+        assert 120 <= events["oldest_pending_seconds"] < 135
+        assert statements == {"queue": "statements", "pending_count": 0, "oldest_pending_seconds": 0.0}
+    finally:
+        engine.dispose()
+
+
+async def test_event_queue_failure_does_not_hide_other_queue(monkeypatch) -> None:
+    logger = MagicMock()
+    monkeypatch.setattr(outbox_monitor, "logger", logger)
+    result = MagicMock()
+    result.one.return_value = (0, None)
+    session = AsyncMock()
+    session.execute.side_effect = [ConnectionError("synthetic secret"), result]
+    context = MagicMock()
+    context.__aenter__ = AsyncMock(return_value=session)
+    context.__aexit__ = AsyncMock(return_value=None)
+    await outbox_monitor.sample_outboxes(lambda: context)
+    assert logger.warning.call_args.kwargs == {"queue": "events", "error_type": "ConnectionError"}
+    assert logger.info.call_args.kwargs["queue"] == "statements"
+    assert "synthetic secret" not in str(logger.mock_calls)

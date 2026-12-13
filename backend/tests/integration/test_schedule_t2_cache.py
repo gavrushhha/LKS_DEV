@@ -355,6 +355,9 @@ async def test_schedule_from_t2_and_cache(monkeypatch, db_schema) -> None:
                     headers=HEADERS,
                 )
                 assert wrong_sort.status_code == 400
+                app.dependency_overrides[get_current_user] = lambda: User(
+                    "1", "operator", ("operator", "methodist")
+                )
                 status = await client.get("/api/v1/schedule/source-status")
                 assert status.status_code == 200
                 publication = status.json()["last_success_at"]
@@ -363,6 +366,10 @@ async def test_schedule_from_t2_and_cache(monkeypatch, db_schema) -> None:
                 assert "last_attempt_at" not in status.json()
                 repeated_status = await client.get("/api/v1/schedule/source-status")
                 assert repeated_status.json()["last_success_at"] == publication
+                if previous_user is None:
+                    app.dependency_overrides.pop(get_current_user, None)
+                else:
+                    app.dependency_overrides[get_current_user] = previous_user
                 if db_schema == "education":
                     # Обновление должно сработать до TTL через настоящий рабочий метод публикации Т2.
                     assert await app.state.redis.ttl(keys[0]) > 0

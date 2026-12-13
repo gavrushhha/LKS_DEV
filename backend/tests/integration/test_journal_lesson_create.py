@@ -22,6 +22,7 @@ from app.core.lks_db import get_lks_session
 from app.core.schedule_cache import ScheduleCache
 from app.main import app
 from app.models.journal import AuditRecord, Lesson, Offering, Statement
+from app.models.outbox import OutboxEvent
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleTeacher
 from app.models.schedule_snapshot import (
     ActiveScheduleSnapshot,
@@ -78,6 +79,9 @@ async def journal_postgres():
                         AuditRecord.entity == "lesson", AuditRecord.entity_id.in_(lesson_ids)
                     )
                 )
+                await session.execute(
+                    delete(OutboxEvent).where(OutboxEvent.data["offering_id"].as_string() == str(offering.id))
+                )
                 await session.execute(delete(Lesson).where(Lesson.offering_id == offering.id))
                 await session.execute(delete(Statement).where(Statement.offering_id == offering.id))
                 await session.delete(offering)
@@ -121,9 +125,13 @@ async def test_concurrent_lesson_create_writes_only_one_row(journal_postgres):
         await assert_duplicate(session, make_lesson(offering, external_id="source-1", pair_number=2))
         lessons = (await session.scalars(select(Lesson).where(Lesson.offering_id == offering.id))).all()
         assert len(lessons) == 1 and lessons[0].schedule_entry_external_id == "source-1"
+        events = list(
+            await session.scalars(select(OutboxEvent).where(OutboxEvent.subject == str(lessons[0].id)))
+        )
+        assert len(events) == 1 and events[0].event_type == "lesson.created"
 
 
-async def test_create_checks_latest_statement_in_offering_period(journal_postgres):
+async def test_create_preserves_closed_period_across_statements(journal_postgres):
     sessions, offering = journal_postgres
     async with sessions.begin() as session:
         session.add_all(
@@ -131,11 +139,13 @@ async def test_create_checks_latest_statement_in_offering_period(journal_postgre
             for period_id, version, status in (
                 (uuid4(), 99, "signed"),
                 (offering.period_id, 1, "closed"),
-                (offering.period_id, 2, "formed"),
+                (offering.period_id, 2, "draft"),
             )
         )
     async with sessions.begin() as session:
-        await JournalRepository(session).create_lesson(make_lesson(offering))
+        with pytest.raises(ApiError) as error:
+            await JournalRepository(session).create_lesson(make_lesson(offering))
+        assert (error.value.status_code, error.value.code) == (403, "statement_closed")
         session.add(
             Statement(
                 offering_id=offering.id, period_id=offering.period_id, version=3, status="signed", rows=[]
@@ -144,7 +154,7 @@ async def test_create_checks_latest_statement_in_offering_period(journal_postgre
     async with sessions.begin() as session:
         with pytest.raises(ApiError) as error:
             await JournalRepository(session).create_lesson(make_lesson(offering, pair_number=2))
-        assert (error.value.status_code, error.value.code) == (409, "statement_closed")
+        assert (error.value.status_code, error.value.code) == (403, "statement_closed")
 
 
 def assert_problem(response, status, code):
@@ -214,7 +224,7 @@ async def test_post_lesson_checks_schedule_and_commits_audit(client, journal_pos
 
     source.reset_mock()
     source.fetch_entry.side_effect = ConnectionError
-    assert_problem(await client.post(url, json=scheduled), 409, "statement_closed")
+    assert_problem(await client.post(url, json=scheduled), 403, "statement_closed")
     source.fetch_entry.assert_not_awaited()
 
 
@@ -245,6 +255,13 @@ async def test_lesson_mutations_roll_back_if_audit_insert_fails(client, journal_
     )
     assert_problem(edited, 500, "internal_error")
     assert (await client.get(url)).json() == [original]
+    async with sessions() as session:
+        events = list(
+            await session.scalars(
+                select(OutboxEvent).where(OutboxEvent.data["offering_id"].as_string() == str(offering.id))
+            )
+        )
+        assert len(events) == 1 and events[0].subject == str(lesson.id)
 
 
 @pytest.mark.parametrize("days", [30, 31])

@@ -10,6 +10,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.core.config import settings
 from app.core.errors import ApiError
+from app.integrations.identity import IdentityProvider
 from app.source.tandem.client import TandemClient
 
 
@@ -24,6 +25,7 @@ class User:
     schedule_teacher_id: str | None = None
     schedule_child_ids: tuple[str, ...] = ()
     journal_child_group_ids: tuple[str, ...] = ()
+    managed_group_ids: tuple[str, ...] = ()
 
 
 def grade_actor_id(user: User) -> UUID:
@@ -40,15 +42,32 @@ def grade_actor_id(user: User) -> UUID:
 _bearer = HTTPBearer(auto_error=False, scheme_name="bearerAuth")
 
 
+async def get_identity_provider(request: Request) -> IdentityProvider | None:
+    """Получить общий настроенный провайдер личности; отсутствие не даёт разрешения."""
+    provider = getattr(request.app.state, "identity_provider", None)
+    if provider is not None and not callable(getattr(provider, "authenticate", None)):
+        raise ApiError(503, "authentication_unavailable", "Провайдер личности не настроен")
+    return cast(IdentityProvider | None, provider)
+
+
 async def get_current_user(
     request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+    provider: Annotated[IdentityProvider | None, Depends(get_identity_provider)],
 ) -> User:
-    """Получить серверного тестового пользователя до подключения платформенной identity."""
-    if settings.app_env in {"stage", "prod"}:
-        raise ApiError(503, "authentication_unavailable", "Аутентификация не настроена")
+    """Проверить пользователя общим identity либо явно включённой dev-заглушкой."""
     if credentials is None:
         raise ApiError(401, "unauthorized", "Требуется аутентификация")
+    if provider is not None:
+        try:
+            user = await provider.authenticate(credentials.credentials)
+        except (ConnectionError, TimeoutError) as exc:
+            raise ApiError(503, "authentication_unavailable", "Аутентификация недоступна") from exc
+        if not isinstance(user, User):
+            raise ApiError(503, "authentication_unavailable", "Личность не подтверждена")
+        return user
+    if settings.app_env in {"stage", "prod"}:
+        raise ApiError(503, "authentication_unavailable", "Аутентификация не настроена")
     stub = getattr(request.app.state, "access_stub", None)
     if stub is not None:
         from app.integrations.access_stub import StubAccessProvider

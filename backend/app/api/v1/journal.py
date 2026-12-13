@@ -5,6 +5,7 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from pydantic import BeforeValidator
 
 from app.core.access_deps import AccessClientDep
 from app.core.deps import CurrentUser, User, grade_actor_id
@@ -12,6 +13,7 @@ from app.core.errors import PROBLEM_CONTENT_TYPE, ApiError, problem_response
 from app.core.journal_deps import AttendanceServiceDep, JournalHistoryServiceDep, JournalServiceDep
 from app.core.lks_db import LksSessionDep
 from app.core.schedule_deps import get_schedule_service
+from app.core.summary_deps import JournalSummaryServiceDep
 from app.schemas.attendance import AttendanceBulkRequest
 from app.schemas.journal import (
     BulkResult,
@@ -26,6 +28,7 @@ from app.schemas.journal import (
 )
 from app.schemas.journal_history import AuditRecord as AuditRecordResponse
 from app.schemas.journal_history import HistoryFilters
+from app.schemas.summary import JournalSummary
 from app.services.journal_service import LessonPreconditionFailed, check_scheduled_lesson
 from app.services.schedule_service import ScheduleService
 
@@ -123,7 +126,7 @@ async def list_lessons(
             (401, "Требуется аутентификация"),
             (403, "Недостаточно прав"),
             (404, "Дисциплина не найдена"),
-            (409, "Конфликт состояния: дубль, закрытая ведомость"),
+            (409, "Конфликт состояния: повтор занятия"),
             (422, "Нарушено бизнес-правило"),
             (503, "Источник данных недоступен"),
         )
@@ -150,7 +153,10 @@ async def create_lesson(
     "/lessons/{lesson_id}",
     operation_id="patchLesson",
     summary="Изменить занятие — тема, тип, домашнее задание",
-    description="Правка возможна в течение 30 дней после даты занятия, далее только methodist.",
+    description=(
+        "Правка возможна в течение 30 дней после даты занятия, далее methodist/admin с объяснением. "
+        "Фиксация, подпись и закрытие блокируют правки."
+    ),
     response_model=LessonResponse,
     response_description="Обновлённое занятие",
     responses={
@@ -292,7 +298,7 @@ async def patch_grade(
 
 async def require_grade_delete_access(grade_id: UUID, user: CurrentUser) -> User:
     """Проверить роль и подтверждённый идентификатор автора удаления."""
-    if not set(user.roles) & {"teacher", "methodist"}:
+    if not set(user.roles) & {"teacher", "methodist", "admin"}:
         raise ApiError(403, "insufficient_scope", "Нет прав на удаление оценки")
     grade_actor_id(user)
     return user
@@ -309,7 +315,17 @@ async def delete_grade(
     grade_id: UUID,
     actor: Annotated[User, Depends(require_grade_delete_access)],
     service: JournalServiceDep,
-    reason: Annotated[str, Query(min_length=3, max_length=300, pattern=r"^[^\x00]*$")],
+    reason: Annotated[
+        str,
+        BeforeValidator(str.strip),
+        Query(
+            min_length=10,
+            max_length=300,
+            pattern=r"^[^\x00]*$",
+            json_schema_extra={"pattern": r"^[^\u0000]*$"},
+            description="Причина после trim: 10–300 символов, без NUL",
+        ),
+    ],
 ) -> None:
     """Мягко удалить оценку и сохранить причину в аудите."""
     await service.delete_grade(grade_id, actor, reason)
@@ -323,7 +339,8 @@ async def delete_grade(
         "До 200 записей за вызов, идемпотентно по Idempotency-Key. "
         "Требуются право записи в дисциплину через access и занятие этой дисциплины. "
         "Преподаватель ведёт только свою дисциплину. Отказ в доступе — 403, "
-        "недоступная проверка прав — 503."
+        "недоступная проверка прав — 503. До 30 календарных дней включительно действует обычная запись; "
+        "позже только methodist/admin с непустой причиной reason. Срок проверяется и при replay."
     ),
     response_description="Результат",
     responses={
@@ -337,6 +354,7 @@ async def delete_grade(
             (403, "Недостаточно прав или ведомость закрыта"),
             (404, "Дисциплина или занятие не найдено"),
             (409, "Ключ использован для другого запроса"),
+            (422, "Для поздней записи отсутствует причина"),
             (503, "Зависимость недоступна"),
         )
     },
@@ -352,10 +370,31 @@ async def bulk_upsert_attendance(
     return await service.bulk_upsert(offering_id, user, idempotency_key, request)
 
 
-@router.get("/offerings/{offering_id}/summary", summary="Сводка и БРС")
-async def get_summary(offering_id: str) -> dict[str, object]:
-    """TODO(T11.3)."""
-    raise NotImplementedError(offering_id)
+@router.get(
+    "/offerings/{offering_id}/summary",
+    operation_id="getJournalSummary",
+    summary="Сводка и БРС",
+    description=(
+        "Рассчитать текущие показатели по проверенным правилам Тандема и текущим локальным "
+        "оценкам/посещаемости после серверного ограничения области. Неизвестный risk возвращается "
+        "как null с явными risk_status/risk_reasons и происхождением основания. Применяется локальная "
+        "политика владельца требований: weighted минимум 3.0, average минимум 3, пропуски строго >25%. "
+        "GET не обновляет сохранённый рейтинг ведомости. Неполные данные не превращаются в false; "
+        "отсутствующие или несовместимые правила дают отдельную ошибку 503."
+    ),
+    responses={
+        **_READ_ERRORS,
+        **_grade_errors(400),
+    },
+)
+async def get_summary(
+    offering_id: UUID,
+    user: CurrentUser,
+    service: JournalSummaryServiceDep,
+    student_id: UUID | None = None,
+) -> JournalSummary:
+    """Авторизовать личную или групповую проекцию до обращения к расчёту."""
+    return await service.read(user, offering_id, student_id)
 
 
 @router.get(

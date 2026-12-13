@@ -142,7 +142,7 @@ class SourceStatus(BaseModel):
     lag_seconds: int | SkipJsonSchema[None] = Field(default_factory=lambda: None)
     is_stale: bool = Field(default_factory=lambda: True)
     source_schema_version: str | None = None
-    last_error: str | None = None
+    last_error: str | None = Field(default=None, exclude=True)
 
     @classmethod
     def from_stored_fields(cls, fields: dict[str, str], *, now: datetime) -> "SourceStatus":

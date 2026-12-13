@@ -135,24 +135,45 @@ class Attendance(Base):
     lesson_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("education.lesson.id"))
     student_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     status: Mapped[str] = mapped_column(String(32))
+    absence_valid: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Statement(Base):
-    """Версия ведомости и сохранённые строки на момент формирования."""
+    """Локальное представление электронной мастер-ведомости."""
 
     __tablename__ = "statement"
     __table_args__ = (
-        Index("uq_statement_offering_period_version", "offering_id", "period_id", "version", unique=True),
+        Index("ix_statement_offering_period_version", "offering_id", "period_id", "version"),
+        Index("uq_statement_source_guid", "source_guid", unique=True),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     offering_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("education.offering.id"))
     period_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     version: Mapped[int] = mapped_column(Integer)
-    status: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(64))
     rows: Mapped[list[dict[str, object]]] = mapped_column(JSONB().with_variant(JSON(), "sqlite"))
     pdf_file_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    source_guid: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    source_identity_hash: Mapped[str | None] = mapped_column(String(64))
+    kind: Mapped[str | None] = mapped_column(String(32))
+    source_status: Mapped[str | None] = mapped_column(String(64))
+    workflow_state: Mapped[str | None] = mapped_column(String(32))
+    workflow_revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    local_pending: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    pending_workflow_action: Mapped[str | None] = mapped_column(String(32))
+    period_generation: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    number: Mapped[str | None] = mapped_column(String(128))
+    discipline: Mapped[str | None] = mapped_column(String(500))
+    period: Mapped[str | None] = mapped_column(String(500))
+    fixed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    signed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    signed_by: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    signature_stub: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    source_signature_confirmed: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    template_id: Mapped[str | None] = mapped_column(String(128))
+    imported_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     formed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 

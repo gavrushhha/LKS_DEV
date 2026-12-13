@@ -14,9 +14,10 @@ from sqlalchemy.orm import Session
 from app.core.errors import ApiError
 from app.core.grading_scale_deps import get_grading_scale_service
 from app.main import app
+from app.models.grading_management import GradingScaleVersion
 from app.models.grading_scale import GradingScale as GradingScaleModel
 from app.repositories.grading_scale_repository import GradingScaleRepository
-from app.schemas.dictionaries import GradingScale
+from app.schemas.dictionaries import GradingScale, GradingScaleCreate
 from app.services.grading_scale_service import GradingScaleService
 
 
@@ -56,6 +57,7 @@ async def test_repository_reads_orm_model_with_schema_translate_map() -> None:
         "sqlite:///:memory:", execution_options={"schema_translate_map": {"education": None}}
     )
     GradingScaleModel.__table__.create(engine)
+    GradingScaleVersion.__table__.create(engine)
     scale_id = UUID("9167180b-d48f-4a43-8c7d-34f1ff25c7ee")
     with Session(engine) as db:
         db.add(
@@ -163,9 +165,23 @@ async def test_nonfinite_or_nonnumeric_brs_threshold_returns_controlled_error(cl
         {"name": "Шкала", "values": ["4"], "pass_value": "3"},
         {"name": "Шкала", "values": ["4"], "brs_thresholds": [{"min_points": 60, "grade": ""}]},
         {"name": "Шкала", "values": ["4"], "brs_thresholds": [{"min_points": 60, "grade": "5"}]},
+        {"name": "Шка\x00ла", "values": ["3"]},
+        {"name": "Шкала", "values": ["\x00"]},
+        {"name": "Шкала", "values": ["\x00"], "pass_value": "\x00"},
+        {"name": "Шкала", "values": ["\x00"], "brs_thresholds": [{"min_points": 0, "grade": "\x00"}]},
     ],
 )
 def test_grading_scale_schema_validates_values_and_consistency(bad_payload):
     """Отклонять пустые значения, а также pass_value и пороги БРС вне допустимого списка values."""
     with pytest.raises(ValidationError):
         GradingScale.model_validate({"id": "9167180b-d48f-4a43-8c7d-34f1ff25c7ee", **bad_payload})
+
+
+def test_local_scale_create_checks_values_and_rejects_client_id() -> None:
+    """Проверить поля нового шаблона и не принимать его идентификатор от клиента."""
+    payload = {"name": "Тестовая шкала", "values": ["2", "3"], "pass_value": "3"}
+    assert GradingScaleCreate.model_validate(payload).pass_value == "3"  # noqa: S105
+    with pytest.raises(ValidationError):
+        GradingScaleCreate.model_validate(payload | {"pass_value": "5"})
+    with pytest.raises(ValidationError):
+        GradingScaleCreate.model_validate(payload | {"id": "9167180b-d48f-4a43-8c7d-34f1ff25c7ee"})

@@ -11,6 +11,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.deps import User, get_current_user
 from app.core.schedule_source_status_store import RedisScheduleSourceStatusStore
 from app.main import app, lifespan
 from app.models.schedule_snapshot import ActiveScheduleSnapshot, ScheduleSnapshot
@@ -51,6 +52,9 @@ async def test_unknown_publication_is_stale(unavailable: bool, monkeypatch: pyte
 
 
 async def test_status_poll_is_read_only(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(
+        app.dependency_overrides, get_current_user, lambda: User("1", "operator", ("operator",))
+    )
     monkeypatch.setattr(settings, "tandem_mode", "snapshot")
     repository = AsyncMock(spec=ScheduleRepository)
     repository.read_publication_time.return_value = datetime.now(UTC) - timedelta(hours=25)

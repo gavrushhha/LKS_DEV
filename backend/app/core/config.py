@@ -18,6 +18,7 @@ class Settings(BaseSettings):
 
     app_env: Literal["dev", "stage", "prod"] = "dev"
     app_name: str = "lks-education"
+    journal_utc_offset_minutes: int = Field(default=180, ge=-14 * 60, le=14 * 60)
     log_level: str = "INFO"
 
     lks_db_dsn: SecretStr = SecretStr("postgresql+asyncpg://lks:lks@localhost:5432/lks")
@@ -46,6 +47,9 @@ class Settings(BaseSettings):
     schedule_cache_ttl_seconds: int = Field(default=60, ge=1, le=60)
     schedule_mock_enabled: bool = False
     schedule_source_timeout_seconds: float = Field(default=5.0, gt=0, le=60)
+    schedule_degraded_after_seconds: int = Field(default=30, gt=0)
+    kafka_username: str = ""
+    kafka_password: SecretStr = Field(default=SecretStr(""), repr=False)
     schedule_db_schema: Literal["education", "public"] = "education"
     schedule_snapshot_ttl_seconds: int = Field(default=48 * 60 * 60, gt=0)
     dictionary_cache_ttl_seconds: int = Field(default=60, ge=1, le=60)
@@ -57,11 +61,30 @@ class Settings(BaseSettings):
     access_base_url: str = ""
     access_stub_policy_file: str = ""
     files_base_url: str = ""
+    statement_bindings_file: str | None = None
+    statement_rating_bindings_file: str | None = None
+    statement_pdf_font_path: str = ""
+    statement_s3_bucket: str = ""
+    statement_files_directory: str = ""
+    statement_events_exchange: str = "lks.statements.v1"
+    statement_s3_endpoint_url: str = ""
+    statement_s3_region: str = "us-east-1"
+    statement_s3_access_key: SecretStr = Field(default=SecretStr(""), repr=False)
+    statement_s3_secret_key: SecretStr = Field(default=SecretStr(""), repr=False)
 
     allowed_period_days: int = Field(default=92, description="Максимальный период выборки расписания")
 
     @model_validator(mode="after")
     def validate_environment(self) -> "Settings":
+        if self.statement_files_directory and self.app_env != "dev":
+            raise ValueError("Локальное хранилище ведомостей разрешено только для dev")
+        if self.statement_files_directory and self.statement_s3_bucket:
+            raise ValueError("Выберите одно хранилище ведомостей")
+        if self.statement_s3_bucket and not (
+            self.statement_s3_access_key.get_secret_value()
+            and self.statement_s3_secret_key.get_secret_value()
+        ):
+            raise ValueError("Для S3 ведомостей необходимо настроить ключи доступа")
         if self.access_stub_policy_file and self.app_env != "dev":
             raise ValueError("ACCESS_STUB_POLICY_FILE разрешён только для dev")
         if self.app_env in {"stage", "prod"}:
