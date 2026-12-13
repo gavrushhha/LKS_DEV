@@ -1,10 +1,10 @@
-"""Объединение миграций outbox и зачётки с версией прогресса."""
+"""Версия входных данных прогресса в зачётке."""
 
 import sqlalchemy as sa
 from alembic import op
 
 revision = "20261213_03"
-down_revision = ("20261207_01", "20261213_02")
+down_revision = "20261213_01"
 branch_labels = None
 depends_on = None
 
