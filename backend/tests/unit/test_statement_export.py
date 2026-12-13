@@ -57,3 +57,43 @@ def test_finished_exports_preserve_unknown_signature_and_closed_status(status, d
         else:
             assert "Подпись: нет сведений в снимке" in text
     assert snapshot.model_dump() == before
+
+
+@pytest.mark.parametrize(
+    "status,dated",
+    [("formed", False), ("signed", False), ("draft", False), ("formed", True), ("unmapped", False)],
+)
+def test_export_fixation_stage_does_not_invent_missing_date(status, dated):
+    stamp = datetime(2026, 12, 12, tzinfo=UTC)
+    snapshot = StatementResponse(
+        id=uuid4(),
+        imported_at=stamp,
+        source_guid=uuid4(),
+        offering_id=uuid4(),
+        period_id=uuid4(),
+        version=1,
+        kind="regular",
+        source_status=status,
+        discipline="Алгебра",
+        period="Осень",
+        rows=[],
+        fixed_at=stamp if dated else None,
+    )
+    for extension in ("xlsx", "pdf"):
+        content, _ = render_statement(snapshot, extension)
+        if extension == "xlsx":
+            text = str(load_workbook(BytesIO(content)).active["A5"].value)
+        else:
+            text = "".join(page.extract_text() for page in PdfReader(BytesIO(content)).pages)
+        expected = (
+            stamp.isoformat()
+            if dated
+            else (
+                "зафиксирована, дата отсутствует в снимке"
+                if status in {"formed", "signed"}
+                else "не зафиксирована"
+            )
+        )
+        assert "Фиксация: " + expected in text
+        if not dated:
+            assert snapshot.fixed_at is None

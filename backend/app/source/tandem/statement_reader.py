@@ -22,6 +22,9 @@ from app.source.tandem.client import TandemClient
 STATEMENT_QUERY = """
 SELECT d.guid_p, d.discriminator, d.number_p, d.formingdate_p, d.fixationdate_p, d.closedate_p,
        st.code_p AS source_status,
+       EXISTS (SELECT 1 FROM sessiondocumentfixperson_t fp
+               WHERE fp.sessiondocument_id=d.id
+                 AND NULLIF(btrim(fp.signdata_p), '') IS NOT NULL) AS source_signature_confirmed,
        COALESCE((SELECT jsonb_agg(jsonb_build_object(
            'slot_id', s.id::text, 'student_id', s.cachedstudent_id::text,
            'ratings', (SELECT jsonb_agg(jsonb_build_object(
@@ -29,9 +32,9 @@ SELECT d.guid_p, d.discriminator, d.number_p, d.formingdate_p, d.fixationdate_p,
                'admitted', r.allowed_p)) FROM session_slot_rating_data_t r WHERE r.slot_id=s.id),
            'marks', (SELECT jsonb_agg(jsonb_build_object(
                'value_id', m.cachedmarkvalue_id::text,
-               'totals', (SELECT jsonb_agg(mr.scoredpointsaslong_p::text)
+               'final_points', (SELECT jsonb_agg(mr.scoredpointsaslong_p::text)
                          FROM session_mark_rating_data_t mr WHERE mr.mark_id=m.id)))
-               FROM session_mark_t m WHERE m.slot_id=s.id)))
+               FROM session_mark_t m WHERE m.slot_id=s.id)) ORDER BY s.id)
            FROM session_doc_slot_t s WHERE s.document_id=d.id), '[]'::jsonb) AS slots
 FROM session_doc_t d
 JOIN sessiondocumentstatus_t st ON st.id=d.documentstatus_id
@@ -139,7 +142,7 @@ class TandemStatementSource:
                 raise ApiError(503, "statement_mapping_unavailable", "Результат строки неоднозначен")
             rating = ratings[0] if ratings else None
             mark = marks[0] if marks else None
-            totals = mark["totals"] or [] if mark else []
+            totals = (mark.get("final_points", mark.get("totals")) or []) if mark else []
             if len(totals) > 1 or (mark and mark["value_id"] not in binding.mark_values):
                 raise ApiError(503, "statement_mapping_unavailable", "Шкала или итог строки не привязаны")
             rows.append(
@@ -155,7 +158,11 @@ class TandemStatementSource:
                     ),
                     admitted=rating["admitted"] if rating else None,
                     final_mark=binding.mark_values[mark["value_id"]] if mark else None,
-                    total=str(Decimal(totals[0]) / binding.total_divisor) if totals and totals[0] else None,
+                    total=None,
+                    final_points=float(Decimal(totals[0]) / binding.total_divisor)
+                    if totals and totals[0] is not None
+                    else None,
+                    final_points_entered=bool(totals and totals[0] is not None),
                 )
             )
         return SourceStatement(
@@ -166,6 +173,7 @@ class TandemStatementSource:
             kind=binding.kind,
             source_status=record["source_status"],
             number=record["number_p"],
+            source_signature_confirmed=record.get("source_signature_confirmed", False),
             discipline=binding.discipline,
             period=binding.period,
             rows=rows,

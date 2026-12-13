@@ -23,6 +23,8 @@ class StatementRow(BaseModel):
     final_mark: str | None = Field(default=None, max_length=64)
     total: str | None = Field(default=None, max_length=64)
     admitted: bool | None = None
+    final_points: float | None = Field(default=None, allow_inf_nan=False)
+    final_points_entered: bool = False
 
 
 class SourceStatement(BaseModel):
@@ -34,6 +36,8 @@ class SourceStatement(BaseModel):
     period_id: UUID
     kind: StatementKind
     source_status: str = Field(min_length=1, max_length=64)
+    workflow_state: Literal["draft", "formed", "signed", "closed"] | None = None
+    workflow_revision: int = Field(default=1, ge=1, strict=True)
     version: int = Field(ge=1, strict=True)
     number: str | None = Field(default=None, max_length=128)
     discipline: str = Field(min_length=1, max_length=500)
@@ -43,6 +47,7 @@ class SourceStatement(BaseModel):
     fixed_at: datetime | None = None
     signed_at: datetime | None = None
     signature_stub: bool = False
+    source_signature_confirmed: bool = Field(default=False, strict=True)
     signature_observed: bool = Field(default=False, exclude=True)
     signed_by: UUID | None = None
     closed_at: datetime | None = None
@@ -112,9 +117,29 @@ class StatementPage(BaseModel):
     next_cursor: str | None = None
 
 
+class StatementRowChange(BaseModel):
+    """Явно переданный результат существующей строки без изменения её идентичности."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    source_slot_id: str = Field(min_length=1, max_length=64)
+    final_mark: str | None = Field(default=None, max_length=64)
+    final_points: float | None = None
+
+    @field_validator("final_points", mode="before")
+    @classmethod
+    def require_json_number(cls, value: object) -> object:
+        """Отклонить bool и числовые строки до расчёта."""
+        if value is not None and type(value) not in {int, float}:
+            raise ValueError("Баллы должны быть JSON-числом или null")
+        return value
+
+
 class StatementMutation(BaseModel):
     """Ожидаемая предметная версия и значения для согласованного адаптера."""
 
     model_config = ConfigDict(extra="forbid")
     revision: int = Field(ge=1, strict=True)
     values: dict[str, str | None] = Field(default_factory=dict, max_length=1000)
+    rows: list[StatementRowChange] = Field(default_factory=list, max_length=10000)
+    workflow_revision: int | None = Field(default=None, ge=1, strict=True)
+    reason: str | None = Field(default=None, max_length=1000)

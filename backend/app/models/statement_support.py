@@ -34,3 +34,17 @@ class StatementImportRequest(Base):
     request_hash: Mapped[str] = mapped_column(String(64))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     result: Mapped[dict[str, object] | None] = mapped_column(JSONB().with_variant(JSON(), "sqlite"))
+
+
+class StatementRevision(Base):
+    """Неизменяемый снимок локальной редакции мастер-ведомости."""
+
+    __tablename__ = "statement_revision"
+    __table_args__ = {"schema": "education"}
+    statement_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer, primary_key=True)
+    snapshot: Mapped[dict[str, object]] = mapped_column(JSONB().with_variant(JSON(), "sqlite"))
+    actor_id: Mapped[UUID] = mapped_column(Uuid)
+    reason: Mapped[str | None] = mapped_column(String(1000))
+    action: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

@@ -124,7 +124,9 @@ class TandemStatementRating:
                 result = session_rating(
                     checked.rules,
                     calculated[row.student_id].brs_points,
-                    binding.slots[row.source_slot_id].final_points,
+                    row.final_points
+                    if row.final_points_entered
+                    else binding.slots[row.source_slot_id].final_points,
                     KINDS[current.kind],
                 )
                 if result.state != "calculated":

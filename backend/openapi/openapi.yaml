@@ -2545,72 +2545,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
           description: Не настроена обязательная зависимость или политика
-  /api/v1/statements/{statement_id}/close:
-    post:
-      tags:
-      - Statements
-      summary: Закрыть ведомость
-      description: Проверить роль и согласованные условия закрытия под блокировкой дисциплины.
-      operationId: close_statement_api_v1_statements__statement_id__close_post
-      security:
-      - bearerAuth: []
-      parameters:
-      - name: statement_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Statement Id
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/StatementMutation'
-      responses:
-        '200':
-          description: Successful Response
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/StatementResponse'
-        '400':
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-          description: Некорректные параметры
-        '401':
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-          description: Требуется аутентификация
-        '403':
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-          description: Нет доступа
-        '404':
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-          description: Ведомость не найдена
-        '409':
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-          description: Конфликт состояния или версии
-        '503':
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-          description: Не настроена обязательная зависимость или политика
   /api/v1/statements/{statement_id}/excel:
     get:
       tags:
@@ -2870,6 +2804,72 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
           description: Не настроена обязательная зависимость или политика
+  /api/v1/statements/{statement_id}/close:
+    post:
+      tags:
+      - Statements
+      summary: Закрыть ведомость
+      description: Проверить роль и согласованные условия закрытия под блокировкой дисциплины.
+      operationId: close_statement_api_v1_statements__statement_id__close_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: statement_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatementMutation'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatementResponse'
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
 
 components:
   securitySchemes:
@@ -2941,73 +2941,6 @@ components:
           schema: {$ref: "#/components/schemas/Problem"}
 
   schemas:
-    Statement:
-      type: object
-      description: 'Прежняя форма локального представления; внешняя идентичность, виды, версии и
-
-        соответствие статусов Тандему требуют согласования. formed не означает генерацию PDF,
-
-        signed не заменяет закрытие учебным офисом. До уточнения контракт не задаёт
-
-        полную машину переходов фиксации, подписи/stub и закрытия.
-
-        '
-      properties:
-        id:
-          type: string
-          format: uuid
-        offering_id:
-          type: string
-          format: uuid
-        period:
-          $ref: '#/components/schemas/Ref'
-        version:
-          type: integer
-        status:
-          type: string
-          enum:
-          - draft
-          - formed
-          - closed
-          - signed
-        rows:
-          type: array
-          items:
-            type: object
-            properties:
-              student:
-                $ref: '#/components/schemas/Ref'
-              grade:
-                type: string
-                nullable: true
-              points:
-                type: number
-                nullable: true
-        formed_at:
-          type: string
-          format: date-time
-        closed_at:
-          type: string
-          format: date-time
-          nullable: true
-        pdf_url:
-          type: string
-          nullable: true
-    StatementCreate:
-      type: object
-      required:
-      - offering_id
-      - period_id
-      properties:
-        offering_id:
-          type: string
-          format: uuid
-        period_id:
-          type: string
-          format: uuid
-        include_students_without_grades:
-          type: boolean
-          default: true
     StatementImport:
       properties:
         source_guid:
@@ -3090,6 +3023,24 @@ components:
           type: object
           maxProperties: 1000
           title: Values
+        rows:
+          items:
+            $ref: '#/components/schemas/StatementRowChange'
+          type: array
+          maxItems: 10000
+          title: Rows
+        workflow_revision:
+          anyOf:
+          - type: integer
+            minimum: 1.0
+          - type: 'null'
+          title: Workflow Revision
+        reason:
+          anyOf:
+          - type: string
+            maxLength: 1000
+          - type: 'null'
+          title: Reason
       additionalProperties: false
       type: object
       required:
@@ -3146,6 +3097,21 @@ components:
           maxLength: 64
           minLength: 1
           title: Source Status
+        workflow_state:
+          anyOf:
+          - type: string
+            enum:
+            - draft
+            - formed
+            - signed
+            - closed
+          - type: 'null'
+          title: Workflow State
+        workflow_revision:
+          type: integer
+          minimum: 1.0
+          title: Workflow Revision
+          default: 1
         version:
           type: integer
           minimum: 1.0
@@ -3193,6 +3159,10 @@ components:
         signature_stub:
           type: boolean
           title: Signature Stub
+          default: false
+        source_signature_confirmed:
+          type: boolean
+          title: Source Signature Confirmed
           default: false
         signed_by:
           anyOf:
@@ -3280,6 +3250,15 @@ components:
           - type: boolean
           - type: 'null'
           title: Admitted
+        final_points:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Final Points
+        final_points_entered:
+          type: boolean
+          title: Final Points Entered
+          default: false
       additionalProperties: false
       type: object
       required:
@@ -3289,6 +3268,30 @@ components:
       - student_name
       title: StatementRow
       description: Сохранённый результат студента без локального пересчёта БРС.
+    StatementRowChange:
+      properties:
+        source_slot_id:
+          type: string
+          maxLength: 64
+          minLength: 1
+          title: Source Slot Id
+        final_mark:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Final Mark
+        final_points:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Final Points
+      additionalProperties: false
+      type: object
+      required:
+      - source_slot_id
+      title: StatementRowChange
+      description: Явно переданный результат существующей строки без изменения её идентичности.
     Problem:
       type: object
       required: [type, title, status, code]

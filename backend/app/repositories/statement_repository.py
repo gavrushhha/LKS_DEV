@@ -9,9 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import User
 from app.core.errors import ApiError
+from app.domain.statement_workflow import statement_state
+from app.models.grading_scale import GradingScale
 from app.models.journal import AuditRecord, Offering, Statement
-from app.models.statement_support import StatementEvent, StatementImportRequest
-from app.schemas.statements import SourceStatement, StatementResponse
+from app.models.statement_support import StatementEvent, StatementImportRequest, StatementRevision
+from app.schemas.statements import SourceStatement, StatementMutation, StatementResponse
 
 
 def statement_snapshot(record: Statement) -> StatementResponse:
@@ -26,6 +28,8 @@ def statement_snapshot(record: Statement) -> StatementResponse:
             "period_id": record.period_id,
             "kind": record.kind,
             "source_status": record.source_status,
+            "workflow_state": record.workflow_state,
+            "workflow_revision": record.workflow_revision,
             "version": record.version,
             "number": record.number,
             "discipline": record.discipline,
@@ -36,6 +40,7 @@ def statement_snapshot(record: Statement) -> StatementResponse:
             "signed_at": record.signed_at,
             "signed_by": record.signed_by,
             "signature_stub": record.signature_stub,
+            "source_signature_confirmed": record.source_signature_confirmed,
             "closed_at": record.closed_at,
             "template_id": record.template_id,
             "imported_at": record.imported_at,
@@ -59,6 +64,35 @@ class StatementRepository:
         if record is None:
             raise ApiError(404, "offering_not_found", "Дисциплина не найдена")
         return record
+
+    async def validate_fill(self, offering: Offering, data: StatementMutation) -> None:
+        """Проверить локальную шкалу без самостоятельной формулы рейтинга."""
+        scale = (
+            await self.session.get(GradingScale, offering.grading_scale_id)
+            if offering.grading_scale_id
+            else None
+        )
+        for row in data.rows:
+            if "final_mark" in row.model_fields_set and row.final_mark is not None:
+                if scale is None or row.final_mark not in scale.values:
+                    raise ApiError(400, "grade_out_of_scale", "Оценка не входит в шкалу дисциплины")
+            if row.final_points is not None and not 0 <= row.final_points <= 10:
+                raise ApiError(400, "grade_out_of_scale", "Баллы итогового контроля должны быть от 0 до 10")
+
+    async def archive(self, record: Statement, actor: UUID, action: str, reason: str | None) -> None:
+        """Сохранить неизменяемый снимок перед заменой текущей локальной редакции."""
+        if await self.session.get(StatementRevision, (record.id, record.workflow_revision)) is None:
+            self.session.add(
+                StatementRevision(
+                    statement_id=record.id,
+                    revision=record.workflow_revision,
+                    snapshot=statement_snapshot(record).model_dump(mode="json"),
+                    actor_id=actor,
+                    reason=reason,
+                    action=action,
+                    created_at=datetime.now(UTC),
+                )
+            )
 
     async def period_closed(self, offering_id: UUID, period_id: UUID) -> bool:
         """Проверить закрытие любой ведомости выбранного периода под блокировкой offering."""
@@ -164,7 +198,14 @@ class StatementRepository:
         return record, reserved is not None
 
     async def save(
-        self, snapshot: SourceStatement, actor: UUID, *, imported: bool, event_type: str | None = None
+        self,
+        snapshot: SourceStatement,
+        actor: UUID,
+        *,
+        imported: bool,
+        event_type: str | None = None,
+        action: str = "updated",
+        reason: str | None = None,
     ) -> Statement:
         """Сохранить представление, аудит и предметное событие одной транзакцией."""
         if imported and self.session.bind is not None and self.session.bind.dialect.name == "postgresql":
@@ -183,12 +224,51 @@ class StatementRepository:
         ):
             raise ApiError(503, "statement_event_unavailable", "Событие не соответствует переходу")
         if imported and record is not None:
+            existing_order = [str(row["source_slot_id"]) for row in record.rows]
+            incoming_rows = {row.source_slot_id: row for row in snapshot.rows}
+            if set(existing_order) == set(incoming_rows):
+                snapshot = snapshot.model_copy(
+                    update={"rows": [incoming_rows[slot] for slot in existing_order]}
+                )
+            if (
+                record.source_signature_confirmed
+                and not snapshot.source_signature_confirmed
+                and not is_closed
+            ):
+                raise ApiError(
+                    409, "statement_signature_conflict", "Снятие подтверждения источника требует сверки"
+                )
             previous_signature = (record.signed_at, record.signed_by, record.signature_stub)
             incoming_signature = (snapshot.signed_at, snapshot.signed_by, snapshot.signature_stub)
             signed = any(previous_signature) or record.status == "signed"
             fixed = (
                 signed or record.fixed_at is not None or record.status in {"formed", "closed"} or was_closed
             )
+            if record.local_pending:
+                excluded = {
+                    "id",
+                    "imported_at",
+                    "number",
+                    "source_status",
+                    "closed_at",
+                    "signed_at",
+                    "signed_by",
+                    "signature_stub",
+                    "signature_observed",
+                    "source_signature_confirmed",
+                    "workflow_state",
+                    "workflow_revision",
+                }
+                if statement_snapshot(record).model_dump(exclude=excluded) != snapshot.model_dump(
+                    exclude=excluded
+                ):
+                    code = (
+                        "statement_signature_conflict"
+                        if signed
+                        else ("statement_fixed_conflict" if fixed else "statement_sync_conflict")
+                    )
+                    raise ApiError(409, code, "Локальная редакция ожидает сверки с мастером")
+                snapshot = snapshot.model_copy(update={"workflow_state": record.workflow_state})
             if fixed:
                 previous = statement_snapshot(record)
                 metadata = {
@@ -201,6 +281,9 @@ class StatementRepository:
                     "signed_by",
                     "signature_stub",
                     "signature_observed",
+                    "source_signature_confirmed",
+                    "workflow_state",
+                    "workflow_revision",
                 }
                 if previous.model_dump(exclude=metadata) != snapshot.model_dump(exclude=metadata):
                     code = "statement_signature_conflict" if signed else "statement_fixed_conflict"
@@ -220,12 +303,16 @@ class StatementRepository:
                 raise ApiError(
                     409, "statement_signature_conflict", "Состояние подписи требует согласования с источником"
                 )
-            incoming_signed = (
-                snapshot.source_status == "signed"
-                or snapshot.signed_at is not None
-                or snapshot.signature_stub
+            incoming_stage = statement_state(
+                snapshot.source_status,
+                workflow_state=snapshot.workflow_state,
+                fixed_at=snapshot.fixed_at,
+                signed_at=snapshot.signed_at,
+                signature_stub=snapshot.signature_stub,
+                closed_at=snapshot.closed_at,
             )
-            incoming_fixed = snapshot.source_status == "formed" or snapshot.fixed_at is not None
+            incoming_signed = incoming_stage in {"signed", "closed"}
+            incoming_fixed = incoming_stage in {"formed", "signed", "closed"}
             if record.status == "signed" and not (incoming_signed or is_closed):
                 raise ApiError(
                     409, "statement_signature_conflict", "Снятие подписанной стадии требует сверки"
@@ -248,11 +335,33 @@ class StatementRepository:
         else:
             record = Statement(id=uuid4(), pdf_file_id=None)
             self.session.add(record)
+        if before is not None:
+            snapshot = snapshot.model_copy(update={"workflow_revision": record.workflow_revision})
+            comparable = {key: value for key, value in before.items() if key not in {"id", "imported_at"}}
+            changed = comparable != snapshot.model_dump(mode="json")
+            if not imported or changed:
+                await self.archive(record, actor, action if not imported else "imported", reason)
+                snapshot = snapshot.model_copy(update={"workflow_revision": record.workflow_revision + 1})
+        wire_state = statement_state(
+            snapshot.source_status,
+            fixed_at=snapshot.fixed_at,
+            signed_at=snapshot.signed_at if snapshot.signature_observed else None,
+            signature_stub=snapshot.signature_stub if snapshot.signature_observed else False,
+            closed_at=snapshot.closed_at,
+        )
+        record.local_pending = (not imported) or bool(record.local_pending and wire_state != record.status)
         for key, value in snapshot.model_dump(exclude={"rows"}).items():
             setattr(record, key, value)
         record.rows = [row.model_dump(mode="json") for row in snapshot.rows]
         # status нужен прежнему контуру запрета правок; исходный статус хранится отдельно.
-        record.status = "closed" if snapshot.closed_at else snapshot.source_status
+        record.status = statement_state(
+            snapshot.source_status,
+            workflow_state=snapshot.workflow_state,
+            fixed_at=snapshot.fixed_at,
+            signed_at=snapshot.signed_at,
+            signature_stub=snapshot.signature_stub,
+            closed_at=snapshot.closed_at,
+        )
         if imported or record.imported_at is None:
             record.imported_at = datetime.now(UTC)
         after = statement_snapshot(record).model_dump(mode="json")
@@ -289,6 +398,7 @@ class StatementRepository:
                         "period_id": str(record.period_id),
                         "source_guid": str(record.source_guid),
                         "version": record.version,
+                        "workflow_revision": record.workflow_revision,
                     },
                 }
                 self.session.add(

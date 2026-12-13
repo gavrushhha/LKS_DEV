@@ -40,7 +40,6 @@ from app.integrations.access_stub import StubAccessProvider
 from app.integrations.identity import IdentityProvider
 from app.integrations.statement_contracts import (
     UnconfiguredStatementFiles,
-    UnconfiguredStatementPolicy,
 )
 from app.integrations.statement_files import LocalStatementFiles, S3StatementFiles
 from app.models.journal import AttendanceBulkRequestRecord, BulkRequestRecord
@@ -53,6 +52,7 @@ from app.services.dictionary_service import DictionaryService
 from app.services.lks_schedule_source import LksScheduleSource
 from app.services.schedule_circuit_breaker import ScheduleCircuitBreaker
 from app.services.schedule_service import ScheduleService
+from app.services.statement_policy import StatementWorkflowPolicy
 from app.services.statement_rating import TandemStatementRating
 from app.source.mock.schedule import MockScheduleSource
 from app.source.tandem.client import TandemClient
@@ -179,7 +179,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.statement_source = TandemStatementSource(
         app.state.tandem_client, settings.statement_bindings_file
     )
-    app.state.statement_policy = UnconfiguredStatementPolicy()
+    app.state.statement_policy = StatementWorkflowPolicy(app.state.access_client)
     app.state.statement_rating = TandemStatementRating(settings.statement_rating_bindings_file)
     app.state.statement_s3_client = None
     if settings.statement_s3_bucket:

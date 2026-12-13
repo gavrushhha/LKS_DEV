@@ -69,7 +69,8 @@ async def test_reader_uses_real_shape_and_explicit_mapping(tmp_path):
     reader = TandemStatementSource(client, str(path))
     result = await reader.get(guid, session=session)
     assert result.version == 7 and result.source_guid == guid
-    assert result.rows[0].current_rating == "35.5" and result.rows[0].total == "80"
+    assert result.rows[0].current_rating == "35.5" and result.rows[0].total is None
+    assert result.rows[0].final_points == 80 and result.rows[0].final_points_entered
     assert result.rows[0].final_mark == "5"
     assert client.fetch.call_args.args[1] == str(guid)
     assert client.fetch.call_args.args[0].lstrip().startswith("SELECT")

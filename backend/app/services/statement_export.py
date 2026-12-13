@@ -20,6 +20,7 @@ from reportlab.platypus import (  # type: ignore[import-untyped]
 
 from app.core.config import settings
 from app.core.errors import ApiError
+from app.domain.statement_workflow import statement_state
 from app.schemas.statements import RATING_KINDS, StatementResponse
 
 PDF_MEDIA = "application/pdf"
@@ -43,6 +44,23 @@ def _cells(snapshot: StatementResponse) -> list[list[str]]:
 
 
 def _caption(snapshot: StatementResponse) -> list[str]:
+    stage = statement_state(
+        snapshot.source_status,
+        workflow_state=snapshot.workflow_state,
+        fixed_at=snapshot.fixed_at,
+        signed_at=snapshot.signed_at,
+        signature_stub=snapshot.signature_stub,
+        closed_at=snapshot.closed_at,
+    )
+    fixation = (
+        snapshot.fixed_at.isoformat()
+        if snapshot.fixed_at
+        else (
+            "зафиксирована, дата отсутствует в снимке"
+            if stage in {"formed", "signed", "closed"}
+            else "не зафиксирована"
+        )
+    )
     closure = (
         snapshot.closed_at.isoformat()
         if snapshot.closed_at
@@ -60,8 +78,9 @@ def _caption(snapshot: StatementResponse) -> list[str]:
         f"Ведомость {snapshot.number or snapshot.source_guid}",
         f"Дисциплина: {snapshot.discipline}",
         f"Период: {snapshot.period}",
-        f"Вид: {snapshot.kind}; версия: {snapshot.version}; статус источника: {snapshot.source_status}",
-        f"Фиксация: {snapshot.fixed_at.isoformat() if snapshot.fixed_at else 'не зафиксирована'}",
+        f"Вид: {snapshot.kind}; версия: {snapshot.version}; редакция: {snapshot.workflow_revision}; "
+        f"стадия: {stage}; статус источника: {snapshot.source_status}",
+        f"Фиксация: {fixation}",
         signature,
         f"Закрытие: {closure}",
         "Технический шаблон. Производственный бланк не согласован.",

@@ -164,7 +164,7 @@ jobs:
         run: LKS_DB_DSN="$LKS_STATEMENTS_TEST_DSN" python -m alembic upgrade head
       - name: Statements PostgreSQL scenarios without skips
         run: |
-          python -m pytest -o addopts='' -q tests/integration/test_statements_postgres.py tests/integration/test_statement_t11_postgres.py --junitxml=statement-postgres.xml
+          python -m pytest -o addopts='' -q tests/integration/test_statements_postgres.py tests/integration/test_statement_t11_postgres.py tests/integration/test_statement_workflow_postgres.py --junitxml=statement-postgres.xml
           python - <<'PY'
           from xml.etree import ElementTree
 
@@ -184,7 +184,7 @@ jobs:
             -e RABBITMQ_DSN=amqp://unused:unused@127.0.0.1:1/ \
             lks-worker-smoke -m scripts.statement_worker --status
       - name: Integration tests
-        run: pytest -q -m integration -k "not test_bulk_500_p95" --ignore=tests/integration/test_statements_postgres.py --ignore=tests/integration/test_statement_t11_postgres.py
+        run: pytest -q -m integration -k "not test_bulk_500_p95" --ignore=tests/integration/test_statements_postgres.py --ignore=tests/integration/test_statement_t11_postgres.py --ignore=tests/integration/test_statement_workflow_postgres.py
       - name: Grade bulk p95 (500 rows, 20 samples, limit 1.5 s)
         run: pytest -q -s tests/integration/test_t8_http_postgres.py::test_bulk_500_p95
       - name: Seed T5.2 search p95 data

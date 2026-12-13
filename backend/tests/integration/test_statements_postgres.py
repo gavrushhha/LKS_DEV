@@ -41,7 +41,7 @@ from app.models.journal import (
     Statement,
 )
 from app.models.schedule_dictionary import ScheduleGroup
-from app.models.statement_support import StatementEvent, StatementImportRequest
+from app.models.statement_support import StatementEvent, StatementImportRequest, StatementRevision
 from app.models.tandem_outbox import TandemOutbox
 from app.repositories.statement_repository import StatementRepository
 from app.schemas.statements import RATING_KINDS, SourceStatement, StatementRow
@@ -145,6 +145,7 @@ async def statements_api(monkeypatch):
             )
             await session.execute(delete(StatementEvent).where(StatementEvent.statement_id.in_(ids)))
             await session.execute(delete(AuditRecord).where(AuditRecord.entity_id.in_(ids)))
+            await session.execute(delete(StatementRevision).where(StatementRevision.statement_id.in_(ids)))
             await session.execute(delete(Statement).where(Statement.offering_id == offering_id))
             lessons = select(Lesson.id).where(Lesson.offering_id == offering_id)
             grades = select(Grade.id).where(Grade.offering_id == offering_id)

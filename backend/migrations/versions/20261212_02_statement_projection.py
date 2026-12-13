@@ -13,6 +13,7 @@ _COLUMNS = {
     "source_guid": sa.Uuid(),
     "kind": sa.String(32),
     "source_status": sa.String(64),
+    "workflow_state": sa.String(32),
     "number": sa.String(128),
     "discipline": sa.String(500),
     "period": sa.String(500),
@@ -41,6 +42,32 @@ def upgrade() -> None:
     op.add_column(
         "statement",
         sa.Column("signature_stub", sa.Boolean(), nullable=False, server_default=sa.false()),
+        schema=schema,
+    )
+    op.add_column(
+        "statement",
+        sa.Column("workflow_revision", sa.Integer(), nullable=False, server_default="1"),
+        schema=schema,
+    )
+    op.add_column(
+        "statement",
+        sa.Column("local_pending", sa.Boolean(), nullable=False, server_default=sa.false()),
+        schema=schema,
+    )
+    op.create_table(
+        "statement_revision",
+        sa.Column("statement_id", sa.Uuid(), primary_key=True),
+        sa.Column("revision", sa.Integer(), primary_key=True),
+        sa.Column("snapshot", postgresql.JSONB().with_variant(sa.JSON(), "sqlite"), nullable=False),
+        sa.Column("actor_id", sa.Uuid(), nullable=False),
+        sa.Column("reason", sa.String(1000)),
+        sa.Column("action", sa.String(32), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        schema=schema,
+    )
+    op.add_column(
+        "statement",
+        sa.Column("source_signature_confirmed", sa.Boolean(), nullable=False, server_default=sa.false()),
         schema=schema,
     )
     op.create_index("uq_statement_source_guid", "statement", ["source_guid"], unique=True, schema=schema)
@@ -102,10 +129,14 @@ def downgrade() -> None:
             existing_nullable=False,
             schema=schema,
         )
+    op.drop_table("statement_revision", schema=schema)
+    op.drop_column("statement", "local_pending", schema=schema)
+    op.drop_column("statement", "workflow_revision", schema=schema)
     op.drop_table("statement_import_request", schema=schema)
     op.drop_table("statement_event", schema=schema)
     op.drop_index("ix_statement_offering_period_version", table_name="statement", schema=schema)
     op.drop_index("uq_statement_source_guid", table_name="statement", schema=schema)
+    op.drop_column("statement", "source_signature_confirmed", schema=schema)
     op.drop_column("statement", "signature_stub", schema=schema)
     for name in reversed(_COLUMNS):
         op.drop_column("statement", name, schema=schema)

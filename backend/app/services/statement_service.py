@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from app.core.deps import User, grade_actor_id
 from app.core.errors import ApiError
+from app.domain.statement_workflow import statement_state
 from app.integrations.access import AccessClient
 from app.integrations.statement_contracts import (
     StatementFiles,
@@ -179,17 +180,48 @@ class StatementService:
                 current.offering_id, current.period_id
             ):
                 raise ApiError(403, "statement_closed", "Учебный период закрыт")
+            if (
+                request.workflow_revision is not None
+                and request.workflow_revision != current.workflow_revision
+            ):
+                raise ApiError(409, "statement_revision_conflict", "Локальная редакция изменилась")
             if request.revision != current.version:
                 raise ApiError(409, "statement_revision_conflict", "Версия ведомости изменилась")
-            fixed = current.fixed_at is not None or current.source_status in {"formed", "signed"}
-            signed = (
-                current.signed_at is not None or current.signature_stub or current.source_status == "signed"
+            stage = statement_state(
+                current.source_status,
+                workflow_state=current.workflow_state,
+                fixed_at=current.fixed_at,
+                signed_at=current.signed_at,
+                signature_stub=current.signature_stub,
+                closed_at=current.closed_at,
             )
+            fixed, signed = stage in {"formed", "signed", "closed"}, stage in {"signed", "closed"}
             if action in {"fill", "refresh_rating", "submit"} and (fixed or signed):
                 raise ApiError(403, "statement_closed", "После фиксации изменения требуют возврата через УО")
-            if action in {"fill", "refresh_rating", "submit"} and current.source_status != "draft":
+            if action in {"fill", "refresh_rating", "submit"} and stage != "draft":
                 raise ApiError(503, "statement_state_unavailable", "Черновик источника не сопоставлен")
-            # Неизвестные зона методиста и состояния остаются решением внешней политики.
+            if action == "fill":
+                await self._repository.validate_fill(offering, request)
+            # Предметная политика и grants поступают из общей точки сборки.
+            own_teacher = "teacher" in user.roles and str(offering.teacher_id) == user.id
+            office_action = None
+            if "admin" not in user.roles:
+                if action in {"submit", "sign"} and not own_teacher:
+                    office_action = "statement_" + action
+                elif action == "close":
+                    office_action = "statement_close"
+            if office_action:
+                if "methodist" not in user.roles:
+                    raise ApiError(403, "insufficient_scope", "Нет полномочия учебного офиса")
+                scopes = [("offering", str(offering.id))] + [
+                    ("group", group)
+                    for group in sorted({offering.group_id} | {row.group_id for row in current.rows})
+                ]
+                for kind, identifier in scopes:
+                    if not await self._access.has_access(user.id, kind, identifier, office_action):
+                        raise ApiError(
+                            403, "insufficient_scope", "Нет отдельного полномочия УО в области ведомости"
+                        )
             decision = await self._policy.apply(
                 user, current.model_copy(deep=True), action, request.model_copy(deep=True)
             )
@@ -226,7 +258,12 @@ class StatementService:
                 event_type = "statement.closed"
             await self._authorize(user, snapshot, offering, write=True)
             saved = await self._repository.save(
-                snapshot, grade_actor_id(user), imported=False, event_type=event_type
+                snapshot,
+                grade_actor_id(user),
+                imported=False,
+                event_type=event_type,
+                reason=request.reason,
+                action=action,
             )
             return statement_snapshot(saved)
 
