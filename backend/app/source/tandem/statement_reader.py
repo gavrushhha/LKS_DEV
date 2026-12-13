@@ -258,6 +258,9 @@ class TandemStatementSource:
                     admitted=rating["admitted"] if rating else None,
                     final_mark=binding.mark_values[mark["value_id"]] if mark else None,
                     total=None,
+                    unobserved_fields=frozenset(
+                        {"total", "final_points_entered", "calculation_state", "calculation_points"}
+                    ),
                     final_points=float(Decimal(totals[0]) / binding.total_divisor)
                     if totals and totals[0] is not None
                     else None,
@@ -266,6 +269,7 @@ class TandemStatementSource:
             )
         return SourceStatement(
             source_guid=source_guid,
+            unobserved_fields=frozenset({"template_id"}),
             offering_id=binding.offering_id,
             period_id=binding.period_id,
             version=binding.version,

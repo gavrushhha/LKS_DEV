@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from app.core.deps import User, grade_actor_id
 from app.core.errors import ApiError
-from app.domain.statement_workflow import statement_state
+from app.domain.statement_workflow import SOURCE_STATES, statement_state
 from app.integrations.access import AccessClient
 from app.integrations.statement_contracts import (
     StatementFiles,
@@ -140,7 +140,15 @@ class StatementService:
             snapshot = await self._source.get(request.source_guid, session=self._repository.session)
             try:
                 snapshot = SourceStatement.model_validate(
-                    snapshot.model_dump() | {"signature_observed": snapshot.signature_observed}
+                    snapshot.model_dump()
+                    | {
+                        "signature_observed": snapshot.signature_observed,
+                        "unobserved_fields": snapshot.unobserved_fields,
+                        "rows": [
+                            row.model_dump() | {"unobserved_fields": row.unobserved_fields}
+                            for row in snapshot.rows
+                        ],
+                    }
                 )
             except ValidationError as exc:
                 raise ApiError(
@@ -156,6 +164,14 @@ class StatementService:
                     409, "statement_period_conflict", "Период источника не совпадает с дисциплиной"
                 )
             await self._authorize(user, snapshot, offering, write=True)
+            if snapshot.source_status not in SOURCE_STATES:
+                existing = await self._repository.find_source(snapshot.source_guid)
+                if existing is not None and (existing.offering_id, existing.period_id, existing.version) == (
+                    snapshot.offering_id,
+                    snapshot.period_id,
+                    snapshot.version,
+                ):
+                    await self._authorize(user, statement_snapshot(existing), offering, write=True)
             record = await self._repository.save(snapshot, actor_id, imported=True)
             result = statement_snapshot(record)
             reservation.result = result.model_dump(mode="json")
@@ -204,6 +220,8 @@ class StatementService:
             fixed, signed = stage in {"formed", "signed", "closed"}, stage in {"signed", "closed"}
             if action in {"fill", "refresh_rating", "submit"} and (fixed or signed):
                 raise ApiError(403, "statement_closed", "После фиксации изменения требуют возврата через УО")
+            if current.source_status not in SOURCE_STATES:
+                raise ApiError(503, "statement_state_unavailable", "Код стадии источника не поддерживается")
             if action in {"fill", "refresh_rating", "submit"} and stage != "draft":
                 raise ApiError(503, "statement_state_unavailable", "Черновик источника не сопоставлен")
             if action == "fill":
@@ -292,6 +310,8 @@ class StatementService:
                 statement_snapshot(record).model_dump(exclude={"id", "imported_at"})
             )
             await self._authorize(user, current, offering, write=True)
+            if current.source_status not in SOURCE_STATES:
+                raise ApiError(503, "statement_state_unavailable", "Код стадии источника не поддерживается")
             if request.revision != current.version or request.workflow_revision != current.workflow_revision:
                 raise ApiError(409, "statement_revision_conflict", "Редакция ведомости изменилась")
             if not set(user.roles) & {"methodist", "admin"}:

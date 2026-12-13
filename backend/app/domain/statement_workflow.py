@@ -26,6 +26,8 @@ def statement_state(
 ) -> str:
     """Определить защитную стадию, сохранив неизвестность неподдержанного кода."""
     stage = workflow_state or SOURCE_STATES.get(source_status, source_status)
+    if source_status not in SOURCE_STATES and stage == "draft":
+        stage = source_status
     if closed_at is not None or stage == "closed":
         return "closed"
     if signed_at is not None or signature_stub or stage == "signed":

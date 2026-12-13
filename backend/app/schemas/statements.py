@@ -25,6 +25,11 @@ class StatementRow(BaseModel):
     admitted: bool | None = None
     final_points: float | None = Field(default=None, allow_inf_nan=False)
     final_points_entered: bool = False
+    calculation_state: Literal["manual", "calculated", "stale"] = "manual"
+    calculation_points: float | None = Field(default=None, allow_inf_nan=False)
+    unobserved_fields: frozenset[
+        Literal["total", "final_points_entered", "calculation_state", "calculation_points"]
+    ] = Field(default_factory=frozenset, exclude=True)
 
 
 class SourceStatement(BaseModel):
@@ -49,6 +54,7 @@ class SourceStatement(BaseModel):
     signature_stub: bool = False
     source_signature_confirmed: bool = Field(default=False, strict=True)
     signature_observed: bool = Field(default=False, exclude=True)
+    unobserved_fields: frozenset[Literal["template_id"]] = Field(default_factory=frozenset, exclude=True)
     signed_by: UUID | None = None
     closed_at: datetime | None = None
     template_id: str = Field(default="lks_v1", min_length=1, max_length=128)

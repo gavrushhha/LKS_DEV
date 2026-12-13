@@ -67,6 +67,10 @@ class StatementWorkflowPolicy:
                 update = patch.model_dump(exclude={"source_slot_id"}, exclude_unset=True) if patch else {}
                 if "final_points" in update:
                     update["final_points_entered"] = True
+                    if row.calculation_state != "manual" and (
+                        row.calculation_state == "stale" or update["final_points"] != row.calculation_points
+                    ):
+                        update.update(calculation_state="stale", total=None, final_mark=None)
                 rows.append(row.model_copy(update=update))
             return StatementDecision(current.model_copy(update={"rows": rows, "workflow_state": "draft"}))
         if action == "refresh_rating":
@@ -74,6 +78,10 @@ class StatementWorkflowPolicy:
         if action == "submit":
             if "teacher" not in user.roles and "admin" not in user.roles:
                 await self.office_grant(user, current, "statement_submit")
+            if any(row.calculation_state == "stale" for row in current.rows):
+                raise ApiError(
+                    409, "statement_calculation_stale", "Явно обновите расчёт после изменения баллов"
+                )
             if not current.rows or any(row.final_mark is None for row in current.rows):
                 raise ApiError(409, "statement_incomplete", "Заполните результаты всех строк до фиксации")
             return StatementDecision(

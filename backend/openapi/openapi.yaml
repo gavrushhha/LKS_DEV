@@ -3980,6 +3980,19 @@ components:
           type: boolean
           title: Final Points Entered
           default: false
+        calculation_state:
+          type: string
+          enum:
+          - manual
+          - calculated
+          - stale
+          title: Calculation State
+          default: manual
+        calculation_points:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Calculation Points
       additionalProperties: false
       type: object
       required:

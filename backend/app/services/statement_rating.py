@@ -125,12 +125,15 @@ class TandemStatementRating:
         rows = []
         try:
             for row in current.rows:
+                final_points = (
+                    row.final_points
+                    if row.final_points_entered
+                    else binding.slots[row.source_slot_id].final_points
+                )
                 result = session_rating(
                     checked.rules,
                     calculated[row.student_id].brs_points if current.kind in RATING_KINDS else None,
-                    row.final_points
-                    if row.final_points_entered
-                    else binding.slots[row.source_slot_id].final_points,
+                    final_points,
                     KINDS[current.kind],
                 )
                 if result.state != "calculated":
@@ -143,6 +146,9 @@ class TandemStatementRating:
                             else None,
                             "total": str(result.rating),
                             "final_mark": result.traditional_grade,
+                            "final_points": final_points,
+                            "calculation_state": "calculated",
+                            "calculation_points": final_points,
                         }
                     )
                 )

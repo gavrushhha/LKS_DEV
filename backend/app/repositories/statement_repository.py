@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import User
 from app.core.errors import ApiError
-from app.domain.statement_workflow import statement_state
+from app.domain.statement_workflow import SOURCE_STATES, statement_state
 from app.models.grading_scale import GradingScale
 from app.models.journal import AuditRecord, Offering, Statement
 from app.models.statement_support import (
@@ -166,6 +166,12 @@ class StatementRepository:
             raise ApiError(404, "statement_not_found", "Ведомость не найдена")
         return record
 
+    async def find_source(self, source_guid: UUID) -> Statement | None:
+        """Получить текущую проекцию GUID под блокировкой для проверки обеих областей."""
+        return await self.session.scalar(
+            select(Statement).where(Statement.source_guid == source_guid).with_for_update()
+        )
+
     async def candidates(self, user: User, source_status: str | None) -> list[tuple[Statement, Offering]]:
         """Ограничить SQL серверными ролями до загрузки проекций и ресурсной проверки."""
         roles = set(user.roles)
@@ -264,6 +270,30 @@ class StatementRepository:
             select(Statement).where(Statement.source_guid == snapshot.source_guid).with_for_update()
         )
         before = statement_snapshot(record).model_dump(mode="json") if record else None
+        if imported and record is not None:
+            snapshot = snapshot.model_copy(
+                update={field: getattr(record, field) for field in snapshot.unobserved_fields}
+            )
+        if (
+            imported
+            and record is not None
+            and snapshot.source_status not in SOURCE_STATES
+            and (record.offering_id, record.period_id, record.version)
+            == (snapshot.offering_id, snapshot.period_id, snapshot.version)
+        ):
+            # Неподдержанный код блокирует запись независимо от совпадения результатов.
+            # Неподтверждённые поля источника не заменяют локальные данные.
+            source_unknown_status = snapshot.source_status
+            previous = statement_snapshot(record)
+            snapshot = SourceStatement.model_validate(previous.model_dump(exclude={"id", "imported_at"}))
+            snapshot = snapshot.model_copy(
+                update={
+                    "source_status": source_unknown_status,
+                    "workflow_state": record.status
+                    if record.status in {"formed", "signed", "closed"}
+                    else None,
+                }
+            )
         was_closed = record is not None and (record.closed_at is not None or record.status == "closed")
         is_closed = (
             statement_state(
@@ -289,6 +319,45 @@ class StatementRepository:
                 snapshot = snapshot.model_copy(
                     update={"rows": [incoming_rows[slot] for slot in existing_order]}
                 )
+            previous = statement_snapshot(record)
+            previous_rows = {row.source_slot_id: row for row in previous.rows}
+            merged_rows = []
+            for row in snapshot.rows:
+                old = previous_rows.get(row.source_slot_id)
+                update: dict[str, object] = {}
+                if old is not None:
+                    observed = (
+                        "source_slot_id",
+                        "student_id",
+                        "group_id",
+                        "student_name",
+                        "current_rating",
+                        "final_mark",
+                        "admitted",
+                        "final_points",
+                    )
+                    same_results = record.version == snapshot.version and all(
+                        getattr(row, key) == getattr(old, key) for key in observed
+                    )
+                    for field in row.unobserved_fields:
+                        if same_results or (
+                            field == "final_points_entered" and row.final_points == old.final_points
+                        ):
+                            update[field] = getattr(old, field)
+                merged_rows.append(row.model_copy(update=update))
+            snapshot = snapshot.model_copy(update={"rows": merged_rows})
+            wire_stage = statement_state(
+                snapshot.source_status,
+                fixed_at=snapshot.fixed_at,
+                signed_at=snapshot.signed_at if snapshot.signature_observed else None,
+                signature_stub=snapshot.signature_stub if snapshot.signature_observed else False,
+                closed_at=snapshot.closed_at,
+            )
+            # Неизвестный код не подтверждает редактируемую локальную стадию.
+            if snapshot.source_status not in SOURCE_STATES and record.status == "draft":
+                snapshot = snapshot.model_copy(update={"workflow_state": None})
+            elif snapshot.workflow_state is None and wire_stage == record.status:
+                snapshot = snapshot.model_copy(update={"workflow_state": record.workflow_state})
             if (
                 record.source_signature_confirmed
                 and not snapshot.source_signature_confirmed
@@ -311,7 +380,11 @@ class StatementRepository:
                     signature_stub=snapshot.signature_stub if snapshot.signature_observed else False,
                     closed_at=snapshot.closed_at,
                 )
-                if record.pending_workflow_action in {"return", "annul", "reopen"} and wire_stage != "draft":
+                if (
+                    record.pending_workflow_action in {"return", "annul", "reopen"}
+                    and wire_stage != "draft"
+                    and snapshot.source_status in SOURCE_STATES
+                ):
                     raise ApiError(
                         409, "statement_sync_conflict", "Источник ещё не подтвердил новую редакцию УО"
                     )
@@ -329,6 +402,12 @@ class StatementRepository:
                     "workflow_state",
                     "workflow_revision",
                 }
+                if (
+                    record.fixed_at is None
+                    and snapshot.fixed_at is not None
+                    and wire_stage in {"formed", "signed", "closed"}
+                ):
+                    excluded.add("fixed_at")
                 if statement_snapshot(record).model_dump(exclude=excluded) != snapshot.model_dump(
                     exclude=excluded
                 ):
@@ -346,6 +425,11 @@ class StatementRepository:
                     and ranks[wire_stage] > ranks[previous_stage]
                 ):
                     snapshot = snapshot.model_copy(update={"workflow_state": wire_stage})
+                elif snapshot.source_status not in SOURCE_STATES and previous_stage in {
+                    "draft",
+                    record.source_status,
+                }:
+                    snapshot = snapshot.model_copy(update={"workflow_state": None})
                 else:
                     snapshot = snapshot.model_copy(update={"workflow_state": record.workflow_state})
             if fixed:
@@ -364,6 +448,12 @@ class StatementRepository:
                     "workflow_state",
                     "workflow_revision",
                 }
+                if (
+                    record.fixed_at is None
+                    and snapshot.fixed_at is not None
+                    and wire_stage in {"formed", "signed", "closed"}
+                ):
+                    metadata.add("fixed_at")
                 if previous.model_dump(exclude=metadata) != snapshot.model_dump(exclude=metadata):
                     code = "statement_signature_conflict" if signed else "statement_fixed_conflict"
                     raise ApiError(
@@ -438,7 +528,10 @@ class StatementRepository:
             signature_stub=snapshot.signature_stub,
             closed_at=snapshot.closed_at,
         )
-        record.local_pending = (not imported) or bool(record.local_pending and wire_state != accepted_stage)
+        record.local_pending = (not imported) or bool(
+            record.local_pending
+            and (snapshot.source_status not in SOURCE_STATES or wire_state != accepted_stage)
+        )
         if not imported:
             if (
                 snapshot.workflow_state != "draft"

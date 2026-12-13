@@ -487,3 +487,338 @@ async def test_export_storage_failure_has_no_file_metadata_or_subject_writes(sta
                 select(StatementFile).where(StatementFile.statement_id == UUID(first["id"]))
             )
         )
+
+
+async def _install_reader(ctx, tmp_path, current, target, *, fixed_at=None):
+    import json
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    from app.source.tandem.statement_reader import TandemStatementSource
+
+    row = current["rows"][0]
+    journal, wpe, group_guid = uuid4(), uuid4(), uuid4()
+    binding = {
+        "source_journal_guid": str(journal),
+        "source_period_guid": str(ctx.period),
+        "source_slots": {
+            row["source_slot_id"]: {
+                "wpe_id": "40",
+                "wpe_guid": str(wpe),
+                "academic_group_guid": str(group_guid),
+            }
+        },
+        "offering_id": str(ctx.offering_id),
+        "period_id": str(ctx.period),
+        "version": current["version"],
+        "kind": current["kind"],
+        "discriminator": 664,
+        "discipline": current["discipline"],
+        "period": current["period"],
+        "student_ids": {"20": str(ctx.student_id)},
+        "student_groups": {"20": ctx.group},
+        "source_utc_offset_minutes": 180,
+        "mark_values": {"30": row["final_mark"]} if row["final_mark"] is not None else {},
+        "rating_part_number": 1,
+        "rating_divisor": "100",
+        "total_divisor": "100",
+    }
+    record = {
+        "discriminator": 664,
+        "source_status": target,
+        "source_signature_confirmed": target in {"readyClose", "closed"},
+        "number_p": current["number"],
+        "formingdate_p": None,
+        "fixationdate_p": fixed_at,
+        "closedate_p": None,
+        "slots": [
+            {
+                "slot_id": row["source_slot_id"],
+                "student_id": "20",
+                "identity_paths": [
+                    {
+                        "student_id": "20",
+                        "student_guid": str(ctx.student_id),
+                        "wpe_id": "40",
+                        "wpe_guid": str(wpe),
+                        "journal_guid": str(journal),
+                        "period_guid": str(ctx.period),
+                        "academic_group_id": ctx.group,
+                        "academic_group_guid": str(group_guid),
+                    }
+                ],
+                "ratings": [
+                    {
+                        "part_number": 1,
+                        "rating": str(Decimal(row["current_rating"]) * 100)
+                        if row["current_rating"] is not None
+                        else None,
+                        "admitted": row["admitted"],
+                    }
+                ],
+                "marks": [
+                    {
+                        "value_id": "30",
+                        "final_points": [
+                            str(Decimal(str(row["final_points"])) * 100)
+                            if row["final_points"] is not None
+                            else None
+                        ],
+                    }
+                ]
+                if row["final_mark"] is not None
+                else [],
+            }
+        ],
+    }
+    path = tmp_path / "reader-bindings.json"
+    path.write_text(json.dumps({current["source_guid"]: binding}), encoding="utf-8")
+    transport = SimpleNamespace(connect=AsyncMock(), fetch=AsyncMock(return_value=[record]))
+    app.state.statement_source = TandemStatementSource(transport, str(path))
+    return record, binding, path
+
+
+@pytest.mark.parametrize("conflicting", [False, True])
+async def test_unknown_master_stage_after_patch_blocks_statement_and_journal(
+    statements_api, tmp_path, conflicting
+):
+    from test_statement_t11_postgres import state
+
+    ctx = statements_api
+    app.state.statement_policy = StatementWorkflowPolicy(AccessClient(ctx.provider))
+    first = await prepare(ctx)
+    path = f"/api/v1/statements/{first['id']}"
+    patched = await ctx.client.patch(
+        path, json={"revision": 1, "rows": [{"source_slot_id": "10", "final_mark": "4"}]}
+    )
+    assert patched.status_code == 200
+    source_data = patched.json()
+    if conflicting:
+        import copy
+
+        source_data = copy.deepcopy(source_data)
+        source_data["rows"][0]["final_mark"] = "5"
+    record, binding, binding_path = await _install_reader(ctx, tmp_path, source_data, "newUnsupported")
+    imported = await prepare(ctx)
+    assert imported["source_status"] == "newUnsupported" and imported["workflow_state"] is None
+    assert imported["rows"] == patched.json()["rows"]
+    before = await state(ctx, first["id"])
+    for method, suffix, body in [
+        ("PATCH", "", {"revision": 1, "rows": [{"source_slot_id": "10", "final_mark": "5"}]}),
+        ("POST", "/refresh-rating", {"revision": 1}),
+        ("POST", "/submit", {"revision": 1}),
+    ]:
+        denied = await ctx.client.request(method, path + suffix, json=body)
+        assert denied.status_code == 503 and denied.json()["code"] == "statement_state_unavailable"
+    journal = await ctx.client.post(
+        f"/api/v1/journal/offerings/{ctx.offering_id}/grades:bulk",
+        headers={"Idempotency-Key": str(uuid4())},
+        json={"items": [{"student_id": str(ctx.student_id), "value": "5", "grade_type": "current"}]},
+    )
+    assert journal.status_code == 503 and journal.json()["code"] == "statement_state_unavailable"
+    assert await state(ctx, first["id"]) == before
+    record["source_status"] = "noMark"
+    if conflicting:
+        import json
+
+        refused = await ctx.client.post(
+            "/api/v1/statements",
+            headers={"Idempotency-Key": str(uuid4())},
+            json={"source_guid": first["source_guid"], "revision": 1},
+        )
+        assert refused.status_code == 409
+        assert await state(ctx, first["id"]) == before
+        binding["mark_values"]["30"] = "4"
+        binding_path.write_text(json.dumps({first["source_guid"]: binding}), encoding="utf-8")
+    restored = await prepare(ctx)
+    assert restored["rows"] == imported["rows"]
+    accepted = await ctx.client.patch(
+        path, json={"revision": 1, "rows": [{"source_slot_id": "10", "final_mark": "5"}]}
+    )
+    assert accepted.status_code == 200
+
+
+@pytest.mark.parametrize("target", ["readyClose", "closed"])
+async def test_reader_master_progress_preserves_unobserved_results(rating_world, tmp_path, target):
+    from test_statement_t11_postgres import state
+
+    ctx = rating_world.ctx
+    app.state.statement_policy = StatementWorkflowPolicy(AccessClient(ctx.provider))
+    ctx.source.snapshot.template_id = "technical_v1"
+    first = await prepare(ctx)
+    path = f"/api/v1/statements/{first['id']}"
+    changed = await ctx.client.patch(
+        path, json={"revision": 1, "rows": [{"source_slot_id": "10", "final_points": 6}]}
+    )
+    assert changed.status_code == 200
+    current = changed.json()
+    if target == "closed":
+        refreshed = await ctx.client.post(path + "/refresh-rating", json={"revision": 1})
+        assert refreshed.status_code == 200
+        current = refreshed.json()
+        assert current["rows"][0]["total"] == "5.0"
+    before = await state(ctx, first["id"])
+    record, binding, binding_path = await _install_reader(
+        ctx, tmp_path, current, target, fixed_at=datetime.now(UTC) if target == "readyClose" else None
+    )
+    imported = await prepare(ctx)
+    assert imported["template_id"] == current["template_id"]
+    assert imported["rows"] == current["rows"]
+    assert imported["source_signature_confirmed"] is True
+    after = await state(ctx, first["id"])
+    assert after[1][1:] == before[1][1:]
+    async with ctx.sessions() as session:
+        saved = await session.get(Statement, UUID(first["id"]))
+        assert saved.status == ("signed" if target == "readyClose" else "closed")
+        assert saved.local_pending is False
+    repeated = await prepare(ctx)
+    assert repeated["rows"] == imported["rows"]
+    assert repeated["workflow_revision"] == imported["workflow_revision"]
+    assert (await state(ctx, first["id"]))[1] == after[1]
+    for method, suffix in [("PATCH", ""), ("POST", "/refresh-rating"), ("POST", "/submit")]:
+        body = {"revision": 1}
+        if method == "PATCH":
+            body["rows"] = [{"source_slot_id": "10", "final_mark": "4"}]
+        denied = await ctx.client.request(method, path + suffix, json=body)
+        assert denied.status_code == 403 and denied.json()["code"] == "statement_closed"
+    journal = await ctx.client.post(
+        f"/api/v1/journal/offerings/{ctx.offering_id}/grades:bulk",
+        json={"items": [{"student_id": str(ctx.student_id), "value": "5", "grade_type": "current"}]},
+    )
+    assert journal.status_code == 403
+    import json
+
+    for field in ["final_mark", "final_points"]:
+        mark = record["slots"][0]["marks"][0]
+        previous_mark = binding["mark_values"]["30"]
+        previous_points = mark["final_points"]
+        if field == "final_mark":
+            binding["mark_values"]["30"] = "4"
+            binding_path.write_text(json.dumps({first["source_guid"]: binding}), encoding="utf-8")
+        else:
+            mark["final_points"] = ["500"]
+        conflict = await ctx.client.post(
+            "/api/v1/statements",
+            headers={"Idempotency-Key": str(uuid4())},
+            json={"source_guid": first["source_guid"], "revision": 1},
+        )
+        assert conflict.status_code == 409
+        assert (await state(ctx, first["id"]))[1] == after[1]
+        binding["mark_values"]["30"] = previous_mark
+        binding_path.write_text(json.dumps({first["source_guid"]: binding}), encoding="utf-8")
+        mark["final_points"] = previous_points
+    if target == "closed":
+        app.state.statement_source = ctx.source
+        ctx.source.snapshot = ctx.source.snapshot.model_copy(update={"source_guid": uuid4()}, deep=True)
+        peer = await prepare(ctx)
+        denied = await ctx.client.patch(
+            f"/api/v1/statements/{peer['id']}",
+            json={"revision": 1, "rows": [{"source_slot_id": "10", "final_mark": "4"}]},
+        )
+        assert denied.status_code == 403 and denied.json()["code"] == "statement_closed"
+
+
+@pytest.mark.parametrize("points", [0, None])
+async def test_changed_calculated_control_requires_explicit_refresh(rating_world, tmp_path, points):
+    from test_statement_t11_postgres import state
+
+    ctx = rating_world.ctx
+    app.state.statement_policy = StatementWorkflowPolicy(AccessClient(ctx.provider))
+    app.state.statement_files = LocalStatementFiles(tmp_path / "stale-files")
+    first = await prepare(ctx)
+    path = f"/api/v1/statements/{first['id']}"
+    assert (
+        await ctx.client.patch(
+            path, json={"revision": 1, "rows": [{"source_slot_id": "10", "final_points": 6}]}
+        )
+    ).status_code == 200
+    computed = (await ctx.client.post(path + "/refresh-rating", json={"revision": 1})).json()
+    assert computed["rows"][0]["calculation_state"] == "calculated"
+    changed = await ctx.client.patch(
+        path, json={"revision": 1, "rows": [{"source_slot_id": "10", "final_points": points}]}
+    )
+    assert changed.status_code == 200
+    row = changed.json()["rows"][0]
+    assert row["calculation_state"] == "stale" and row["total"] is None and row["final_mark"] is None
+    archived = await ctx.client.get(path + f"/versions/{computed['workflow_revision']}")
+    assert archived.json()["rows"] == computed["rows"]
+    before = await state(ctx, first["id"])
+    refused = await ctx.client.post(path + "/submit", json={"revision": 1})
+    assert refused.status_code == 409 and refused.json()["code"] == "statement_calculation_stale"
+    assert await state(ctx, first["id"]) == before
+    refresh = await ctx.client.post(path + "/refresh-rating", json={"revision": 1})
+    if points is None:
+        assert refresh.status_code == 503
+        assert await state(ctx, first["id"]) == before
+        assert (
+            await ctx.client.patch(
+                path, json={"revision": 1, "rows": [{"source_slot_id": "10", "final_points": 6}]}
+            )
+        ).status_code == 200
+        refresh = await ctx.client.post(path + "/refresh-rating", json={"revision": 1})
+    assert refresh.status_code == 200
+    assert refresh.json()["rows"][0]["calculation_state"] == "calculated"
+    if points == 0:
+        assert refresh.json()["rows"][0]["total"] == "2.0" and refresh.json()["rows"][0]["final_mark"] == "2"
+    assert (await ctx.client.post(path + "/submit", json={"revision": 1})).status_code == 200
+
+
+@pytest.mark.parametrize("points", [0, None])
+async def test_manual_results_do_not_require_calculation(statements_api, points):
+    ctx = statements_api
+    app.state.statement_policy = StatementWorkflowPolicy(AccessClient(ctx.provider))
+    first = await prepare(ctx)
+    path = f"/api/v1/statements/{first['id']}"
+    filled = await ctx.client.patch(
+        path, json={"revision": 1, "rows": [{"source_slot_id": "10", "final_points": points}]}
+    )
+    assert filled.status_code == 200 and filled.json()["rows"][0]["calculation_state"] == "manual"
+    assert (await ctx.client.post(path + "/submit", json={"revision": 1})).status_code == 200
+
+
+@pytest.mark.parametrize("action", ["return", "reopen"])
+async def test_unknown_master_stage_keeps_pending_office_revision_blocked(statements_api, tmp_path, action):
+    from test_statement_t11_postgres import state
+
+    ctx = statements_api
+    app.state.statement_policy = StatementWorkflowPolicy(AccessClient(ctx.provider))
+    first = await prepare(ctx)
+    path = f"/api/v1/statements/{first['id']}"
+    local = await ctx.client.post(path + "/submit", json={"revision": 1})
+    ctx.user["current"] = User(str(ctx.actor), "test", ("admin",))
+    if action == "reopen":
+        assert (await ctx.client.post(path + "/sign", json={"revision": 1})).status_code == 200
+        local = await ctx.client.post(path + "/close", json={"revision": 1})
+    revised = await ctx.client.post(
+        path + "/" + action,
+        json={
+            "revision": 1,
+            "workflow_revision": local.json()["workflow_revision"],
+            "reason": "Исправление учебных результатов",
+        },
+    )
+    assert revised.status_code == 200
+    record, _, _ = await _install_reader(ctx, tmp_path, revised.json(), "newUnsupported")
+    held = await prepare(ctx)
+    assert held["workflow_state"] is None and held["rows"] == revised.json()["rows"]
+    before = await state(ctx, first["id"])
+    assert (
+        await ctx.client.patch(
+            path, json={"revision": 1, "rows": [{"source_slot_id": "10", "final_mark": "4"}]}
+        )
+    ).status_code == 503
+    record["source_status"] = "closed"
+    stale = await ctx.client.post(
+        "/api/v1/statements",
+        headers={"Idempotency-Key": str(uuid4())},
+        json={"source_guid": first["source_guid"], "revision": 1},
+    )
+    assert stale.status_code == 409
+    assert await state(ctx, first["id"]) == before
+    record["source_status"] = "noMark"
+    await prepare(ctx)
+    assert (
+        await ctx.client.patch(
+            path, json={"revision": 1, "rows": [{"source_slot_id": "10", "final_mark": "4"}]}
+        )
+    ).status_code == 200
