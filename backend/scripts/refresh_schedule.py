@@ -13,6 +13,7 @@ from app.core.logging import configure_logging, get_logger
 from app.core.schedule_cache import ScheduleCache, create_schedule_cache_redis
 from app.core.schedule_source_status_store import SNAPSHOT_STATUS_KEY, RedisScheduleSourceStatusStore
 from app.models.schedule_snapshot import ActiveScheduleSnapshot, ScheduleSnapshot
+from app.services.schedule_source_monitor import ScheduleSourceMonitor
 from app.services.snapshot_sync import sync_all_schedule_snapshot, sync_schedule_snapshot
 from app.source.tandem.client import TandemClient
 from app.source.tandem.schedule_reader import TandemScheduleReader
@@ -84,6 +85,7 @@ async def refresh_schedule_once() -> int:
     local_dsn = validate_lks_write_dsn(settings.lks_db_dsn.get_secret_value())
     engine = create_async_engine(local_dsn)
     client = TandemClient()
+    source = ScheduleSourceMonitor(client, engine)
     redis = create_schedule_cache_redis()
     cache = ScheduleCache(redis)
     attempted_at = datetime.now(UTC)
@@ -104,8 +106,8 @@ async def refresh_schedule_once() -> int:
         # Один день запаса учитывает различие часовых поясов приложения и Тандема.
         cutoff = datetime.now(UTC).date() - timedelta(days=1)
         periods = sorted({period for scope in scopes if (period := _period(scope)) and period[1] >= cutoff})
-        await client.connect()
-        reader = TandemScheduleReader(client)
+        await source.connect()
+        reader = TandemScheduleReader(source)
         bounds = await reader.fetch_bounds()
         if bounds is not None and bounds[1] >= cutoff:
             first_day, last_day = bounds
@@ -126,6 +128,7 @@ async def refresh_schedule_once() -> int:
             {personal for scope in scopes if (personal := _student_period(scope)) and personal[2] >= cutoff}
         )
         if not periods and not personal_periods:
+            await source.completed()
             logger.info("schedule_refresh_no_bounds")
             return 0
         for first, last in periods:
@@ -146,6 +149,7 @@ async def refresh_schedule_once() -> int:
                 personal_count += 1
         async with sessions() as session, session.begin():
             await delete_old_snapshots(session, datetime.now(UTC) - timedelta(days=7))
+        await source.completed()
         return len(periods) + personal_count
     except BaseException:
         await asyncio.shield(
