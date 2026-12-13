@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from uuid import UUID, uuid4
 
-from sqlalchemy import ColumnElement, String, and_, cast, false, func, or_, select, text, true
+from sqlalchemy import ColumnElement, DateTime, String, and_, cast, false, func, or_, select, text, true
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -221,6 +221,73 @@ class StatementRepository:
             .limit(1)
         )
         return StatementResponse.model_validate(snapshot) if snapshot is not None else None
+
+    async def replacement_predecessor(
+        self, record: Statement, predecessor_id: UUID
+    ) -> tuple[StatementResponse, bool] | None:
+        """Найти утратившее силу последнее закрытие и признак единственности его редакции."""
+        period = await self.session.get(StatementPeriod, (record.offering_id, record.period_id))
+        previous = await self.session.get(Statement, predecessor_id)
+        if (
+            period is None
+            or record.closed_at is None
+            or record.closed_at <= period.reopened_at
+            or record.period_generation != period.generation
+            or previous is None
+            or (previous.offering_id, previous.period_id) != (record.offering_id, record.period_id)
+        ):
+            return None
+
+        reopened = (
+            await self.session.scalars(
+                select(StatementRevision.snapshot)
+                .where(
+                    StatementRevision.statement_id == predecessor_id,
+                    StatementRevision.action == "reopen",
+                    StatementRevision.revision < previous.workflow_revision,
+                )
+                .order_by(StatementRevision.revision.desc())
+                .limit(2)
+            )
+        ).all()
+        if previous.status == "closed":
+            if previous.period_generation >= period.generation:
+                return None
+            snapshot = statement_snapshot(previous)
+            only_closure = not reopened
+        elif reopened:
+            snapshot = StatementResponse.model_validate(reopened[0])
+            only_closure = len(reopened) == 1
+        else:
+            return None
+
+        if (
+            (snapshot.id, snapshot.offering_id, snapshot.period_id)
+            != (predecessor_id, record.offering_id, record.period_id)
+            or snapshot.closed_at is None
+            or snapshot.closed_at >= period.reopened_at
+            or snapshot.source_identity_hash is None
+        ):
+            return None
+        return snapshot, only_closure
+
+    async def has_earlier_closure(self, proof: StatementResponse) -> bool:
+        """Проверить, хранит ли архив другое время закрытия этой ведомости."""
+        archived_close = StatementRevision.snapshot["closed_at"].as_string()
+        return bool(
+            await self.session.scalar(
+                select(
+                    select(1)
+                    .where(
+                        StatementRevision.statement_id == proof.id,
+                        StatementRevision.revision < proof.workflow_revision,
+                        archived_close.is_not(None),
+                        cast(archived_close, DateTime(timezone=True)) != proof.closed_at,
+                    )
+                    .exists()
+                )
+            )
+        )
 
     async def get(self, statement_id: UUID) -> Statement:
         """Получить сохранённую ведомость по локальному идентификатору."""

@@ -55,7 +55,17 @@ class JournalGradebookInput(BaseModel):
     hours: AcademicAmount | None = None
     credits: AcademicAmount | None = None
     statement_id: UUID | None = None
+    replaces_statement_id: UUID | None = None
     plans: dict[UUID, JournalPlanSnapshot] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_replacement(self) -> "JournalGradebookInput":
+        """Проверить пару разных ведомостей в карте преемственности."""
+        if self.replaces_statement_id is not None and (
+            self.statement_id is None or self.statement_id == self.replaces_statement_id
+        ):
+            raise ValueError("Для замены нужны две разные ведомости")
+        return self
 
 
 def _entry_key(student_id: UUID, study: JournalGradebookInput) -> str:
@@ -125,6 +135,60 @@ def _unconfirmed_result() -> ApiError:
     )
 
 
+async def _validate_replacement(
+    repository: StatementRepository,
+    record: Statement,
+    study: JournalGradebookInput,
+    existing: dict[str, GradebookEntry],
+) -> None:
+    replaced = [
+        entry
+        for entry in existing.values()
+        if entry.publication_state != "pending" and entry.source_statement_id != str(record.id)
+    ]
+    if not replaced:
+        return
+    conflict = ApiError(409, "gradebook_statement_source_conflict", "Итог относится к другой ведомости")
+    predecessor_id = study.replaces_statement_id
+    if (
+        record.status != "closed"
+        or predecessor_id is None
+        or any(
+            entry.source_statement_id != str(predecessor_id)
+            or entry.offering_id != study.offering_id
+            or entry.plan_attestation_id != study.attestation_id
+            for entry in replaced
+        )
+    ):
+        raise conflict
+    proof = await repository.replacement_predecessor(record, predecessor_id)
+    if proof is None:
+        raise conflict
+    previous, only_closure = proof
+    if any(entry.source_statement_closed_at is None for entry in replaced) and (
+        not only_closure or await repository.has_earlier_closure(previous)
+    ):
+        raise conflict
+    previous_rows = {row.student_id: row for row in previous.rows}
+    if len(previous_rows) != len(previous.rows):
+        raise conflict
+    for entry in replaced:
+        row = previous_rows.get(entry.student_id)
+        if (
+            row is None
+            or row.calculation_state != "calculated"
+            or (entry.source_result_id is not None and entry.source_result_id != row.source_slot_id)
+            or (entry.result_value is not None and entry.result_value != row.final_mark)
+            or (
+                entry.source_statement_closed_at is not None
+                and entry.source_statement_closed_at != previous.closed_at
+            )
+            or previous.closed_at is None
+            or previous.closed_at > entry.observed_at
+        ):
+            raise conflict
+
+
 async def refresh_journal_gradebook(session: AsyncSession, study: JournalGradebookInput) -> int:
     """Обновить проекцию в общей транзакции с журналом и outbox."""
     statements = StatementRepository(session)
@@ -178,19 +242,14 @@ async def refresh_journal_gradebook(session: AsyncSession, study: JournalGradebo
             )
         )
     }
+    if record is not None:
+        await _validate_replacement(statements, record, study, existing)
     final_rows = confirmed_rows or {}
     observation = datetime.now(UTC)
     for student_id, external_id in keys.items():
         previous_entry = existing.get(external_id)
         if record is None and previous_entry is not None and previous_entry.source_statement_id is not None:
             continue
-        if (
-            record is not None
-            and previous_entry is not None
-            and previous_entry.publication_state != "pending"
-            and previous_entry.source_statement_id != str(record.id)
-        ):
-            raise ApiError(409, "gradebook_statement_source_conflict", "Итог относится к другой ведомости")
         final, positive = final_rows.get(student_id, (None, None))
         closed_at = record.closed_at if record is not None and final is not None else None
         if (
@@ -203,10 +262,14 @@ async def refresh_journal_gradebook(session: AsyncSession, study: JournalGradebo
                 409, "gradebook_statement_obsolete", "Нельзя заменить итог более ранней ведомостью"
             )
         publication = "pending"
+        source_result_id = final.source_slot_id if final is not None else None
+        source_closed_at = closed_at
         if final is not None:
             publication = "published"
         elif previous_entry is not None and previous_entry.publication_state != "pending":
             publication = "correcting"
+            source_result_id = previous_entry.source_result_id
+            source_closed_at = previous_entry.source_statement_closed_at
         await repository.import_projection(
             GradebookEntry(
                 source=JOURNAL_PROJECTION_SOURCE,
@@ -227,9 +290,9 @@ async def refresh_journal_gradebook(session: AsyncSession, study: JournalGradebo
                 result_value=final.final_mark if final is not None else None,
                 result_positive=positive,
                 result_date=closed_at.date() if closed_at is not None else None,
-                source_result_id=final.source_slot_id if final is not None else None,
+                source_result_id=source_result_id,
                 source_statement_id=str(record.id) if record is not None else None,
-                source_statement_closed_at=closed_at,
+                source_statement_closed_at=source_closed_at,
             ),
             skip_unchanged=True,
         )
