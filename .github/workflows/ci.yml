@@ -186,7 +186,7 @@ jobs:
             -e RABBITMQ_DSN=amqp://unused:unused@127.0.0.1:1/ \
             lks-worker-smoke -m scripts.statement_worker --status
       - name: Integration tests
-        run: pytest -q -m integration -k "not test_bulk_500_p95" --ignore=tests/integration/test_statements_postgres.py --ignore=tests/integration/test_statement_t11_postgres.py --ignore=tests/integration/test_statement_workflow_postgres.py
+        run: pytest -q -m integration -k "not test_bulk_500_p95" --ignore=tests/integration/test_statements_postgres.py --ignore=tests/integration/test_statement_t11_postgres.py --ignore=tests/integration/test_statement_workflow_postgres.py --ignore=tests/integration/test_gradebook_reconciliation_postgres.py
       - name: Grade bulk p95 (500 rows, 20 samples, limit 1.5 s)
         run: pytest -q -s tests/integration/test_t8_http_postgres.py::test_bulk_500_p95
       - name: Seed T5.2 search p95 data
@@ -201,8 +201,53 @@ jobs:
           LOG_LEVEL: WARNING
         run: python -m scripts.check_disciplines --requests 100 --warmup 5 --max-p95-ms 200
 
+  gradebook-reconciliation:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: lks
+          POSTGRES_PASSWORD: lks
+          POSTGRES_DB: lks_gradebook_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U lks -d lks_gradebook_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      APP_ENV: dev
+      LKS_GRADEBOOK_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_gradebook_test
+      LKS_GRADEBOOK_RECONCILIATION_OBSERVATIONS: gradebook-reconciliation/observations.json
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install
+        run: pip install -e ".[dev]"
+      - name: Gradebook comparison and negative controls
+        run: python -m pytest -o addopts='' -q tests/unit/test_gradebook_reconciliation.py
+      - name: Gradebook calculation HTTP snapshot
+        run: python -m pytest -o addopts='' -q tests/integration/test_gradebook_reconciliation_postgres.py --junitxml=gradebook-reconciliation/tests.xml
+      - name: Gradebook shared calculation comparison
+        if: ${{ !cancelled() }}
+        run: python -m scripts.check_gradebook_calculation --observations gradebook-reconciliation/observations.json --report gradebook-reconciliation/diff.json
+      - name: Upload gradebook calculation diff
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradebook-calculation-diff
+          path: backend/gradebook-reconciliation/
+          if-no-files-found: error
+
   image:
-    needs: [backend, integration]
+    needs: [backend, integration, gradebook-reconciliation]
     runs-on: ubuntu-latest
     permissions:
       contents: read
