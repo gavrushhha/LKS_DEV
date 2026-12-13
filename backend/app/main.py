@@ -2,12 +2,17 @@
 
 import asyncio
 import re
+import traceback
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import boto3  # type: ignore[import-untyped]
+import httpx
 import structlog
+from botocore.config import Config as S3Config  # type: ignore[import-untyped]
 from fastapi import FastAPI, Request
 from pydantic import BaseModel
 from redis.asyncio import Redis
@@ -33,8 +38,14 @@ from app.core.schedule_snapshot_store import RedisScheduleSnapshotStore
 from app.core.schedule_source_status_store import RedisScheduleSourceStatusStore
 from app.integrations.access import AccessClient
 from app.integrations.access_stub import StubAccessProvider
-from app.integrations.identity import IdentityProvider
+from app.integrations.http import ExternalHttpClient
+from app.integrations.identity import IdentityClient, IdentityProvider
+from app.integrations.statement_contracts import (
+    UnconfiguredStatementFiles,
+)
+from app.integrations.statement_files import LocalStatementFiles, S3StatementFiles
 from app.models.journal import AttendanceBulkRequestRecord, BulkRequestRecord
+from app.models.statement_support import StatementImportRequest
 from app.repositories.dictionary_repository import DictionaryRepository
 from app.repositories.lks_dictionaries import LksDictionarySource
 from app.repositories.schedule_repository import ScheduleRepository
@@ -43,8 +54,11 @@ from app.services.dictionary_service import DictionaryService
 from app.services.lks_schedule_source import LksScheduleSource
 from app.services.schedule_circuit_breaker import ScheduleCircuitBreaker
 from app.services.schedule_service import ScheduleService
+from app.services.statement_policy import StatementWorkflowPolicy
+from app.services.statement_rating import TandemStatementRating
 from app.source.mock.schedule import MockScheduleSource
 from app.source.tandem.client import TandemClient
+from app.source.tandem.statement_reader import TandemStatementSource
 
 configure_logging(settings.log_level)
 logger = get_logger(__name__)
@@ -86,7 +100,7 @@ class LKSApp(FastAPI):
 
 async def purge_expired_bulk_results(sessions: async_sessionmaker[AsyncSession]) -> None:
     async with sessions.begin() as session:
-        for model in (BulkRequestRecord, AttendanceBulkRequestRecord):
+        for model in (BulkRequestRecord, AttendanceBulkRequestRecord, StatementImportRequest):
             await session.execute(delete(model).where(model.expires_at <= func.now()))
 
 
@@ -109,6 +123,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         else None
     )
     app.state.access_stub = stub
+    app.state.external_http = httpx.AsyncClient()
+    app.state.external_transport = ExternalHttpClient(app.state.external_http)
+    app.state.identity_client = IdentityClient(app.state.external_transport)
     app.state.rabbitmq = None
     app.state.rabbitmq_lock = asyncio.Lock()
     app.state.db = create_lks_engine(settings.lks_db_dsn.get_secret_value())
@@ -164,6 +181,28 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.schedule_breaker = ScheduleCircuitBreaker()
     app.state.schedule_status_repository = ScheduleRepository(app.state.schedule_db_sessions)
     app.state.tandem_client = TandemClient()
+    app.state.statement_source = TandemStatementSource(
+        app.state.tandem_client, settings.statement_bindings_file
+    )
+    app.state.statement_policy = StatementWorkflowPolicy(app.state.access_client)
+    app.state.statement_rating = TandemStatementRating(settings.statement_rating_bindings_file)
+    app.state.statement_s3_client = None
+    if settings.statement_s3_bucket:
+        app.state.statement_s3_client = boto3.client(
+            "s3",
+            endpoint_url=settings.statement_s3_endpoint_url or None,
+            region_name=settings.statement_s3_region,
+            aws_access_key_id=settings.statement_s3_access_key.get_secret_value(),
+            aws_secret_access_key=settings.statement_s3_secret_key.get_secret_value(),
+            config=S3Config(connect_timeout=2, read_timeout=5, retries={"max_attempts": 1}),
+        )
+        app.state.statement_files = S3StatementFiles(
+            app.state.statement_s3_client, settings.statement_s3_bucket
+        )
+    elif settings.statement_files_directory:
+        app.state.statement_files = LocalStatementFiles(Path(settings.statement_files_directory))
+    else:
+        app.state.statement_files = UnconfiguredStatementFiles()
     app.state.schedule_service = None
     app.state.bell_schedule_service = None
     if settings.app_env == "dev" and settings.schedule_mock_enabled:
@@ -199,6 +238,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await cleanup
         if app.state.rabbitmq is not None:
             await app.state.rabbitmq.close()
+        if app.state.statement_s3_client is not None:
+            await asyncio.to_thread(app.state.statement_s3_client.close)
+        await app.state.external_http.aclose()
         await app.state.redis.aclose()
         await app.state.db.dispose()
         await app.state.tandem_client.close()
@@ -215,6 +257,19 @@ async def request_id_middleware(request: Request, call_next: RequestResponseEndp
     try:
         try:
             response = await call_next(request)
+        except SQLAlchemyError as exc:
+            # DETAIL драйвера может содержать ПДн: сохраняем только расположение кадров стека.
+            logger.error(
+                "unhandled_database_error",
+                error_type=type(exc).__name__,
+                frames=[
+                    {"file": Path(frame.filename).name, "line": frame.lineno, "function": frame.name}
+                    for frame in traceback.extract_tb(exc.__traceback__)
+                ],
+            )
+            response = problem_response(
+                500, "internal_error", "Внутренняя ошибка сервера", trace_id=request_id
+            )
         except Exception:
             logger.exception("unhandled_exception")
             response = problem_response(

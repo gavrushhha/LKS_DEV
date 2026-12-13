@@ -6,12 +6,15 @@ from uuid import UUID, uuid4
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.attendance_rules import require_attendance_edit_window
 from app.core.errors import ApiError
+from app.events.outbox import publish
+from app.events.types import ATTENDANCE_MARKED
 from app.integrations.access import AccessClient
-from app.models.journal import Attendance, AuditRecord, Lesson, Offering, Statement
+from app.models.journal import Attendance, AuditRecord, Lesson, Offering
 from app.repositories.bulk_idempotency import reserve_bulk_request
 from app.repositories.journal_audit import snapshot_attendance
-from app.repositories.statement_state import require_writable_statement
+from app.repositories.statement_state import read_statement_status, require_writable_statement
 from app.schemas.attendance import AttendanceBulkItem
 from app.schemas.journal import BulkError, BulkResult
 
@@ -34,6 +37,7 @@ class AttendanceRepository:
         fingerprint: str,
         items: list[tuple[int, AttendanceBulkItem]],
         errors: list[BulkError],
+        reason: str | None = None,
     ) -> BulkResult:
         """Применить допустимые отметки и аудит атомарно вместе с результатом запроса."""
         async with self._session.begin():
@@ -64,13 +68,10 @@ class AttendanceRepository:
                     if not await self._access.has_access(str(actor_id), kind, identifier, "write"):
                         raise ApiError(403, "insufficient_scope", "Нет доступа к дисциплине или группе")
             now = datetime.now(UTC)
-            status = await self._session.scalar(
-                select(Statement.status)
-                .where(Statement.offering_id == offering_id, Statement.period_id == offering.period_id)
-                .order_by(Statement.version.desc())
-                .limit(1)
-            )
+            status = await read_statement_status(self._session, offering_id)
             require_writable_statement(status)
+            require_attendance_edit_window(lesson.date, now, roles, reason)
+            reason = (reason or "").strip() or None
             record, reserved = await reserve_bulk_request(
                 self._session, key, actor_id, offering_id, "attendance:bulk", fingerprint, now
             )
@@ -118,10 +119,21 @@ class AttendanceRepository:
                         before=before,
                         after=snapshot_attendance(
                             mark, offering_id=str(offering_id), group_id=offering.group_id
-                        ),
+                        )
+                        | ({"reason": reason} if reason is not None else {}),
                         # Порядок применённых строк пакета должен сохраняться в истории.
                         created_at=now + timedelta(microseconds=result.applied),
                     )
+                )
+                await publish(
+                    self._session,
+                    ATTENDANCE_MARKED,
+                    str(mark.id),
+                    {
+                        "lesson_id": str(lesson_id),
+                        "student_id": str(item.student_id),
+                        "status": item.status,
+                    },
                 )
                 result.applied += 1
                 result.created += int(created)

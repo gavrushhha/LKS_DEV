@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.core.deps import User
 from app.models.journal import AuditRecord, Grade, Offering
+from app.models.outbox import OutboxEvent
 from app.models.schedule_dictionary import ScheduleGroup
 from app.repositories.journal_repository import JournalRepository
 from app.services.journal_service import JournalService
@@ -83,6 +84,11 @@ async def test_delete_is_soft_and_audited() -> None:
                     assert audit is not None and audit.action == "deleted"
                     assert audit.before is not None and audit.before["value"] == "5"
                     assert audit.after is not None and audit.after["reason"] == "Ошибка ввода"
+                    event = await session.scalar(
+                        select(OutboxEvent).where(OutboxEvent.subject == str(grade_id))
+                    )
+                    assert event is not None and event.event_type == "grade.updated"
+                    assert event.data["after"]["reason"] == "Ошибка ввода"
             finally:
                 await outer.rollback()
     finally:

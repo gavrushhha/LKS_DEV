@@ -22,6 +22,8 @@ from app.domain.rules import (
     statement_is_locked,
     within_grade_edit_window,
 )
+from app.events.outbox import publish
+from app.events.types import GRADE_CREATED, GRADE_UPDATED, LESSON_CREATED
 from app.integrations.access import AccessClient
 from app.models.base import Base
 from app.models.grading_scale import GradingScale
@@ -31,13 +33,16 @@ from app.models.journal import (
     JournalStudent,
     Lesson,
     Offering,
-    Statement,
 )
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleTeacher
 from app.repositories.bulk_idempotency import reserve_bulk_request
 from app.repositories.dictionary_read import dictionary_ids_by_guid
 from app.repositories.journal_audit import snapshot_grade
-from app.repositories.statement_state import require_writable_statement
+from app.repositories.statement_state import (
+    offering_statement_status,
+    read_statement_status,
+    require_writable_statement,
+)
 from app.schemas.common import Ref
 from app.schemas.journal import BulkError, BulkResult, GradeBulkItem, OfferingResponse
 
@@ -105,14 +110,7 @@ def _ref(record_id: UUID | str, name: str | None) -> Ref:
 
 
 def _offering_closed() -> ColumnElement[bool]:
-    latest_status = (
-        select(Statement.status)
-        .where(Statement.offering_id == Offering.id, Statement.period_id == Offering.period_id)
-        .order_by(Statement.version.desc())
-        .limit(1)
-        .scalar_subquery()
-    )
-    return func.coalesce(latest_status != "draft", False)
+    return func.coalesce(offering_statement_status() != "draft", False)
 
 
 class JournalRepository:
@@ -242,19 +240,16 @@ class JournalRepository:
         return LessonForUpdate(lesson, offering, statement_is_locked(status), status)
 
     async def _read_statement_status(self, offering: Offering) -> str | None:
-        return await self._session.scalar(
-            select(Statement.status)
-            .where(Statement.offering_id == offering.id, Statement.period_id == offering.period_id)
-            .order_by(Statement.version.desc())
-            .limit(1)
-        )
+        return await read_statement_status(self._session, offering.id)
 
-    async def require_open_offering(self, offering_id: UUID) -> None:
+    async def require_open_offering(self, offering_id: UUID, *, closed_status: int = 409) -> None:
         offering = await self._session.scalar(
             select(Offering).where(Offering.id == offering_id).execution_options(populate_existing=True)
         )
         if offering is not None:
-            require_writable_statement(await self._read_statement_status(offering), closed_status=409)
+            require_writable_statement(
+                await self._read_statement_status(offering), closed_status=closed_status
+            )
 
     async def create_lesson(self, lesson: Lesson) -> None:
         """Проверить и добавить занятие в транзакции вызывающего кода."""
@@ -262,7 +257,7 @@ class JournalRepository:
         # У T6 нет уникального ключа для дублей. Пишущие запросы ждут одну строку дисциплины.
         if await self._session.scalar(offering.with_for_update()) is None:
             raise ApiError(404, "not_found", "Дисциплина журнала не найдена")
-        await self.require_open_offering(lesson.offering_id)
+        await self.require_open_offering(lesson.offering_id, closed_status=403)
 
         same_lesson = and_(Lesson.date == lesson.date, Lesson.pair_number == lesson.pair_number)
         if lesson.schedule_entry_external_id is not None:
@@ -275,6 +270,16 @@ class JournalRepository:
 
         self._session.add(lesson)
         await self._session.flush()
+        await publish(
+            self._session,
+            LESSON_CREATED,
+            str(lesson.id),
+            {
+                "lesson_id": str(lesson.id),
+                "offering_id": str(lesson.offering_id),
+                "date": lesson.date.isoformat(),
+            },
+        )
 
     def update_lesson(self, lesson: Lesson, changes: dict[str, str]) -> None:
         """Сохранить правки в транзакции, которая блокирует занятие."""
@@ -387,12 +392,7 @@ class JournalRepository:
         current_etag = grade_etag(grade.id, grade.updated_at)
         if if_match != current_etag:
             raise ApiError(412, "precondition_failed", "Оценка была изменена", headers={"ETag": current_etag})
-        status = await self._session.scalar(
-            select(Statement.status)
-            .where(Statement.offering_id == offering_id, Statement.period_id == offering.period_id)
-            .order_by(Statement.version.desc())
-            .limit(1)
-        )
+        status = await read_statement_status(self._session, offering_id)
         require_writable_statement(status)
         scale = (
             await self._session.get(GradingScale, offering.grading_scale_id)
@@ -439,6 +439,17 @@ class JournalRepository:
                 created_at=next_version_time,
             )
         )
+        await publish(
+            self._session,
+            GRADE_UPDATED,
+            str(grade.id),
+            {
+                "grade_id": str(grade.id),
+                "before": before,
+                "after": {"value": value, "comment": new_comment},
+                "actor_id": str(actor_id),
+            },
+        )
         await self._session.flush()
         return grade
 
@@ -469,12 +480,7 @@ class JournalRepository:
             "teacher" in roles and actor_id == offering.teacher_id
         ):
             raise ApiError(403, "insufficient_scope", "Нет прав на дисциплину")
-        status = await self._session.scalar(
-            select(Statement.status)
-            .where(Statement.offering_id == offering_id, Statement.period_id == offering.period_id)
-            .order_by(Statement.version.desc())
-            .limit(1)
-        )
+        status = await read_statement_status(self._session, offering_id)
         require_writable_statement(status)
         now = datetime.now(UTC)
         lesson_date = None
@@ -501,7 +507,17 @@ class JournalRepository:
                 created_at=grade.updated_at,
             )
         )
-        # TODO(T13.1): добавить grade.updated в transactional outbox той же транзакции.
+        await publish(
+            self._session,
+            GRADE_UPDATED,
+            str(grade.id),
+            {
+                "grade_id": str(grade.id),
+                "before": before,
+                "after": {"deleted_at": now.isoformat(), "reason": reason},
+                "actor_id": str(actor_id),
+            },
+        )
         await self._session.flush()
 
     async def bulk_create_grades(
@@ -535,12 +551,7 @@ class JournalRepository:
                 for kind, identifier in (("offering", str(offering.id)), ("group", offering.group_id)):
                     if not await self._access.has_access(str(actor_id), kind, identifier, "write"):
                         raise ApiError(403, "insufficient_scope", "Нет доступа к дисциплине или группе")
-            latest_status = await self._session.scalar(
-                select(Statement.status)
-                .where(Statement.offering_id == offering_id, Statement.period_id == offering.period_id)
-                .order_by(Statement.version.desc())
-                .limit(1)
-            )
+            latest_status = await read_statement_status(self._session, offering_id)
             require_writable_statement(latest_status)
             record = None
             if key is not None:
@@ -685,6 +696,21 @@ class JournalRepository:
                             created_at=existing.updated_at,
                         )
                     )
+                    await publish(
+                        self._session,
+                        GRADE_UPDATED,
+                        str(existing.id),
+                        {
+                            "grade_id": str(existing.id),
+                            "before": before,
+                            "after": {
+                                "value": item.value,
+                                "weight": str(item.weight),
+                                "comment": item.comment,
+                            },
+                            "actor_id": str(actor_id),
+                        },
+                    )
                     result.applied += 1
                     result.updated += 1
                     continue
@@ -713,6 +739,16 @@ class JournalRepository:
                     created_at=now,
                 )
                 self._session.add_all([grade, audit])
+                await publish(
+                    self._session,
+                    GRADE_CREATED,
+                    str(grade_id),
+                    {
+                        "grade_id": str(grade_id),
+                        "student_id": str(item.student_id),
+                        "value": item.value,
+                    },
+                )
                 grades[grade_key] = grade
                 result.applied += 1
                 result.created += 1

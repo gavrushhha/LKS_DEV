@@ -173,3 +173,15 @@ async def test_explicit_lesson_fields_and_physical_delete(monkeypatch):
         "delete", entity, binding.target_id, {}
     )
     assert await _resolve(monkeypatch, event, binding, None) is None
+
+
+async def test_statement_preserves_external_identity_and_never_creates_master(monkeypatch):
+    """Отложить неизвестную привязку и не создавать ведомость при отсутствии мастера."""
+    guid = uuid4()
+    event = _event("statement", "update", source_guid=str(guid), number="42")
+    binding = Binding("externalStatement", guid, {}, {"number": "number"}, {})
+    with pytest.raises(BusError, match="локальное создание не разрешено"):
+        await _resolve(monkeypatch, event, binding, None)
+    event.payload["source_guid"] = str(uuid4())
+    with pytest.raises(BusError, match="внешней идентичностью"):
+        await _resolve(monkeypatch, event, binding, None)
