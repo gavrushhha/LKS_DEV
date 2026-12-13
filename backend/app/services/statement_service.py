@@ -194,6 +194,8 @@ class StatementService:
             await self._authorize(user, current, offering, write=True)
             if action == "close" and not set(user.roles) & {"methodist", "admin"}:
                 raise ApiError(403, "insufficient_scope", "Нет прав на закрытие ведомости")
+            if action == "close" and "admin" not in user.roles:
+                await self._require_office_grant(user, current, offering, "statement_close")
             if current.closed_at is not None or record.status == "closed":
                 if action == "close":
                     raise ApiError(409, "statement_already_closed", "Ведомость уже закрыта")
@@ -232,20 +234,8 @@ class StatementService:
             if "admin" not in user.roles:
                 if action in {"submit", "sign"} and not own_teacher:
                     office_action = "statement_" + action
-                elif action == "close":
-                    office_action = "statement_close"
             if office_action:
-                if "methodist" not in user.roles:
-                    raise ApiError(403, "insufficient_scope", "Нет полномочия учебного офиса")
-                scopes = [("offering", str(offering.id))] + [
-                    ("group", group)
-                    for group in sorted({offering.group_id} | {row.group_id for row in current.rows})
-                ]
-                for kind, identifier in scopes:
-                    if not await self._access.has_access(user.id, kind, identifier, office_action):
-                        raise ApiError(
-                            403, "insufficient_scope", "Нет отдельного полномочия УО в области ведомости"
-                        )
+                await self._require_office_grant(user, current, offering, office_action)
             decision = await self._policy.apply(
                 user, current.model_copy(deep=True), action, request.model_copy(deep=True)
             )
@@ -292,6 +282,19 @@ class StatementService:
                 action=action,
             )
             return statement_snapshot(saved)
+
+    async def _require_office_grant(
+        self, user: User, current: SourceStatement, offering: Offering, action: str
+    ) -> None:
+        """Проверить отдельное полномочие УО до ответа о текущем состоянии."""
+        if "methodist" not in user.roles:
+            raise ApiError(403, "insufficient_scope", "Нет полномочия учебного офиса")
+        scopes = [("offering", str(offering.id))] + [
+            ("group", group) for group in sorted({offering.group_id} | {row.group_id for row in current.rows})
+        ]
+        for kind, identifier in scopes:
+            if not await self._access.has_access(user.id, kind, identifier, action):
+                raise ApiError(403, "insufficient_scope", "Нет отдельного полномочия УО в области ведомости")
 
     async def revise(
         self,

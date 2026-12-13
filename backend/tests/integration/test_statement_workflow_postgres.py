@@ -18,6 +18,7 @@ from app.main import app
 from app.models.grading_scale import GradingScale
 from app.models.journal import Statement
 from app.models.statement_support import StatementEvent, StatementRevision
+from app.repositories.statement_repository import StatementRepository
 from app.services.statement_policy import StatementWorkflowPolicy
 
 rating_world, statements_api = _rating_world, _statements_api
@@ -396,6 +397,14 @@ async def test_reimport_historical_closed_does_not_close_reopened_period(stateme
     async with ctx.sessions() as session:
         record = await session.get(Statement, UUID(second["id"]))
         assert record.period_generation == 1
+        assert not await StatementRepository(session).period_closed(ctx.offering_id, ctx.period)
+        assert await read_statement_status(session, ctx.offering_id) == "draft"
+    ctx.source.snapshot.source_status = "newUnsupported"
+    ctx.source.snapshot.closed_at = datetime.now(UTC)
+    await prepare(ctx)
+    async with ctx.sessions() as session:
+        historical = await session.get(Statement, UUID(second["id"]))
+        assert historical.period_generation == 1
         assert not await StatementRepository(session).period_closed(ctx.offering_id, ctx.period)
         assert await read_statement_status(session, ctx.offering_id) == "draft"
     assert (await ctx.client.post(path + "/submit", json={"revision": 1})).status_code == 200
@@ -807,6 +816,15 @@ async def test_unknown_master_stage_keeps_pending_office_revision_blocked(statem
             path, json={"revision": 1, "rows": [{"source_slot_id": "10", "final_mark": "4"}]}
         )
     ).status_code == 503
+    record["closedate_p"] = datetime.now(UTC)
+    unknown_closed = await ctx.client.post(
+        "/api/v1/statements",
+        headers={"Idempotency-Key": str(uuid4())},
+        json={"source_guid": first["source_guid"], "revision": 1},
+    )
+    assert unknown_closed.status_code == 409
+    assert await state(ctx, first["id"]) == before
+    record["closedate_p"] = None
     record["source_status"] = "closed"
     stale = await ctx.client.post(
         "/api/v1/statements",
@@ -822,3 +840,192 @@ async def test_unknown_master_stage_keeps_pending_office_revision_blocked(statem
             path, json={"revision": 1, "rows": [{"source_slot_id": "10", "final_mark": "4"}]}
         )
     ).status_code == 200
+
+
+@pytest.mark.parametrize("target", ["readyClose", "closed"])
+@pytest.mark.parametrize("stage", ["draft", "formed", "signed"])
+async def test_integer_wire_rating_preserves_decimal_results(rating_world, tmp_path, target, stage):
+    from test_statement_t11_postgres import state
+
+    from app.models.journal import Attendance, Grade
+
+    ctx = rating_world.ctx
+    app.state.statement_policy = StatementWorkflowPolicy(AccessClient(ctx.provider))
+    async with ctx.sessions.begin() as session:
+        await session.execute(update(Grade).where(Grade.offering_id == ctx.offering_id).values(value="5"))
+        await session.execute(
+            update(Attendance).where(Attendance.lesson_id == rating_world.lessons[1]).values(status="present")
+        )
+    first = await prepare(ctx)
+    path = f"/api/v1/statements/{first['id']}"
+    assert (
+        await ctx.client.patch(
+            path, json={"revision": 1, "rows": [{"source_slot_id": "10", "final_points": 6}]}
+        )
+    ).status_code == 200
+    computed = await ctx.client.post(path + "/refresh-rating", json={"revision": 1})
+    assert computed.status_code == 200, computed.text
+    current = computed.json()
+    assert current["rows"][0]["current_rating"] == "6.0"
+    assert current["rows"][0]["total"] == "9.0"
+    if stage in {"formed", "signed"}:
+        current = (await ctx.client.post(path + "/submit", json={"revision": 1})).json()
+    if stage == "signed":
+        current = (await ctx.client.post(path + "/sign", json={"revision": 1})).json()
+    before = await state(ctx, first["id"])
+    wire, _, _ = await _install_reader(
+        ctx,
+        tmp_path,
+        current,
+        target,
+        fixed_at=datetime.fromisoformat(current["fixed_at"]) if current["fixed_at"] else datetime.now(UTC),
+    )
+    wire["slots"][0]["ratings"][0]["rating"] = "600"
+    imported = await prepare(ctx)
+    assert imported["rows"] == current["rows"]
+    async with ctx.sessions() as session:
+        saved = await session.get(Statement, UUID(first["id"]))
+        assert saved.status == ("signed" if target == "readyClose" else "closed")
+    after = await state(ctx, first["id"])
+    assert after[1][1:] == before[1][1:]
+    repeated = await prepare(ctx)
+    assert repeated["workflow_revision"] == imported["workflow_revision"]
+    assert repeated["rows"] == current["rows"]
+    assert (await state(ctx, first["id"]))[1] == after[1]
+    denied = await ctx.client.patch(
+        path, json={"revision": 1, "rows": [{"source_slot_id": "10", "final_points": 0}]}
+    )
+    assert denied.status_code == 403
+    for rating in ["601", None]:
+        wire["slots"][0]["ratings"][0]["rating"] = rating
+        baseline = await state(ctx, first["id"])
+        conflict = await ctx.client.post(
+            "/api/v1/statements",
+            headers={"Idempotency-Key": str(uuid4())},
+            json={"source_guid": first["source_guid"], "revision": 1},
+        )
+        assert conflict.status_code == 409, conflict.text
+        assert await state(ctx, first["id"]) == baseline
+
+
+@pytest.mark.parametrize("source_status", ["newUnsupported", "noMark"])
+@pytest.mark.parametrize("local_pending", [False, True])
+async def test_observed_closing_date_blocks_neighbor_draft(statements_api, source_status, local_pending):
+    from test_statement_t11_postgres import state
+
+    ctx = statements_api
+    app.state.statement_policy = StatementWorkflowPolicy(AccessClient(ctx.provider))
+    first = await prepare(ctx)
+    original = ctx.source.snapshot.model_copy(deep=True)
+    path = f"/api/v1/statements/{first['id']}"
+    if local_pending:
+        first = (
+            await ctx.client.patch(
+                path, json={"revision": 1, "rows": [{"source_slot_id": "10", "final_mark": "4"}]}
+            )
+        ).json()
+        original.rows[0].final_mark = "4"
+    ctx.source.snapshot = original.model_copy(update={"source_guid": uuid4()}, deep=True)
+    peer = await prepare(ctx)
+    ctx.source.snapshot = original.model_copy(
+        update={"source_status": source_status, "closed_at": datetime.now(UTC)}, deep=True
+    )
+    before = await state(ctx, first["id"])
+    imported = await prepare(ctx)
+    assert imported["closed_at"] is not None and imported["rows"] == first["rows"]
+    async with ctx.sessions() as session:
+        repo = StatementRepository(session)
+        assert await repo.period_closed(ctx.offering_id, ctx.period)
+    after = await state(ctx, first["id"])
+    assert after[1][1:] == before[1][1:]
+    for method, suffix, body in [
+        ("PATCH", "", {"revision": 1, "rows": [{"source_slot_id": "10", "final_mark": "4"}]}),
+        ("POST", "/refresh-rating", {"revision": 1}),
+    ]:
+        refused = await ctx.client.request(method, f"/api/v1/statements/{peer['id']}" + suffix, json=body)
+        assert refused.status_code == 403 and refused.json()["code"] == "statement_closed"
+    assert await state(ctx, first["id"]) == after
+    ctx.source.snapshot.closed_at = None
+    if source_status == "newUnsupported":
+        repeated = await prepare(ctx)
+        assert repeated["closed_at"] == imported["closed_at"]
+        assert repeated["workflow_revision"] == imported["workflow_revision"]
+        assert (await state(ctx, first["id"]))[1] == after[1]
+    else:
+        refused = await ctx.client.post(
+            "/api/v1/statements",
+            headers={"Idempotency-Key": str(uuid4())},
+            json={"source_guid": first["source_guid"], "revision": 1},
+        )
+        assert refused.status_code == 409
+        assert await state(ctx, first["id"]) == after
+
+
+@pytest.mark.parametrize("field,stage", [("fixed_at", "formed"), ("signed_at", "signed")])
+@pytest.mark.parametrize("local_pending", [False, True])
+async def test_unknown_stage_preserves_observed_stronger_dates(statements_api, field, stage, local_pending):
+    from test_statement_t11_postgres import state
+
+    ctx = statements_api
+    app.state.statement_policy = StatementWorkflowPolicy(AccessClient(ctx.provider))
+    first = await prepare(ctx)
+    if local_pending:
+        assert (
+            await ctx.client.patch(
+                f"/api/v1/statements/{first['id']}",
+                json={"revision": 1, "rows": [{"source_slot_id": "10", "final_mark": "5"}]},
+            )
+        ).status_code == 200
+    ctx.source.snapshot = ctx.source.snapshot.model_copy(
+        update={
+            "source_status": "newUnsupported",
+            field: datetime.now(UTC),
+            "signature_observed": field == "signed_at",
+        }
+    )
+    before = await state(ctx, first["id"])
+    imported = await prepare(ctx)
+    assert imported[field] is not None and imported["rows"] == first["rows"]
+    async with ctx.sessions() as session:
+        record = await session.get(Statement, UUID(first["id"]))
+        assert record.status == stage
+    assert (await state(ctx, first["id"]))[1][1:] == before[1][1:]
+    ctx.source.snapshot = ctx.source.snapshot.model_copy(update={field: None, "signature_observed": False})
+    repeated = await prepare(ctx)
+    assert repeated[field] == imported[field]
+
+
+@pytest.mark.parametrize(
+    "decision,expected", [("offering", 403), ("group", 403), ("unavailable", 503), ("allow", 409)]
+)
+async def test_methodist_repeat_close_requires_current_special_grant(statements_api, decision, expected):
+    from test_statement_t11_postgres import state
+
+    ctx = statements_api
+    ctx.source.snapshot.closed_at = datetime.now(UTC)
+    first = await prepare(ctx)
+    before = await state(ctx, first["id"])
+    ctx.user["current"] = User(str(ctx.outsider), "test", ("methodist",))
+
+    async def grant(user, resource, identifier, action):
+        if action == "statement_close":
+            if decision == "unavailable":
+                raise OSError("synthetic_access_failure")
+            return resource != decision
+        return True
+
+    ctx.provider.has_access.reset_mock()
+    ctx.provider.has_access.side_effect = grant
+    response = await ctx.client.post(f"/api/v1/statements/{first['id']}/close", json={"revision": 1})
+    assert response.status_code == expected, response.text
+    assert (
+        response.json()["code"]
+        == {403: "insufficient_scope", 503: "access_unavailable", 409: "statement_already_closed"}[expected]
+    )
+    calls = [
+        call.args for call in ctx.provider.has_access.await_args_list if call.args[3] == "statement_close"
+    ]
+    assert calls and calls[0][1] == "offering"
+    if decision in {"group", "allow"}:
+        assert [call[1] for call in calls] == ["offering", "group"]
+    assert await state(ctx, first["id"]) == before

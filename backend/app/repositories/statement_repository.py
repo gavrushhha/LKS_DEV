@@ -1,6 +1,7 @@
 """Транзакционное хранение проекций ведомостей и их событий."""
 
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from uuid import UUID, uuid4
 
 from sqlalchemy import ColumnElement, and_, cast, false, func, or_, select, text, true
@@ -52,6 +53,16 @@ def statement_snapshot(record: Statement) -> StatementResponse:
             "imported_at": record.imported_at,
         }
     )
+
+
+def _same_decimal(left: str | None, right: str | None) -> bool:
+    if left is None or right is None:
+        return left is right
+    try:
+        first, second = Decimal(left), Decimal(right)
+    except InvalidOperation:
+        return False
+    return first.is_finite() and second.is_finite() and first == second
 
 
 class StatementRepository:
@@ -284,14 +295,50 @@ class StatementRepository:
             # Неподдержанный код блокирует запись независимо от совпадения результатов.
             # Неподтверждённые поля источника не заменяют локальные данные.
             source_unknown_status = snapshot.source_status
+            incoming = snapshot
+            incoming_stage = statement_state(
+                incoming.source_status,
+                fixed_at=incoming.fixed_at,
+                signed_at=incoming.signed_at if incoming.signature_observed else None,
+                signature_stub=incoming.signature_stub if incoming.signature_observed else False,
+                closed_at=incoming.closed_at,
+            )
+            if (
+                record.local_pending
+                and record.pending_workflow_action in {"return", "annul", "reopen"}
+                and incoming_stage in {"formed", "signed", "closed"}
+            ):
+                raise ApiError(409, "statement_sync_conflict", "Источник ещё не подтвердил новую редакцию УО")
             previous = statement_snapshot(record)
             snapshot = SourceStatement.model_validate(previous.model_dump(exclude={"id", "imported_at"}))
             snapshot = snapshot.model_copy(
                 update={
                     "source_status": source_unknown_status,
-                    "workflow_state": record.status
-                    if record.status in {"formed", "signed", "closed"}
-                    else None,
+                    "fixed_at": previous.fixed_at or incoming.fixed_at,
+                    "closed_at": previous.closed_at or incoming.closed_at,
+                    "signed_at": previous.signed_at
+                    or (incoming.signed_at if incoming.signature_observed else None),
+                    "signed_by": previous.signed_by
+                    or (incoming.signed_by if incoming.signature_observed else None),
+                    "signature_stub": previous.signature_stub
+                    or (incoming.signature_stub if incoming.signature_observed else False),
+                    "signature_observed": incoming.signature_observed,
+                    "source_signature_confirmed": previous.source_signature_confirmed
+                    or incoming.source_signature_confirmed,
+                    "workflow_state": record.workflow_state
+                    or (
+                        record.status
+                        if record.status in {"formed", "signed", "closed"}
+                        and statement_state(
+                            "unobserved",
+                            fixed_at=previous.fixed_at,
+                            signed_at=previous.signed_at,
+                            signature_stub=previous.signature_stub,
+                            closed_at=previous.closed_at,
+                        )
+                        != record.status
+                        else None
+                    ),
                 }
             )
         was_closed = record is not None and (record.closed_at is not None or record.status == "closed")
@@ -326,6 +373,14 @@ class StatementRepository:
                 old = previous_rows.get(row.source_slot_id)
                 update: dict[str, object] = {}
                 if old is not None:
+                    # Источник и расчёт могут по-разному записывать одно десятичное число.
+                    row = row.model_copy(
+                        update={
+                            field: getattr(old, field)
+                            for field in ("current_rating", "total")
+                            if _same_decimal(getattr(row, field), getattr(old, field))
+                        }
+                    )
                     observed = (
                         "source_slot_id",
                         "student_id",

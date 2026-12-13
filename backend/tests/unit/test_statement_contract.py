@@ -46,3 +46,24 @@ async def test_statements_require_authentication_before_data(client, path):
     response = await client.get(path)
     assert response.status_code == 401 and response.json()["code"] == "unauthorized"
     assert response.headers["content-type"].startswith("application/problem+json")
+
+
+@pytest.mark.parametrize(
+    "left,right,equal",
+    [
+        ("6", "6.0", True),
+        ("0", "0.000", True),
+        ("6.000000000000000001", "6.0000000000000000010", True),
+        ("6", "6.01", False),
+        ("0", None, False),
+        (None, "0", False),
+        (None, None, True),
+        ("NaN", "NaN", False),
+        ("Infinity", "Infinity", False),
+        ("value", "value", False),
+    ],
+)
+def test_rating_decimal_equivalence_preserves_null_and_precision(left, right, equal):
+    from app.repositories.statement_repository import _same_decimal
+
+    assert _same_decimal(left, right) is equal
