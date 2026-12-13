@@ -263,6 +263,43 @@ class StatementRepository:
             raise ApiError(503, "idempotency_unavailable", "Результат подготовки ведомости недоступен")
         return record, reserved is not None
 
+    async def _office_confirmation(self, record: Statement, incoming: SourceStatement) -> bool:
+        """Сверить исходные даты новой редакции до объединения с локальными реквизитами."""
+        stage = statement_state(
+            incoming.source_status,
+            fixed_at=incoming.fixed_at,
+            signed_at=incoming.signed_at if incoming.signature_observed else None,
+            signature_stub=incoming.signature_stub if incoming.signature_observed else False,
+            closed_at=incoming.closed_at,
+        )
+        if stage not in {"formed", "signed", "closed"}:
+            return False
+        archived = await self.session.scalar(
+            select(StatementRevision)
+            .where(
+                StatementRevision.statement_id == record.id,
+                StatementRevision.action.in_({"return", "annul", "reopen"}),
+            )
+            .order_by(StatementRevision.revision.desc())
+            .limit(1)
+        )
+        if archived is None:
+            return False
+        previous = StatementResponse.model_validate(archived.snapshot)
+        if (
+            incoming.fixed_at is None
+            or incoming.fixed_at == previous.fixed_at
+            or (record.fixed_at is not None and incoming.fixed_at != record.fixed_at)
+            or (
+                incoming.closed_at is not None
+                and (incoming.closed_at == previous.closed_at or incoming.closed_at < incoming.fixed_at)
+            )
+        ):
+            raise ApiError(
+                409, "statement_sync_conflict", "Источник не подтвердил реквизиты новой редакции УО"
+            )
+        return True
+
     async def save(
         self,
         snapshot: SourceStatement,
@@ -281,6 +318,9 @@ class StatementRepository:
             select(Statement).where(Statement.source_guid == snapshot.source_guid).with_for_update()
         )
         before = statement_snapshot(record).model_dump(mode="json") if record else None
+        office_confirmation = (
+            await self._office_confirmation(record, snapshot) if imported and record is not None else False
+        )
         if imported and record is not None:
             snapshot = snapshot.model_copy(
                 update={field: getattr(record, field) for field in snapshot.unobserved_fields}
@@ -307,6 +347,7 @@ class StatementRepository:
                 record.local_pending
                 and record.pending_workflow_action in {"return", "annul", "reopen"}
                 and incoming_stage in {"formed", "signed", "closed"}
+                and not office_confirmation
             ):
                 raise ApiError(409, "statement_sync_conflict", "Источник ещё не подтвердил новую редакцию УО")
             previous = statement_snapshot(record)
@@ -439,6 +480,7 @@ class StatementRepository:
                     record.pending_workflow_action in {"return", "annul", "reopen"}
                     and wire_stage != "draft"
                     and snapshot.source_status in SOURCE_STATES
+                    and not office_confirmation
                 ):
                     raise ApiError(
                         409, "statement_sync_conflict", "Источник ещё не подтвердил новую редакцию УО"
@@ -588,16 +630,11 @@ class StatementRepository:
             and (snapshot.source_status not in SOURCE_STATES or wire_state != accepted_stage)
         )
         if not imported:
-            if (
-                snapshot.workflow_state != "draft"
-                or record.pending_workflow_action not in {"return", "annul", "reopen"}
-                or action
-                in {
-                    "return",
-                    "annul",
-                    "reopen",
-                }
-            ):
+            if record.pending_workflow_action not in {"return", "annul", "reopen"} or action in {
+                "return",
+                "annul",
+                "reopen",
+            }:
                 record.pending_workflow_action = action
         elif not record.local_pending:
             record.pending_workflow_action = None

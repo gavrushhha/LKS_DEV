@@ -148,7 +148,7 @@ class StatementMutation(BaseModel):
     values: dict[str, str | None] = Field(default_factory=dict, max_length=1000)
     rows: list[StatementRowChange] = Field(default_factory=list, max_length=10000)
     workflow_revision: int | None = Field(default=None, ge=1, strict=True)
-    reason: str | None = Field(default=None, max_length=1000)
+    reason: str | None = Field(default=None, max_length=1000, pattern=r"^[^\u0000]*$")
 
 
 StatementRevisionAction = Literal["return", "annul", "reopen"]
@@ -189,7 +189,7 @@ class StatementExportRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     format: Literal["pdf", "xlsx"]
-    workflow_revision: int | None = Field(default=None, ge=1, strict=True)
+    workflow_revision: int | None = Field(default=None, ge=1, le=2147483647, strict=True)
 
 
 class StatementFileResponse(BaseModel):

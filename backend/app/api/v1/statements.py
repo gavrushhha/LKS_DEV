@@ -3,7 +3,7 @@
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Query, Security
+from fastapi import APIRouter, Depends, Header, Path, Query, Security
 from fastapi.security import APIKeyQuery
 from starlette.responses import Response
 
@@ -43,7 +43,7 @@ router = APIRouter(prefix="/statements", tags=["Statements"], responses=_ERRORS)
 async def list_statements(
     user: CurrentUser,
     service: StatementServiceDep,
-    source_status: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
+    source_status: Annotated[str | None, Query(min_length=1, max_length=64, pattern=r"^[^\u0000]*$")] = None,
     cursor: UUID | None = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> StatementPage:
@@ -225,7 +225,10 @@ async def list_statement_versions(
     summary="Получить архивную редакцию ведомости",
 )
 async def get_statement_version(
-    statement_id: UUID, revision: int, user: CurrentUser, service: StatementServiceDep
+    statement_id: UUID,
+    revision: Annotated[int, Path(ge=1, le=2147483647)],
+    user: CurrentUser,
+    service: StatementServiceDep,
 ) -> StatementResponse:
     """Прочитать точный снимок без изменения текущей редакции."""
     return await service.version(user, statement_id, revision)
@@ -243,7 +246,10 @@ async def get_statement_version(
     summary="Выгрузить архивную редакцию PDF",
 )
 async def download_statement_version_pdf(
-    statement_id: UUID, revision: int, user: CurrentUser, service: StatementServiceDep
+    statement_id: UUID,
+    revision: Annotated[int, Path(ge=1, le=2147483647)],
+    user: CurrentUser,
+    service: StatementServiceDep,
 ) -> Response:
     """Проверить область архивного снимка при каждой бинарной выдаче."""
     return Response(
@@ -265,7 +271,10 @@ async def download_statement_version_pdf(
     summary="Выгрузить архивную редакцию Excel",
 )
 async def download_statement_version_excel(
-    statement_id: UUID, revision: int, user: CurrentUser, service: StatementServiceDep
+    statement_id: UUID,
+    revision: Annotated[int, Path(ge=1, le=2147483647)],
+    user: CurrentUser,
+    service: StatementServiceDep,
 ) -> Response:
     """Проверить область архивного снимка перед выгрузкой таблицы."""
     return Response(

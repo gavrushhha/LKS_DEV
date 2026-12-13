@@ -1029,3 +1029,218 @@ async def test_methodist_repeat_close_requires_current_special_grant(statements_
     if decision in {"group", "allow"}:
         assert [call[1] for call in calls] == ["offering", "group"]
     assert await state(ctx, first["id"]) == before
+
+
+@pytest.mark.parametrize("stage", ["formed", "signed"])
+async def test_reopened_revision_rejects_stale_closure_after_new_fixation(statements_api, stage):
+    from datetime import timedelta
+
+    from sqlalchemy import func
+    from test_statement_t11_postgres import state
+
+    from app.models.statement_support import StatementImportRequest
+
+    ctx = statements_api
+    app.state.statement_policy = StatementWorkflowPolicy(AccessClient(ctx.provider))
+    now = datetime.now(UTC)
+    old = ctx.source.snapshot.model_copy(
+        update={
+            "source_status": "closed",
+            "fixed_at": now - timedelta(days=7),
+            "closed_at": now - timedelta(days=5),
+        },
+        deep=True,
+    )
+    ctx.source.snapshot = old
+    first = await prepare(ctx)
+    ctx.source.snapshot = old.model_copy(
+        update={"source_guid": uuid4(), "source_status": "draft", "fixed_at": None, "closed_at": None},
+        deep=True,
+    )
+    peer = await prepare(ctx)
+    ctx.user["current"] = User(str(ctx.actor), "test", ("admin",))
+    path = f"/api/v1/statements/{first['id']}"
+    reopened = await ctx.client.post(
+        path + "/reopen",
+        json={
+            "revision": 1,
+            "workflow_revision": first["workflow_revision"],
+            "reason": "Открытие новой редакции периода",
+        },
+    )
+    assert reopened.status_code == 200, reopened.text
+    submitted = await ctx.client.post(path + "/submit", json={"revision": 1})
+    assert submitted.status_code == 200, submitted.text
+    local = submitted.json()
+    if stage == "signed":
+        signed = await ctx.client.post(path + "/sign", json={"revision": 1})
+        assert signed.status_code == 200, signed.text
+        local = signed.json()
+
+    async def snapshot_state():
+        async with ctx.sessions() as session:
+            row = await session.get(Statement, UUID(first["id"]))
+            extra = (
+                row.period_generation,
+                row.local_pending,
+                row.pending_workflow_action,
+                await session.scalar(select(func.count()).select_from(StatementRevision)),
+                await session.scalar(select(func.count()).select_from(StatementImportRequest)),
+                await StatementRepository(session).generation(ctx.offering_id, ctx.period),
+                await StatementRepository(session).period_closed(ctx.offering_id, ctx.period),
+            )
+        return await state(ctx, first["id"]), extra
+
+    baseline = await snapshot_state()
+    assert baseline[1][0] == 2 and baseline[1][2] == "reopen" and baseline[1][-1] is False
+    for status in ["closed", "newUnsupported"]:
+        ctx.source.snapshot = old.model_copy(update={"source_status": status}, deep=True)
+        denied = await ctx.client.post(
+            "/api/v1/statements",
+            headers={"Idempotency-Key": str(uuid4())},
+            json={"source_guid": first["source_guid"], "revision": 1},
+        )
+        assert denied.status_code == 409, denied.text
+        assert await snapshot_state() == baseline
+    editable = await ctx.client.patch(
+        f"/api/v1/statements/{peer['id']}",
+        json={"revision": 1, "rows": [{"source_slot_id": "10", "final_mark": "4"}]},
+    )
+    assert editable.status_code == 200, editable.text
+    fixed_at = datetime.fromisoformat(local["fixed_at"])
+    ctx.source.snapshot = old.model_copy(
+        update={"source_status": "fixDocument", "fixed_at": fixed_at, "closed_at": None}, deep=True
+    )
+    confirmation = await prepare(ctx)
+    assert confirmation["fixed_at"] == local["fixed_at"] and confirmation["rows"] == local["rows"]
+    if stage == "signed":
+        ctx.source.snapshot = ctx.source.snapshot.model_copy(
+            update={"source_status": "readyClose", "source_signature_confirmed": True}
+        )
+        await prepare(ctx)
+    async with ctx.sessions() as session:
+        row = await session.get(Statement, UUID(first["id"]))
+        assert row.local_pending is False and row.pending_workflow_action is None
+    acknowledged = await snapshot_state()
+    for status in ["closed", "newUnsupported"]:
+        ctx.source.snapshot = old.model_copy(update={"source_status": status}, deep=True)
+        denied = await ctx.client.post(
+            "/api/v1/statements",
+            headers={"Idempotency-Key": str(uuid4())},
+            json={"source_guid": first["source_guid"], "revision": 1},
+        )
+        assert denied.status_code == 409 and await snapshot_state() == acknowledged
+    assert (
+        await ctx.client.patch(
+            f"/api/v1/statements/{peer['id']}",
+            json={"revision": 1, "rows": [{"source_slot_id": "10", "final_mark": "5"}]},
+        )
+    ).status_code == 200
+    before_closing = await snapshot_state()
+    ctx.source.snapshot = old.model_copy(
+        update={
+            "source_status": "closed",
+            "fixed_at": fixed_at,
+            "closed_at": datetime.now(UTC),
+            "source_signature_confirmed": True,
+        },
+        deep=True,
+    )
+    closed = await prepare(ctx)
+    assert closed["rows"] == local["rows"] and closed["closed_at"] is not None
+    async with ctx.sessions() as session:
+        assert await StatementRepository(session).period_closed(ctx.offering_id, ctx.period)
+        assert (await session.get(Statement, UUID(first["id"]))).period_generation == 2
+    blocked = await ctx.client.patch(
+        f"/api/v1/statements/{peer['id']}",
+        json={"revision": 1, "rows": [{"source_slot_id": "10", "final_mark": "4"}]},
+    )
+    assert blocked.status_code == 403 and blocked.json()["code"] == "statement_closed"
+    after = await snapshot_state()
+    assert after[0][1][1:] == before_closing[0][1][1:]
+
+
+async def test_statement_nul_inputs_fail_before_sql_and_without_side_effects(statements_api):
+    from sqlalchemy import event
+    from test_statement_t11_postgres import state
+
+    ctx = statements_api
+    app.state.statement_policy = StatementWorkflowPolicy(AccessClient(ctx.provider))
+    first = await prepare(ctx)
+    before = await state(ctx, first["id"])
+    captured = []
+
+    def capture(conn, cursor, sql, parameters, context, executemany):
+        captured.append(sql)
+
+    event.listen(ctx.engine.sync_engine, "before_cursor_execute", capture)
+    try:
+        responses = [await ctx.client.get("/api/v1/statements", params={"source_status": "a\x00b"})]
+        path = f"/api/v1/statements/{first['id']}"
+        for method, suffix in [
+            ("PATCH", ""),
+            ("POST", "/submit"),
+            ("POST", "/sign"),
+            ("POST", "/close"),
+            ("POST", "/refresh-rating"),
+        ]:
+            responses.append(
+                await ctx.client.request(method, path + suffix, json={"revision": 1, "reason": "a\x00b"})
+            )
+        assert all(r.status_code == 400 and r.json()["code"] == "validation_error" for r in responses)
+        assert captured == []
+    finally:
+        event.remove(ctx.engine.sync_engine, "before_cursor_execute", capture)
+    assert await state(ctx, first["id"]) == before
+    assert (await ctx.client.get("/api/v1/statements")).status_code == 200
+    assert (await ctx.client.post(path + "/submit", json={"revision": 1})).status_code == 200
+
+
+@pytest.mark.parametrize("revision", [-2147483649, -1, 0, 2147483648, 10**100, 2147483647, 1])
+async def test_archive_revision_boundaries_with_working_files(statements_api, tmp_path, revision):
+    from sqlalchemy import func
+    from test_statement_t11_postgres import state
+
+    from app.models.statement_support import StatementFile
+
+    ctx = statements_api
+    app.state.statement_files = LocalStatementFiles(tmp_path / "archive-files")
+    app.state.statement_policy = StatementWorkflowPolicy(AccessClient(ctx.provider))
+    first = await prepare(ctx)
+    path = f"/api/v1/statements/{first['id']}"
+    assert (
+        await ctx.client.patch(
+            path, json={"revision": 1, "rows": [{"source_slot_id": "10", "final_mark": "4"}]}
+        )
+    ).status_code == 200
+    before = await state(ctx, first["id"])
+    expected = 400 if not 1 <= revision <= 2147483647 else (200 if revision == 1 else 404)
+    for suffix in ["", "/pdf", "/excel"]:
+        response = await ctx.client.get(path + f"/versions/{revision}" + suffix)
+        assert response.status_code == expected, response.text
+        if expected in {400, 404}:
+            assert response.json()["code"] == (
+                "validation_error" if expected == 400 else "statement_version_not_found"
+            )
+        elif suffix:
+            assert response.content.startswith(b"%PDF-" if suffix == "/pdf" else b"PK")
+        else:
+            assert response.json()["rows"] == first["rows"]
+    for extension in ["pdf", "xlsx"]:
+        response = await ctx.client.post(
+            path + "/exports", json={"format": extension, "workflow_revision": revision}
+        )
+        assert response.status_code == (201 if expected == 200 else expected), response.text
+        if expected in {400, 404}:
+            assert response.json()["code"] == (
+                "validation_error" if expected == 400 else "statement_version_not_found"
+            )
+        else:
+            exported = await ctx.client.get(response.json()["download_url"])
+            assert exported.status_code == 200 and exported.content.startswith(
+                b"%PDF-" if extension == "pdf" else b"PK"
+            )
+    assert await state(ctx, first["id"]) == before
+    async with ctx.sessions() as session:
+        count = await session.scalar(select(func.count()).select_from(StatementFile))
+        assert count == (2 if expected == 200 else 0)
