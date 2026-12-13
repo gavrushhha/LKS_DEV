@@ -31,6 +31,7 @@ def statement_snapshot(record: Statement) -> StatementResponse:
         {
             "id": record.id,
             "source_guid": record.source_guid,
+            "source_identity_hash": record.source_identity_hash,
             "offering_id": record.offering_id,
             "period_id": record.period_id,
             "kind": record.kind,
@@ -103,7 +104,8 @@ class StatementRepository:
                 StatementRevision(
                     statement_id=record.id,
                     revision=record.workflow_revision,
-                    snapshot=statement_snapshot(record).model_dump(mode="json"),
+                    snapshot=statement_snapshot(record).model_dump(mode="json")
+                    | {"source_identity_hash": record.source_identity_hash},
                     actor_id=actor,
                     reason=reason,
                     action=action,
@@ -333,6 +335,23 @@ class StatementRepository:
             select(Statement).where(Statement.source_guid == snapshot.source_guid).with_for_update()
         )
         before = statement_snapshot(record).model_dump(mode="json") if record else None
+        previous_identity = record.source_identity_hash if record else None
+        if imported and record is not None:
+            if snapshot.source_identity_hash is None:
+                snapshot = snapshot.model_copy(update={"source_identity_hash": previous_identity})
+            elif (
+                previous_identity is not None
+                and previous_identity != snapshot.source_identity_hash
+                and (
+                    record.local_pending
+                    or record.status in {"formed", "signed", "closed"}
+                    or record.fixed_at is not None
+                    or record.signed_at is not None
+                    or record.closed_at is not None
+                    or record.signature_stub
+                )
+            ):
+                raise ApiError(409, "statement_sync_conflict", "Подтверждённая привязка редакции изменилась")
         office_confirmation = (
             await self._office_confirmation(record, snapshot) if imported and record is not None else False
         )
@@ -366,7 +385,10 @@ class StatementRepository:
             ):
                 raise ApiError(409, "statement_sync_conflict", "Источник ещё не подтвердил новую редакцию УО")
             previous = statement_snapshot(record)
-            snapshot = SourceStatement.model_validate(previous.model_dump(exclude={"id", "imported_at"}))
+            snapshot = SourceStatement.model_validate(
+                previous.model_dump(exclude={"id", "imported_at"})
+                | {"source_identity_hash": previous.source_identity_hash}
+            )
             snapshot = snapshot.model_copy(
                 update={
                     "source_status": source_unknown_status,
@@ -621,7 +643,10 @@ class StatementRepository:
         if before is not None:
             snapshot = snapshot.model_copy(update={"workflow_revision": record.workflow_revision})
             comparable = {key: value for key, value in before.items() if key not in {"id", "imported_at"}}
-            changed = comparable != snapshot.model_dump(mode="json")
+            changed = (
+                comparable != snapshot.model_dump(mode="json")
+                or previous_identity != snapshot.source_identity_hash
+            )
             if not imported or changed:
                 await self.archive(record, actor, action if not imported else "imported", reason)
                 snapshot = snapshot.model_copy(update={"workflow_revision": record.workflow_revision + 1})
@@ -658,6 +683,7 @@ class StatementRepository:
                 record.period_generation = await self.generation(snapshot.offering_id, snapshot.period_id)
         for key, value in snapshot.model_dump(exclude={"rows"}).items():
             setattr(record, key, value)
+        record.source_identity_hash = snapshot.source_identity_hash
         record.rows = [row.model_dump(mode="json") for row in snapshot.rows]
         # status нужен прежнему контуру запрета правок; исходный статус хранится отдельно.
         record.status = statement_state(

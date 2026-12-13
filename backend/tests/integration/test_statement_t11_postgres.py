@@ -211,6 +211,26 @@ async def rating_world(statements_api, tmp_path, monkeypatch, request):
                 }
             },
         }
+    from copy import deepcopy
+
+    from app.domain.statement_identity import statement_identity_digest
+
+    ctx.import_identity = deepcopy(manifest)
+    ctx.source.snapshot.source_identity_hash = statement_identity_digest(
+        ctx.source.snapshot.source_guid,
+        1,
+        UUID(manifest["source_journal_guid"]),
+        UUID(manifest["source_period_guid"]),
+        {
+            slot: (
+                UUID(row["student_id"]),
+                row["group_id"],
+                row["source_wpe_id"],
+                UUID(row["source_wpe_guid"]),
+            )
+            for slot, row in manifest["slots"].items()
+        },
+    )
     file = tmp_path / "rating.json"
     file.write_text(json.dumps({str(ctx.source.snapshot.source_guid): manifest}), encoding="utf-8")
     app.state.statement_rating = TandemStatementRating(str(file))
@@ -1157,3 +1177,113 @@ async def test_reimport_keeps_stage_progression_and_confirmed_closure(statements
         record = await session.get(Statement, UUID(first["id"]))
         assert record.status == ("closed" if dated else target)
     assert (after["closed_at"] is not None) is dated
+
+
+@pytest.mark.parametrize("mismatch", [None, "journal", "wpe_id", "wpe_guid", "period"])
+async def test_imported_slot_proof_controls_http_and_cli_calculation(
+    rating_world, tmp_path, monkeypatch, capsys, mismatch
+):
+    import os
+    import sys
+    from copy import deepcopy
+
+    from pydantic import SecretStr
+    from test_statement_workflow_postgres import _install_reader, _master_boundary_state
+
+    from app.core.config import settings
+    from app.integrations.access import AccessClient
+    from app.services.statement_policy import StatementWorkflowPolicy
+    from scripts import check_statement_bindings
+
+    w, ctx = rating_world, rating_world.ctx
+    app.state.statement_policy = StatementWorkflowPolicy(AccessClient(ctx.provider))
+    if mismatch == "journal":
+        ctx.import_identity["source_journal_guid"] = str(uuid4())
+    elif mismatch == "period":
+        ctx.import_identity["source_period_guid"] = str(uuid4())
+    elif mismatch == "wpe_id":
+        slot = ctx.import_identity["slots"]["10"]
+        slot["source_wpe_id"] = str(int(slot["source_wpe_id"]) + 1)
+    elif mismatch == "wpe_guid":
+        ctx.import_identity["slots"]["10"]["source_wpe_guid"] = str(uuid4())
+    current = ctx.source.snapshot.model_dump(mode="json")
+    current["rows"][0]["final_points"] = 6
+    _, source_binding, source_file = await _install_reader(ctx, tmp_path, current, "noMark")
+    original_binding = deepcopy(source_binding)
+    transport = app.state.statement_source._client
+    transport.close = AsyncMock()
+    imported = await prepare(ctx)
+    path = f"/api/v1/statements/{imported['id']}"
+    async with ctx.sessions() as session:
+        proof = (await session.get(Statement, UUID(imported["id"]))).source_identity_hash
+        assert proof is not None and len(proof) == 64
+    assert "source_identity_hash" not in imported
+    card = await ctx.client.get(path)
+    assert card.status_code == 200 and proof not in card.text
+    changed = await ctx.client.patch(
+        path, json={"revision": 1, "rows": [{"source_slot_id": "10", "final_points": 6}]}
+    )
+    assert changed.status_code == 200, changed.text
+    async with ctx.sessions() as session:
+        record = await session.get(Statement, UUID(imported["id"]))
+        assert record.source_identity_hash == proof
+    archive = await ctx.client.get(path + "/versions/1")
+    assert archive.status_code == 200 and proof not in archive.text
+    # Редактирование карты после импорта не изменяет сохранённое доказательство.
+    source_binding["source_journal_guid"] = w.manifest["source_journal_guid"]
+    source_binding["source_period_guid"] = w.manifest["source_period_guid"]
+    source_binding["source_slots"]["10"].update(
+        wpe_id=w.manifest["slots"]["10"]["source_wpe_id"],
+        wpe_guid=w.manifest["slots"]["10"]["source_wpe_guid"],
+    )
+    source_file.write_text(json.dumps({imported["source_guid"]: source_binding}), encoding="utf-8")
+    before = await _master_boundary_state(ctx)
+    refreshed = await ctx.client.post(path + "/refresh-rating", json={"revision": 1})
+    if mismatch:
+        assert (
+            refreshed.status_code == 503
+            and refreshed.json()["code"] == "statement_rating_mapping_inconsistent"
+        )
+        assert await _master_boundary_state(ctx) == before
+    else:
+        assert refreshed.status_code == 200, refreshed.text
+        assert refreshed.json()["rows"][0]["calculation_state"] == "calculated"
+        assert "source_identity_hash" not in refreshed.json()
+    async with ctx.sessions() as session:
+        assert (await session.get(Statement, UUID(imported["id"]))).source_identity_hash == proof
+    source_file.write_text(json.dumps({imported["source_guid"]: original_binding}), encoding="utf-8")
+    monkeypatch.setattr(settings, "statement_bindings_file", str(source_file))
+    monkeypatch.setattr(settings, "statement_rating_bindings_file", str(w.file))
+    monkeypatch.setattr(settings, "lks_db_dsn", SecretStr(os.environ["LKS_STATEMENTS_TEST_DSN"]))
+    monkeypatch.setattr(check_statement_bindings, "TandemClient", lambda: transport)
+    monkeypatch.setattr(
+        sys, "argv", ["check_statement_bindings", "--source-guid", imported["source_guid"], "--calculate"]
+    )
+    before_cli = await _master_boundary_state(ctx)
+    capsys.readouterr()
+    if mismatch:
+        with pytest.raises(SystemExit) as error:
+            await asyncio.to_thread(check_statement_bindings.main)
+        assert error.value.code == 1
+        assert json.loads(capsys.readouterr().out.splitlines()[-1]) == {
+            "valid": False,
+            "code": "statement_rating_mapping_inconsistent",
+        }
+    else:
+        await asyncio.to_thread(check_statement_bindings.main)
+        assert json.loads(capsys.readouterr().out.splitlines()[-1])["calculation_checked"] is True
+    assert await _master_boundary_state(ctx) == before_cli
+
+
+async def test_missing_imported_slot_proof_refuses_calculation(rating_world):
+    from test_statement_workflow_postgres import _master_boundary_state
+
+    ctx = rating_world.ctx
+    ctx.source.snapshot.source_identity_hash = None
+    imported = await prepare(ctx)
+    before = await _master_boundary_state(ctx)
+    response = await ctx.client.post(
+        f"/api/v1/statements/{imported['id']}/refresh-rating", json={"revision": 1}
+    )
+    assert response.status_code == 503 and response.json()["code"] == "statement_rating_mapping_inconsistent"
+    assert await _master_boundary_state(ctx) == before

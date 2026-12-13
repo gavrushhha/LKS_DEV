@@ -38,6 +38,7 @@ class SourceStatement(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     source_guid: UUID
+    source_identity_hash: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$", exclude=True)
     offering_id: UUID
     period_id: UUID
     kind: StatementKind

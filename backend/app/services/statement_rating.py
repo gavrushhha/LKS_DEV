@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ApiError
 from app.domain.brs import StatementKind, session_rating
+from app.domain.statement_identity import statement_identity_digest
 from app.integrations.strict_json import load_unique_json
 from app.repositories.statement_rating import StatementRatingRepository
 from app.schemas.statements import RATING_KINDS, SourceStatement, StatementMasterVersion
@@ -77,6 +78,17 @@ class TandemStatementRating:
             raise ApiError(
                 503, "statement_rating_mapping_unavailable", "Нет проверенной карты расчёта ведомости"
             ) from exc
+        if current.source_identity_hash is None or current.source_identity_hash != statement_identity_digest(
+            binding.source_statement_guid,
+            binding.statement_version,
+            binding.source_journal_guid,
+            binding.source_period_guid,
+            {
+                slot: (row.student_id, row.group_id, row.source_wpe_id, row.source_wpe_guid)
+                for slot, row in binding.slots.items()
+            },
+        ):
+            self._invalid()
         inputs = await StatementRatingRepository(session).read(
             current.offering_id, tuple(row.student_id for row in current.rows)
         )

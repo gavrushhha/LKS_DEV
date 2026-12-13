@@ -11,6 +11,7 @@ depends_on = None
 
 _COLUMNS = {
     "source_guid": sa.Uuid(),
+    "source_identity_hash": sa.String(64),
     "kind": sa.String(32),
     "source_status": sa.String(64),
     "workflow_state": sa.String(32),

@@ -507,12 +507,19 @@ async def _install_reader(ctx, tmp_path, current, target, *, fixed_at=None):
 
     row = current["rows"][0]
     journal, wpe, group_guid = uuid4(), uuid4(), uuid4()
+    wpe_id, source_period = "40", ctx.period
+    imported_identity = getattr(ctx, "import_identity", None)
+    if imported_identity:
+        journal = UUID(imported_identity["source_journal_guid"])
+        source_period = UUID(imported_identity["source_period_guid"])
+        slot_identity = imported_identity["slots"][row["source_slot_id"]]
+        wpe_id, wpe = slot_identity["source_wpe_id"], UUID(slot_identity["source_wpe_guid"])
     binding = {
         "source_journal_guid": str(journal),
-        "source_period_guid": str(ctx.period),
+        "source_period_guid": str(source_period),
         "source_slots": {
             row["source_slot_id"]: {
-                "wpe_id": "40",
+                "wpe_id": wpe_id,
                 "wpe_guid": str(wpe),
                 "academic_group_guid": str(group_guid),
             }
@@ -548,10 +555,10 @@ async def _install_reader(ctx, tmp_path, current, target, *, fixed_at=None):
                     {
                         "student_id": "20",
                         "student_guid": str(ctx.student_id),
-                        "wpe_id": "40",
+                        "wpe_id": wpe_id,
                         "wpe_guid": str(wpe),
                         "journal_guid": str(journal),
-                        "period_guid": str(ctx.period),
+                        "period_guid": str(source_period),
                         "academic_group_id": ctx.group,
                         "academic_group_guid": str(group_guid),
                     }

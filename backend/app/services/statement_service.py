@@ -142,6 +142,7 @@ class StatementService:
                 snapshot = SourceStatement.model_validate(
                     snapshot.model_dump()
                     | {
+                        "source_identity_hash": snapshot.source_identity_hash,
                         "signature_observed": snapshot.signature_observed,
                         "unobserved_fields": snapshot.unobserved_fields,
                         "rows": [
@@ -190,6 +191,7 @@ class StatementService:
             record = await self._repository.get(statement_id)
             current = SourceStatement.model_validate(
                 statement_snapshot(record).model_dump(exclude={"id", "imported_at"})
+                | {"source_identity_hash": record.source_identity_hash}
             )
             await self._authorize(user, current, offering, write=True)
             if action == "close" and not set(user.roles) & {"methodist", "admin"}:
@@ -311,6 +313,7 @@ class StatementService:
             record = await self._repository.get(statement_id)
             current = SourceStatement.model_validate(
                 statement_snapshot(record).model_dump(exclude={"id", "imported_at"})
+                | {"source_identity_hash": record.source_identity_hash}
             )
             await self._authorize(user, current, offering, write=True)
             if current.source_status not in SOURCE_STATES:
@@ -416,13 +419,16 @@ class StatementService:
     def _validate_decision(current: SourceStatement, candidate: SourceStatement) -> SourceStatement:
         """Сравнить результат с независимым исходным снимком, включая состав строк."""
         try:
-            snapshot = SourceStatement.model_validate(candidate.model_dump())
+            snapshot = SourceStatement.model_validate(
+                candidate.model_dump() | {"source_identity_hash": candidate.source_identity_hash}
+            )
         except ValidationError as exc:
             raise ApiError(503, "statement_policy_invalid", "Адаптер вернул некорректные данные") from exc
 
         def identity(value: SourceStatement) -> tuple[object, ...]:
             return (
                 value.source_guid,
+                value.source_identity_hash,
                 value.offering_id,
                 value.period_id,
                 value.kind,

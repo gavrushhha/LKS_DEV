@@ -156,6 +156,7 @@ class Statement(Base):
     rows: Mapped[list[dict[str, object]]] = mapped_column(JSONB().with_variant(JSON(), "sqlite"))
     pdf_file_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     source_guid: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    source_identity_hash: Mapped[str | None] = mapped_column(String(64))
     kind: Mapped[str | None] = mapped_column(String(32))
     source_status: Mapped[str | None] = mapped_column(String(64))
     workflow_state: Mapped[str | None] = mapped_column(String(32))

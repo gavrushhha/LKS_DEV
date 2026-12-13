@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ApiError
+from app.domain.statement_identity import statement_identity_digest
 from app.integrations.strict_json import load_unique_json
 from app.models.journal import JournalStudent
 from app.schemas.statements import (
@@ -275,6 +276,21 @@ class TandemStatementSource:
             )
         return SourceStatement(
             source_guid=source_guid,
+            source_identity_hash=statement_identity_digest(
+                source_guid,
+                binding.version,
+                binding.source_journal_guid,
+                binding.source_period_guid,
+                {
+                    slot["slot_id"]: (
+                        binding.student_ids[slot["student_id"]],
+                        binding.student_groups[slot["student_id"]],
+                        binding.source_slots[slot["slot_id"]].wpe_id,
+                        binding.source_slots[slot["slot_id"]].wpe_guid,
+                    )
+                    for slot in slots
+                },
+            ),
             unobserved_fields=frozenset({"template_id"}),
             offering_id=binding.offering_id,
             period_id=binding.period_id,
