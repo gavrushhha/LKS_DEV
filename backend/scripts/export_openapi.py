@@ -35,14 +35,6 @@ IMPLEMENTED_ROUTES = DICTIONARY_ROUTES | SCHEDULE_ROUTES | frozenset({"/health",
 CREATE_LESSON_ROUTE = "/api/v1/journal/offerings/{offering_id}/lessons"
 PATCH_LESSON_ROUTE = "/api/v1/journal/lessons/{lesson_id}"
 HISTORY_ROUTE = "/api/v1/journal/offerings/{offering_id}/history"
-GRADEBOOK_ROUTES = (
-    "/api/v1/gradebook/{student_id}/assessments/{assessment_id}/retakes",
-    "/api/v1/gradebook/{student_id}/semesters",
-    "/api/v1/gradebook/{student_id}/semesters/{semester}",
-    "/api/v1/gradebook/{student_id}/semesters/{semester}/disciplines/{discipline_id}",
-    "/api/v1/gradebook/{student_id}/progress",
-    "/api/v1/gradebook/{student_id}/progress/offerings/{offering_id}",
-)
 GRADE_OPERATIONS = {
     ("/api/v1/journal/offerings/{offering_id}/grades", "get"),
     ("/api/v1/journal/offerings/{offering_id}/grades:bulk", "post"),
@@ -249,15 +241,11 @@ def _verify_journal_contract(expected: dict[str, Any], actual: dict[str, Any]) -
 
 
 def _verify_scoped_reads(expected: dict[str, Any], actual: dict[str, Any]) -> None:
-    for route in (
-        "/api/v1/grading-scales",
-        "/api/v1/journal/offerings/{offering_id}/summary",
-        *GRADEBOOK_ROUTES,
-    ):
+    for route in ("/api/v1/grading-scales", "/api/v1/journal/offerings/{offering_id}/summary"):
         reference = expected["paths"][route]
         expected_operation = reference["get"]
-        operation = actual["paths"].get(route, {}).get("get", {})
-        if operation.get("operationId") != expected_operation["operationId"] or operation.get("security") != [
+        operation = actual["paths"][route]["get"]
+        if operation["operationId"] != expected_operation["operationId"] or operation.get("security") != [
             {"bearerAuth": []}
         ]:
             raise ValueError(f"{route}: operationId или авторизация не соответствует контракту")
@@ -280,25 +268,6 @@ def _verify_scoped_reads(expected: dict[str, Any], actual: dict[str, Any]) -> No
             reference_schema, expected["components"]["schemas"], request=False
         ):
             raise ValueError(f"{name}: проекция не соответствует контракту")
-    for name in (
-        "GradebookSemester",
-        "GradebookSemesterList",
-        "GradebookResult",
-        "GradebookPublicationState",
-        "GradebookAssessment",
-        "GradebookSemesterDetail",
-        "GradebookDisciplineDetail",
-        "ProgramProgressStatus",
-        "GradebookProgramProgress",
-        "GradebookOfferingProgress",
-        "GradebookOfferingAssessment",
-        "RetakeState",
-        "RetakeResponse",
-        "RetakeList",
-        "RetakeTransition",
-    ):
-        if actual["components"]["schemas"].get(name) != expected["components"]["schemas"][name]:
-            raise ValueError(f"{name}: схема зачётки не соответствует контракту")
 
 
 def verify_openapi_contract(actual: dict[str, Any]) -> None:
@@ -316,9 +285,6 @@ def verify_openapi_contract(actual: dict[str, Any]) -> None:
             raise ValueError(f"{spec_path.name}: отсутствуют маршруты: {', '.join(sorted(missing))}")
         _verify_journal_contract(expected, actual)
         _verify_scoped_reads(expected, actual)
-        route = "/api/v1/gradebook/{student_id}/retakes/{attempt_id}/transitions"
-        if actual["paths"].get(route) != expected["paths"][route]:
-            raise ValueError("Контракт переходов пересдач не соответствует спецификации")
         for route, act_path_item in actual_paths.items():
             if route not in expected.get("paths", {}):
                 raise ValueError(f"{spec_path.name}: маршрут {route} отсутствует в эталонной спеке")

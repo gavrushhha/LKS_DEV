@@ -9,7 +9,6 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from app.core.config import settings
 from app.models import (  # noqa: F401
-    gradebook,
     grading_management,
     grading_rules,
     grading_scale,

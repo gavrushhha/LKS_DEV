@@ -21,8 +21,6 @@ from app.repositories.journal_repository import JournalRepository
 from app.schemas.journal import GradePatchRequest
 from app.services.journal_service import JournalService
 
-pytestmark = pytest.mark.usefixtures("trusted_resource_access", "isolated_gradebook_updates")
-
 
 def setup_repository(hours: int = 1):
     """Подготовить синтетическую оценку и подмену сессии."""
@@ -90,12 +88,11 @@ async def test_patch_requires_comment(hours, value) -> None:
     session.add.assert_not_called()
 
 
-async def test_patch_saves_change_and_audit(isolated_gradebook_updates: AsyncMock) -> None:
+async def test_patch_saves_change_and_audit() -> None:
     """Записать старое и новое значение при разрешённой правке."""
     repo, session, grade, actor = setup_repository()
     old_tag = grade_etag(grade.id, grade.updated_at)
     updated = await repo.patch_grade(grade.id, actor, "4", "Причина изменения", old_tag, ("teacher",))
-    isolated_gradebook_updates.assert_awaited_once_with(session, (grade.student_id,), "journal_grade")
     assert updated.value == "4"
     assert grade_etag(grade.id, grade.updated_at) != old_tag
     audit = session.add.call_args.args[0]
@@ -404,3 +401,6 @@ async def test_patch_route_runs_service_and_repository(client: AsyncClient, monk
     finally:
         app.dependency_overrides.pop(get_current_user, None)
         app.dependency_overrides.pop(get_lks_session, None)
+
+
+pytestmark = pytest.mark.usefixtures("trusted_resource_access")
