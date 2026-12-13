@@ -58,8 +58,11 @@ async def test_lifespan_closes_client_on_shutdown(monkeypatch: pytest.MonkeyPatc
         assert app.state.tandem_client is client
         client.connect.assert_not_awaited()
         client.close.assert_not_awaited()
+        external_http = app.state.external_http
+        assert not external_http.is_closed
 
     client.close.assert_awaited_once()
+    assert external_http.is_closed
 
 
 async def test_lifespan_closes_client_after_error(monkeypatch: pytest.MonkeyPatch) -> None:

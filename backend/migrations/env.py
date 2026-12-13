@@ -13,6 +13,7 @@ from app.models import (  # noqa: F401
     grading_rules,
     grading_scale,
     journal,
+    outbox,
     schedule_dictionary,
     schedule_snapshot,
     statement_support,

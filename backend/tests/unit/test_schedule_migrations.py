@@ -62,7 +62,9 @@ def test_migrations_create_expected_columns_and_are_reversible():
     config = Config(str(BACKEND / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND / "migrations"))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["20261212_02"]
+    assert scripts.get_heads() == ["20261207_01"]
+    eleventh = load_revision("20261207_01_outbox.py")
+    assert eleventh.down_revision == "20261212_02"
 
     first = load_revision("20261127_01_schedule_snapshot.py")
     second = load_revision("7b44e6b809df_add_grading_scales.py")
@@ -194,6 +196,8 @@ def test_migrations_create_expected_columns_and_are_reversible():
         assert not absence_valid["nullable"]
         with Operations.context(context):
             tenth.upgrade()
+            eleventh.upgrade()
+        assert "outbox_event" in inspect(connection).get_table_names()
         assert {c["name"] for c in inspect(connection).get_columns("statement")} == set(
             Statement.__table__.columns.keys()
         )
@@ -209,6 +213,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
         assert "tandem_outbox" in inspect(connection).get_table_names()
         assert "attendance_bulk_request" in inspect(connection).get_table_names()
         with Operations.context(context):
+            eleventh.downgrade()
             tenth.downgrade()
             ninth.downgrade()
             eighth.downgrade()
@@ -217,6 +222,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
         assert "statement_period" not in inspect(connection).get_table_names()
         assert "statement_file" not in inspect(connection).get_table_names()
         assert "statement_import_request" not in inspect(connection).get_table_names()
+        assert "outbox_event" not in inspect(connection).get_table_names()
         assert "tandem_outbox" not in inspect(connection).get_table_names()
         assert "grading_rule_snapshot" not in inspect(connection).get_table_names()
         assert "grading_student_source" not in inspect(connection).get_table_names()

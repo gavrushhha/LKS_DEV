@@ -122,7 +122,8 @@ def test_t2_and_t5_migrations_have_single_head():
     config = Config(str(BACKEND / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND / "migrations"))
     revisions = ScriptDirectory.from_config(config)
-    assert revisions.get_heads() == ["20261212_02"]
+    assert revisions.get_heads() == ["20261207_01"]
+    assert revisions.get_revision("20261207_01").down_revision == "20261212_02"
     assert revisions.get_revision("20261212_02").down_revision == "20261212_01"
     assert revisions.get_revision("20261212_01").down_revision == "20261208_01"
     assert revisions.get_revision("20261203_01").down_revision == "20261130_01"
