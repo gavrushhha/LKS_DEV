@@ -27,7 +27,18 @@ def upgrade() -> None:
         schema="education",
     )
 
+    state = op.create_table(
+        "schedule_source_state",
+        sa.Column("source", sa.String(32), primary_key=True),
+        sa.Column("attempted_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("stale_since", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("notified", sa.Boolean(), nullable=False),
+        schema="education",
+    )
+    op.bulk_insert(state, [{"source": "tandem", "notified": False}])
+
 
 def downgrade() -> None:
     """Удалить таблицу событий."""
+    op.drop_table("schedule_source_state", schema="education")
     op.drop_table("outbox_event", schema="education")

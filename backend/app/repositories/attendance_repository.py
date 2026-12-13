@@ -125,9 +125,16 @@ class AttendanceRepository:
                         created_at=now + timedelta(microseconds=result.applied),
                     )
                 )
-                await publish(self._session, ATTENDANCE_MARKED, str(mark.id), {
-                    "lesson_id": str(lesson_id), "student_id": str(item.student_id), "status": item.status,
-                })
+                await publish(
+                    self._session,
+                    ATTENDANCE_MARKED,
+                    str(mark.id),
+                    {
+                        "lesson_id": str(lesson_id),
+                        "student_id": str(item.student_id),
+                        "status": item.status,
+                    },
+                )
                 result.applied += 1
                 result.created += int(created)
                 result.updated += int(not created)

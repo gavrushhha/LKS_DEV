@@ -243,9 +243,16 @@ async def sync_schedule_snapshot(
             select(ActiveScheduleSnapshot.snapshot_id).where(ActiveScheduleSnapshot.scope == scope)
         ) == UUID(snapshot_id)
         if published:
-            await publish(session, SCHEDULE_SYNC_COMPLETED, snapshot_id, {
-                "mode": "snapshot", "rows": len(entries), "lag_seconds": None,
-            })
+            await publish(
+                session,
+                SCHEDULE_SYNC_COMPLETED,
+                snapshot_id,
+                {
+                    "mode": "snapshot",
+                    "rows": len(entries),
+                    "lag_seconds": max(0, int((datetime.now(UTC) - started_at).total_seconds())),
+                },
+            )
     if published and cache is not None:
         await cache.invalidate_all()
     logger.info("schedule_snapshot_synced", filter_kind=kind, entries_count=len(entries))
@@ -378,9 +385,18 @@ async def sync_all_schedule_snapshot(
                 == snapshot_id
             )
             if published:
-                await publish(session, SCHEDULE_SYNC_COMPLETED, str(snapshot_id), {
-                    "mode": "snapshot", "rows": rows_count, "lag_seconds": None,
-                })
+                await publish(
+                    session,
+                    SCHEDULE_SYNC_COMPLETED,
+                    str(snapshot_id),
+                    {
+                        "mode": "snapshot",
+                        "rows": rows_count,
+                        "lag_seconds": max(
+                            0, int((published_at - _normalize_utc(snapshot.started_at)).total_seconds())
+                        ),
+                    },
+                )
     except BaseException:
 
         async def _mark_failed() -> None:

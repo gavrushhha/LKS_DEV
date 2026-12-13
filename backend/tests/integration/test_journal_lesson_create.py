@@ -79,6 +79,9 @@ async def journal_postgres():
                         AuditRecord.entity == "lesson", AuditRecord.entity_id.in_(lesson_ids)
                     )
                 )
+                await session.execute(
+                    delete(OutboxEvent).where(OutboxEvent.data["offering_id"].as_string() == str(offering.id))
+                )
                 await session.execute(delete(Lesson).where(Lesson.offering_id == offering.id))
                 await session.execute(delete(Statement).where(Statement.offering_id == offering.id))
                 await session.delete(offering)
@@ -253,9 +256,11 @@ async def test_lesson_mutations_roll_back_if_audit_insert_fails(client, journal_
     assert_problem(edited, 500, "internal_error")
     assert (await client.get(url)).json() == [original]
     async with sessions() as session:
-        events = list(await session.scalars(
-            select(OutboxEvent).where(OutboxEvent.data["offering_id"].as_string() == str(offering.id))
-        ))
+        events = list(
+            await session.scalars(
+                select(OutboxEvent).where(OutboxEvent.data["offering_id"].as_string() == str(offering.id))
+            )
+        )
         assert len(events) == 1 and events[0].subject == str(lesson.id)
 
 

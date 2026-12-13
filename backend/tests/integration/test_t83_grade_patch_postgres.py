@@ -111,9 +111,15 @@ async def test_patch_audit_and_rollback_on_postgres() -> None:
                             GradePatchRequest(value="5", comment="Причина изменения"),
                             result.etag,
                         )
-                events = (await connection.execute(
-                    select(OutboxEvent.event_type).where(OutboxEvent.subject == str(grade_id))
-                )).scalars().all()
+                events = (
+                    (
+                        await connection.execute(
+                            select(OutboxEvent.event_type).where(OutboxEvent.subject == str(grade_id))
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
                 assert events == ["grade.updated"]
                 assert await connection.scalar(select(Grade.value).where(Grade.id == grade_id)) == "4"
                 assert (

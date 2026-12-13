@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     schedule_cache_ttl_seconds: int = Field(default=60, ge=1, le=60)
     schedule_mock_enabled: bool = False
     schedule_source_timeout_seconds: float = Field(default=5.0, gt=0, le=60)
+    schedule_degraded_after_seconds: int = Field(default=30, gt=0)
+    kafka_username: str = ""
+    kafka_password: SecretStr = Field(default=SecretStr(""), repr=False)
     schedule_db_schema: Literal["education", "public"] = "education"
     schedule_snapshot_ttl_seconds: int = Field(default=48 * 60 * 60, gt=0)
     dictionary_cache_ttl_seconds: int = Field(default=60, ge=1, le=60)

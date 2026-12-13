@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.events.outbox import publish
 from app.events.relay import relay_one
-from app.events.types import GRADE_CREATED
+from app.events.types import GRADE_CREATED, SCHEDULE_SYNC_COMPLETED
 from app.models.outbox import OutboxEvent
 
 pytestmark = pytest.mark.integration
@@ -27,6 +27,14 @@ async def test_outbox_transactions_and_competing_relays() -> None:
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     marker = str(uuid4())
     try:
+        legacy = engine.execution_options(schema_translate_map={"education": "public"})
+        async with async_sessionmaker(legacy)() as session:
+            await publish(session, SCHEDULE_SYNC_COMPLETED, marker, {"rows": 0})
+            assert await session.scalar(
+                select(OutboxEvent.id).where(OutboxEvent.subject == marker),
+                execution_options={"schema_translate_map": {"education": "education"}},
+            )
+            await session.rollback()
         async with sessions() as session:
             pending = await session.scalar(
                 select(OutboxEvent.id).where(OutboxEvent.published_at.is_(None)).limit(1)
@@ -53,6 +61,7 @@ async def test_outbox_transactions_and_competing_relays() -> None:
         async with sessions() as locked, locked.begin():
             await locked.scalar(select(OutboxEvent).where(OutboxEvent.id == event_id).with_for_update())
             assert not await relay_one(sessions, send)
+
         async def fail(event: OutboxEvent) -> None:
             assert event.id == event_id
             raise ConnectionError("broker unavailable")

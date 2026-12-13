@@ -53,6 +53,7 @@ async def test_rabbit_outbox_retry_after_confirmation() -> None:
                 assert event is not None and event.published_at is None
                 event_id = str(event.id)
             await queue.bind(exchange, routing_key=GRADE_CREATED)
+            consumed = {}
 
             async def fail_after_confirmation(event: OutboxEvent) -> None:
                 await send(event)
@@ -66,7 +67,11 @@ async def test_rabbit_outbox_retry_after_confirmation() -> None:
                 body = json.loads(message.body)
                 assert message.message_id == body["id"] == event_id
                 assert body["type"] == GRADE_CREATED and body["subject"] == marker
+                assert body["specversion"] == "1.0"
+                assert body["data"] == {"grade_id": marker, "value": "5"}
+                assert consumed.setdefault(body["id"], body) == body
                 await message.ack()
+            assert list(consumed) == [event_id]
             async with sessions() as session:
                 event = await session.scalar(select(OutboxEvent).where(OutboxEvent.subject == marker))
                 assert event is not None and event.published_at is not None

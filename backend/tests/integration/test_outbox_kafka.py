@@ -49,6 +49,7 @@ async def test_kafka_outbox_retry_after_confirmation() -> None:
         await admin.start()
         await admin.create_topics([NewTopic(name=topic, num_partitions=1, replication_factor=1)])
         topic_created = True
+        consumed = {}
         await producer.start()
         await consumer.start()
         async with sessions.begin() as session:
@@ -75,6 +76,10 @@ async def test_kafka_outbox_retry_after_confirmation() -> None:
                 body = json.loads(message.value)
                 assert message.key.decode() == body["id"] == event_id
                 assert body["type"] == GRADE_CREATED and body["subject"] == marker
+                assert body["specversion"] == "1.0"
+                assert body["data"] == {"grade_id": marker, "value": "5"}
+                assert consumed.setdefault(body["id"], body) == body
+        assert list(consumed) == [event_id]
         async with sessions() as session:
             event = await session.scalar(select(OutboxEvent).where(OutboxEvent.subject == marker))
             assert event is not None and event.published_at is not None

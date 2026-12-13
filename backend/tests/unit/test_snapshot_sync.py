@@ -187,6 +187,9 @@ def test_event_without_bell_keeps_missing_pair():
 
 async def test_sync_reads_source_and_publishes_in_one_transaction(db):
     class AsyncSessionAdapter:
+        def get_bind(self):
+            return db.get_bind()
+
         @asynccontextmanager
         async def begin(self):
             with db.begin():
@@ -209,7 +212,8 @@ async def test_sync_reads_source_and_publishes_in_one_transaction(db):
     assert str(db.get(ActiveScheduleSnapshot, "group:1:2026-12-07:2026-12-07").snapshot_id) == result
     event = db.query(OutboxEvent).one()
     assert event.subject == result and event.event_type == "schedule.sync.completed"
-    assert event.data == {"mode": "snapshot", "rows": 1, "lag_seconds": None}
+    assert event.data["mode"] == "snapshot" and event.data["rows"] == 1
+    assert isinstance(event.data["lag_seconds"], int) and event.data["lag_seconds"] >= 0
     assert db.query(SnapshotEntryTeacher).one().teacher_id == "501"
     assert {room.room_id for room in db.query(SnapshotEntryRoom).all()} == {"601", "602"}
     assert db.query(SnapshotEntryStudyGroup).one().study_group_id == "701"
@@ -272,7 +276,8 @@ async def test_all_schedule_pages_publish_only_after_last_page(db, monkeypatch):
     assert str(active.snapshot_id) == result
     event = db.query(OutboxEvent).one()
     assert event.event_type == "schedule.sync.completed"
-    assert event.data == {"mode": "snapshot", "rows": 3, "lag_seconds": None}
+    assert event.data["mode"] == "snapshot" and event.data["rows"] == 3
+    assert isinstance(event.data["lag_seconds"], int) and event.data["lag_seconds"] >= 0
     assert db.query(SnapshotScheduleEntry).count() == 3
     assert db.query(SnapshotEntryAcademicGroup).count() == 3
     assert reader.fetch_all_consistent_page.await_args_list[1].kwargs["after_id"] == 124

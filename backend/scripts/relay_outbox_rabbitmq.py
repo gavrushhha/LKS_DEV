@@ -4,6 +4,7 @@ import argparse
 import asyncio
 from contextlib import suppress
 from functools import partial
+from urllib.parse import urlsplit
 
 import aio_pika
 from pamqp.commands import Basic
@@ -14,6 +15,7 @@ from app.core.lks_db import create_lks_engine
 from app.core.logging import configure_logging, get_logger
 from app.events.relay import cloud_event, relay_one
 from app.models.outbox import OutboxEvent
+from scripts._common import validate_lks_write_dsn
 
 logger = get_logger(__name__)
 
@@ -21,8 +23,10 @@ logger = get_logger(__name__)
 async def send_to_rabbit(exchange: aio_pika.abc.AbstractExchange, event: OutboxEvent) -> None:
     """Дождаться подтверждения маршрутизированного постоянного сообщения."""
     message = aio_pika.Message(
-        cloud_event(event), content_type="application/cloudevents+json",
-        delivery_mode=aio_pika.DeliveryMode.PERSISTENT, message_id=str(event.id),
+        cloud_event(event),
+        content_type="application/cloudevents+json",
+        delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
+        message_id=str(event.id),
     )
     result = await exchange.publish(message, routing_key=event.event_type, mandatory=True, timeout=10)
     if not isinstance(result, Basic.Ack):
@@ -31,14 +35,17 @@ async def send_to_rabbit(exchange: aio_pika.abc.AbstractExchange, event: OutboxE
 
 async def run(exchange_name: str, interval: float) -> None:
     """Повторять отправку неподтверждённых записей до остановки процесса."""
-    engine = create_lks_engine(settings.lks_db_dsn.get_secret_value())
+    dsn = settings.rabbitmq_dsn.get_secret_value()
+    url = urlsplit(dsn)
+    if settings.app_env != "dev" and (not url.username or url.username == "guest" or not url.password):
+        raise ValueError("Для RabbitMQ необходим служебный RABBITMQ_DSN")
+    logger.info("outbox_rabbit_relay_started")
+    engine = create_lks_engine(validate_lks_write_dsn(settings.lks_db_dsn.get_secret_value()))
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     try:
         while True:
             try:
-                async with await aio_pika.connect_robust(
-                    settings.rabbitmq_dsn.get_secret_value(), timeout=10
-                ) as connection:
+                async with await aio_pika.connect_robust(dsn, timeout=10) as connection:
                     channel = await connection.channel(publisher_confirms=True, on_return_raises=True)
                     exchange = await channel.get_exchange(exchange_name, ensure=True)
 
@@ -52,6 +59,7 @@ async def run(exchange_name: str, interval: float) -> None:
                 await asyncio.sleep(interval)
     finally:
         await engine.dispose()
+        logger.info("outbox_rabbit_relay_stopped")
 
 
 def main() -> None:

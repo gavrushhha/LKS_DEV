@@ -8,18 +8,23 @@ from uuid import uuid4
 
 import pytest
 from pamqp.commands import Basic
+from pydantic import SecretStr
 from sqlalchemy.dialects import postgresql
 
+from app.core.config import settings
 from app.events.relay import cloud_event, relay_one
 from app.models.outbox import OutboxEvent
+from scripts.relay_outbox_kafka import KafkaStatementPublisher, _security_options, send_to_kafka
 from scripts.relay_outbox_kafka import run as run_kafka
-from scripts.relay_outbox_kafka import send_to_kafka
 from scripts.relay_outbox_rabbitmq import send_to_rabbit
 
 
 def sample_event() -> OutboxEvent:
     return OutboxEvent(
-        id=uuid4(), event_type="grade.created", subject="grade", data={"value": "5"},
+        id=uuid4(),
+        event_type="grade.created",
+        subject="grade",
+        data={"value": "5"},
         occurred_at=datetime(2026, 12, 7, tzinfo=UTC),
     )
 
@@ -28,9 +33,14 @@ async def test_cloud_event_and_broker_confirmation() -> None:
     event = sample_event()
     envelope = json.loads(cloud_event(event))
     assert envelope == {
-        "specversion": "1.0", "id": str(event.id), "source": "/lks/education",
-        "type": "grade.created", "time": "2026-12-07T00:00:00Z", "subject": "grade",
-        "datacontenttype": "application/json", "data": {"value": "5"},
+        "specversion": "1.0",
+        "id": str(event.id),
+        "source": "/lks/education",
+        "type": "grade.created",
+        "time": "2026-12-07T00:00:00Z",
+        "subject": "grade",
+        "datacontenttype": "application/json",
+        "data": {"value": "5"},
     }
     exchange = MagicMock()
     exchange.publish = AsyncMock(return_value=Basic.Ack())
@@ -102,3 +112,42 @@ async def test_kafka_restarts_after_producer_close_error(monkeypatch) -> None:
     first.stop.assert_awaited_once()
     second.stop.assert_awaited_once()
     engine.dispose.assert_awaited_once()
+
+
+@pytest.mark.parametrize("event_type", ["statement.formed", "statement.closed"])
+async def test_kafka_statement_preserves_original_envelope_on_retry(event_type):
+    """Проверить доставку исходного конверта из очереди ведомостей."""
+    producer = AsyncMock()
+    producer.send_and_wait.side_effect = [TimeoutError, None]
+    publisher = KafkaStatementPublisher(producer, "statements")
+    envelope = {
+        "id": str(uuid4()),
+        "specversion": "1.0",
+        "type": event_type,
+        "source": "/lks/statements",
+        "subject": str(uuid4()),
+        "data": {"offering_id": str(uuid4())},
+    }
+    with pytest.raises(TimeoutError):
+        await publisher.publish(envelope)
+    await publisher.publish(envelope)
+    first, second = producer.send_and_wait.await_args_list
+    assert first == second and first.args[0] == "statements"
+    assert json.loads(first.args[1]) == envelope and first.kwargs["key"] == envelope["id"].encode()
+    with pytest.raises(ValueError):
+        await publisher.publish({**envelope, "type": "grade.created"})
+    assert producer.send_and_wait.await_count == 2
+
+
+def test_kafka_requires_authenticated_transport_outside_dev(monkeypatch):
+    """Запретить незаметный переход на открытый протокол без служебных данных."""
+    monkeypatch.setattr(settings, "app_env", "stage")
+    monkeypatch.setattr(settings, "kafka_username", "")
+    monkeypatch.setattr(settings, "kafka_password", SecretStr(""))
+    with pytest.raises(ValueError):
+        _security_options()
+    monkeypatch.setattr(settings, "kafka_username", "test")
+    monkeypatch.setattr(settings, "kafka_password", SecretStr("test"))
+    options = _security_options()
+    assert options["security_protocol"] == "SASL_SSL"
+    assert options["ssl_context"].check_hostname

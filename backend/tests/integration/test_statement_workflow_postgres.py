@@ -17,6 +17,7 @@ from app.integrations.statement_files import LocalStatementFiles
 from app.main import app
 from app.models.grading_scale import GradingScale
 from app.models.journal import Statement
+from app.models.outbox import OutboxEvent
 from app.models.statement_support import StatementEvent, StatementRevision
 from app.repositories.statement_repository import StatementRepository
 from app.services.statement_policy import StatementWorkflowPolicy
@@ -101,6 +102,7 @@ async def test_default_policy_real_http_cycle_with_calculation_files_and_events(
             )
         )
         assert [event.event_type for event in events] == ["statement.formed", "statement.closed"]
+        assert await session.scalar(select(OutboxEvent.id).where(OutboxEvent.subject == first["id"])) is None
         revisions = list(
             await session.scalars(
                 select(StatementRevision).where(StatementRevision.statement_id == UUID(first["id"]))

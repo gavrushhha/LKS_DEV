@@ -2,11 +2,10 @@
 # Результат содержит поля источника; преобразование в API пока не реализовано.
 
 from datetime import UTC, date, datetime
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from app.core.config import settings
 from app.source.tandem import queries
-from app.source.tandem.client import TandemClient
 from app.source.tandem.mapping import (
     ScheduleCore,
     ScheduleProjection,
@@ -25,10 +24,18 @@ _QUERIES = {
 }
 
 
+class ScheduleTransport(Protocol):
+    """Транспорт только для чтения расписания."""
+
+    async def fetch(self, query: str, *args: Any) -> list[dict[str, Any]]:
+        """Прочитать выборку источника."""
+        ...
+
+
 class TandemScheduleReader:
     """Клиент ограниченных выборок расписания Тандема."""
 
-    def __init__(self, client: TandemClient) -> None:
+    def __init__(self, client: ScheduleTransport) -> None:
         self._client = client
 
     async def fetch(
