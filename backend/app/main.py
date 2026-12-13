@@ -10,6 +10,7 @@ from typing import Any
 from uuid import uuid4
 
 import boto3  # type: ignore[import-untyped]
+import httpx
 import structlog
 from botocore.config import Config as S3Config  # type: ignore[import-untyped]
 from fastapi import FastAPI, Request
@@ -37,7 +38,8 @@ from app.core.schedule_snapshot_store import RedisScheduleSnapshotStore
 from app.core.schedule_source_status_store import RedisScheduleSourceStatusStore
 from app.integrations.access import AccessClient
 from app.integrations.access_stub import StubAccessProvider
-from app.integrations.identity import IdentityProvider
+from app.integrations.http import ExternalHttpClient
+from app.integrations.identity import IdentityClient, IdentityProvider
 from app.integrations.statement_contracts import (
     UnconfiguredStatementFiles,
 )
@@ -121,6 +123,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         else None
     )
     app.state.access_stub = stub
+    app.state.external_http = httpx.AsyncClient()
+    app.state.external_transport = ExternalHttpClient(app.state.external_http)
+    app.state.identity_client = IdentityClient(app.state.external_transport)
     app.state.rabbitmq = None
     app.state.rabbitmq_lock = asyncio.Lock()
     app.state.db = create_lks_engine(settings.lks_db_dsn.get_secret_value())
@@ -235,6 +240,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await app.state.rabbitmq.close()
         if app.state.statement_s3_client is not None:
             await asyncio.to_thread(app.state.statement_s3_client.close)
+        await app.state.external_http.aclose()
         await app.state.redis.aclose()
         await app.state.db.dispose()
         await app.state.tandem_client.close()

@@ -79,6 +79,12 @@ def configure_logging(level: str = "INFO") -> None:
     for handler in logging.getLogger().handlers:
         handler.addFilter(RequestTargetFilter())
         handler.setFormatter(JsonFormatter())
+    # Транспорт пишет кадры сообщений, SASL и ответы брокера даже из дочерних логгеров.
+    # Диагностику отказов без тела сообщения ведут сами отправщики.
+    for name in ("aiokafka", "aiormq", "aio_pika"):
+        transport = logging.getLogger(name)
+        transport.handlers = [logging.NullHandler()]
+        transport.propagate = False
     for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
         uvicorn_logger = logging.getLogger(name)
         uvicorn_logger.handlers.clear()

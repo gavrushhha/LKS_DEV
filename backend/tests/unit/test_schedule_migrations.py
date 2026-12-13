@@ -63,7 +63,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
     config = Config(str(BACKEND / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND / "migrations"))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["20261213_02"]
+    assert scripts.get_heads() == ["20261213_03"]
 
     first = load_revision("20261127_01_schedule_snapshot.py")
     second = load_revision("7b44e6b809df_add_grading_scales.py")
@@ -77,6 +77,10 @@ def test_migrations_create_expected_columns_and_are_reversible():
     tenth = load_revision("20261212_02_statement_projection.py")
     gradebook = load_revision("20261213_01_gradebook.py")
     merged = load_revision("20261213_02_merge_statements_gradebook.py")
+    outbox = load_revision("20261207_01_outbox.py")
+    progress = load_revision("20261213_03_progress_revision.py")
+    assert progress.down_revision == (outbox.revision, merged.revision)
+    assert outbox.down_revision == tenth.revision
     assert merged.down_revision == (tenth.revision, gradebook.revision)
     assert gradebook.down_revision == ninth.revision
     assert tenth.down_revision == ninth.revision
@@ -200,12 +204,15 @@ def test_migrations_create_expected_columns_and_are_reversible():
         with Operations.context(context):
             tenth.upgrade()
             gradebook.upgrade()
+            outbox.upgrade()
+            progress.upgrade()
         for model in (GradebookEntry, RetakeHistory, TranscriptSnapshot):
             inspector = inspect(connection)
             columns = {column["name"] for column in inspector.get_columns(model.__tablename__)}
             assert columns == set(model.__table__.columns.keys())
             keys = inspector.get_unique_constraints(model.__tablename__)
             assert ["source", "external_id"] in [key["column_names"] for key in keys]
+        assert "outbox_event" in inspect(connection).get_table_names()
         assert {c["name"] for c in inspect(connection).get_columns("statement")} == set(
             Statement.__table__.columns.keys()
         )
@@ -221,7 +228,9 @@ def test_migrations_create_expected_columns_and_are_reversible():
         assert "tandem_outbox" in inspect(connection).get_table_names()
         assert "attendance_bulk_request" in inspect(connection).get_table_names()
         with Operations.context(context):
+            progress.downgrade()
             gradebook.downgrade()
+            outbox.downgrade()
             tenth.downgrade()
             ninth.downgrade()
             eighth.downgrade()
@@ -230,6 +239,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
         assert "statement_period" not in inspect(connection).get_table_names()
         assert "statement_file" not in inspect(connection).get_table_names()
         assert "statement_import_request" not in inspect(connection).get_table_names()
+        assert "outbox_event" not in inspect(connection).get_table_names()
         assert "tandem_outbox" not in inspect(connection).get_table_names()
         assert "grading_rule_snapshot" not in inspect(connection).get_table_names()
         assert "grading_student_source" not in inspect(connection).get_table_names()

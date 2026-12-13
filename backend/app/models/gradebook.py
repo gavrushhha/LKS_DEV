@@ -49,6 +49,7 @@ class TranscriptSnapshot(GradebookProjection):
     student_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("education.journal_student.id"))
     book_number: Mapped[str | None] = mapped_column(String(128))
     source_plan_id: Mapped[str | None] = mapped_column(String(64))
+    progress_revision: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     plan_disciplines: Mapped[dict[str, list[str]] | None] = mapped_column(
         JSONB(none_as_null=True).with_variant(JSON(none_as_null=True), "sqlite")
     )
