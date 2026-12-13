@@ -15,6 +15,7 @@ from app.models import (  # noqa: F401
     journal,
     schedule_dictionary,
     schedule_snapshot,
+    statement_support,
     tandem_outbox,
 )
 from app.models.base import Base

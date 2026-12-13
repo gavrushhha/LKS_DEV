@@ -56,7 +56,9 @@ class AttendanceService:
         if self._authorizer is not None:
             await self._authorizer.require(user, offering_id, "write", missing_code="offering_not_found")
         payload = json.dumps(
-            request.model_dump(mode="json", warnings=False),
+            request.model_dump(
+                mode="json", warnings=False, exclude={"reason"} if request.reason is None else set()
+            ),
             sort_keys=True,
             ensure_ascii=False,
             separators=(",", ":"),
@@ -86,4 +88,5 @@ class AttendanceService:
             fingerprint,
             items,
             errors,
+            request.reason,
         )

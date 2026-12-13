@@ -30,4 +30,4 @@ operator/developer/tester и хэшами тестовых токенов, до�
 не получает полномочий оператора и не открывает source-status.
 
 Проверки: `tests/unit/test_operational_access.py`, статуса/публикации и контракта
-OpenAPI. Права следуют только [T03/T04/Q09 матрицы](permissions_matrix.md#technical).
+OpenAPI. Права следуют только [T03/T04 матрицы](permissions_matrix.md#technical).

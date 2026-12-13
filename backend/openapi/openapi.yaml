@@ -560,8 +560,6 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-      security:
-      - bearerAuth: []
 
   /api/v1/schedule/source-status:
     get:
@@ -951,30 +949,87 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
   /api/v1/journal/offerings/{offering_id}/attendance:bulk:
-    parameters:
-      - $ref: "#/components/parameters/OfferingId"
     post:
-      tags: [Journal]
+      tags:
+      - Journal
+      summary: Массовая отметка посещаемости
+      description: До 200 записей за вызов, идемпотентно по Idempotency-Key. Требуются право записи в дисциплину через
+        access и занятие этой дисциплины. Преподаватель ведёт только свою дисциплину. Отказ в доступе — 403, недоступная
+        проверка прав — 503. До 30 календарных дней включительно действует обычная запись; позже только methodist/admin
+        с непустой причиной reason. Срок проверяется и при replay.
       operationId: bulkUpsertAttendance
-      summary: "Массовая отметка посещаемости"
-      description: "До 200 записей за вызов, идемпотентно по Idempotency-Key. Требуются право записи в дисциплину через access и занятие этой дисциплины. Преподаватель ведёт только свою дисциплину. Отказ в доступе — 403, недоступная проверка прав — 503."
+      security:
+      - bearerAuth: []
       parameters:
-        - name: Idempotency-Key
-          in: header
-          required: true
-          schema: {type: string, format: uuid}
+      - name: offering_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Offering Id
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Idempotency-Key
       requestBody:
         required: true
         content:
           application/json:
-            schema: {$ref: "#/components/schemas/AttendanceBulkRequest"}
+            schema:
+              $ref: '#/components/schemas/AttendanceBulkRequest'
       responses:
-        "200":
-          description: "Результат"
+        '200':
+          description: Результат
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/BulkResult"}
-
+              schema:
+                $ref: '#/components/schemas/BulkResult'
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав или ведомость закрыта
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Дисциплина или занятие не найдено
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Ключ использован для другого запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Для поздней записи отсутствует причина
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/journal/offerings/{offering_id}/summary:
     get:
       tags:
@@ -1163,114 +1218,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
 
-  /api/v1/statements:
-    post:
-      tags: [Statements]
-      operationId: createStatement
-      summary: "Подготовить локальное представление ведомости"
-      x-contract-status: requires-revision
-      description: |
-        Требует пересмотра до реализации: электронная ведомость создаётся учебным офисом
-        в Тандеме, ЛКС получает её и отправляет разрешённые изменения через шину.
-        Старые StatementCreate и ответ 201 не задают самостоятельное создание мастер-ведомости.
-        Необходимо согласовать внешнюю идентичность, семантику POST и версионирование.
-        Повторная выгрузка не создаёт предметную версию автоматически.
-        Заполнение/отправка: teacher по своим offerings, methodist и admin по всем;
-        curator, student и parent без другой разрешающей роли изменять ведомость не могут.
-      parameters:
-        - $ref: "#/components/parameters/IdempotencyKey"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: "#/components/schemas/StatementCreate"}
-      responses:
-        "401": {$ref: "#/components/responses/Unauthorized"}
-        "403": {$ref: "#/components/responses/Forbidden"}
-        "201":
-          description: "Ведомость создана"
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/Statement"}
-        "409": {$ref: "#/components/responses/Conflict"}
-
-  /api/v1/statements/{statement_id}:
-    parameters:
-      - name: statement_id
-        in: path
-        required: true
-        schema: {type: string, format: uuid}
-    get:
-      tags: [Statements]
-      operationId: getStatement
-      summary: "Получить ведомость"
-      description: |
-        Teacher — свои offerings; methodist и admin — все; curator — только свои группы.
-        Curator является дополнительной ролью преподавателя или студента.
-        Student/parent без разрешающей дополнительной роли не имеют доступа к ведомостям.
-      responses:
-        "401": {$ref: "#/components/responses/Unauthorized"}
-        "403": {$ref: "#/components/responses/Forbidden"}
-        "200":
-          description: "Ведомость"
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/Statement"}
-        "404": {$ref: "#/components/responses/NotFound"}
-
-  /api/v1/statements/{statement_id}/pdf:
-    parameters:
-      - name: statement_id
-        in: path
-        required: true
-        schema: {type: string, format: uuid}
-    get:
-      tags: [Statements]
-      operationId: downloadStatementPdf
-      summary: "Скачать ведомость в PDF"
-      description: |
-        Выгрузка электронной ведомости, а не этап формирования, подписи или закрытия.
-        Возвращает бинарный поток PDF; файл хранится в S3. Область доступа совпадает
-        с чтением карточки: teacher — свои offerings, methodist/admin — все,
-        curator — свои группы; student/parent без разрешающей роли доступа не имеют.
-      responses:
-        "401": {$ref: "#/components/responses/Unauthorized"}
-        "403": {$ref: "#/components/responses/Forbidden"}
-        "200":
-          description: "PDF"
-          content:
-            application/pdf:
-              schema: {type: string, format: binary}
-        "404": {$ref: "#/components/responses/NotFound"}
-
-  /api/v1/statements/{statement_id}/close:
-    parameters:
-      - name: statement_id
-        in: path
-        required: true
-        schema: {type: string, format: uuid}
-    post:
-      tags: [Statements]
-      operationId: closeStatement
-      summary: "Закрыть ведомость"
-      description: |
-        Закрытие учебным офисом (methodist) или admin следует после фиксации преподавателем.
-        Teacher имеет submit и stub/sign своих ведомостей, но не закрытие учебным офисом;
-        methodist подписывает в зоне ответственности. Curator не подписывает и не закрывает.
-        Подпись/stub и закрытие — разные действия. Соответствие статусам Тандема
-        и область ответственности УО требуют согласования до реализации.
-        После закрытия правки оценок по дисциплине за период запрещены: ответ 403 с кодом
-        statement_closed. Публикует событие statement.closed.
-      responses:
-        "401": {$ref: "#/components/responses/Unauthorized"}
-        "403": {$ref: "#/components/responses/Forbidden"}
-        "200":
-          description: "Ведомость закрыта"
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/Statement"}
-        "409": {$ref: "#/components/responses/Conflict"}
-
   /api/v1/dictionaries/groups:
     get:
       tags: [Dictionaries]
@@ -1425,7 +1372,9 @@ paths:
       - Journal
       summary: Подтвердить локальное основание посещаемости
       description: Teacher своего offering, methodist/admin при обязательном access, только до фиксации. Происхождение
-        local_confirmation не объявляется данными Тандема.
+        local_confirmation не объявляется данными Тандема. Для каждого занятия проверяются 30 календарных дней включительно
+        по местной дате журнала; позже подтверждение доступно только methodist/admin с непустой причиной. Все строки
+        проверяются до записи, в том числе при неизменном повторе.
       operationId: confirmAttendanceRiskBasis
       security:
       - bearerAuth: []
@@ -1483,7 +1432,6 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-
   /api/v1/grading-scales/{scale_id}:
     get:
       tags:
@@ -2321,8 +2269,1276 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
 
+  /api/v1/statements:
+    get:
+      tags:
+      - Statements
+      summary: Получить доступные ведомости
+      description: Получить страницу только после проверки области каждой ведомости.
+      operationId: list_statements_api_v1_statements_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: source_status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 64
+            pattern: ^[^\u0000]*$
+          - type: 'null'
+          title: Source Status
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatementPage'
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+    post:
+      tags:
+      - Statements
+      summary: Подготовить представление ведомости источника
+      description: Импортировать по внешнему GUID без создания мастер-ведомости в ЛКС.
+      operationId: create_statement_api_v1_statements_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+          description: Ключ подготовки на 24 часа
+          title: Idempotency-Key
+        description: Ключ подготовки на 24 часа
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatementImport'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatementResponse'
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+  /api/v1/statements/{statement_id}:
+    get:
+      tags:
+      - Statements
+      summary: Получить ведомость
+      description: Получить сохранённые строки выбранной ведомости.
+      operationId: get_statement_api_v1_statements__statement_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: statement_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatementResponse'
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+    patch:
+      tags:
+      - Statements
+      summary: Заполнить разрешённые поля ведомости
+      description: Применить поля только через согласованную политику.
+      operationId: fill_statement_api_v1_statements__statement_id__patch
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: statement_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatementMutation'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatementResponse'
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+  /api/v1/statements/{statement_id}/pdf:
+    get:
+      tags:
+      - Statements
+      summary: Скачать ведомость в PDF
+      description: Проверить актуальные права и выдать PDF с кириллицей.
+      operationId: download_statement_pdf_api_v1_statements__statement_id__pdf_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: statement_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      responses:
+        '200':
+          description: Бинарный PDF
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+  /api/v1/statements/{statement_id}/excel:
+    get:
+      tags:
+      - Statements
+      summary: Скачать ведомость в Excel
+      description: Проверить актуальные права и выдать технический шаблон XLSX.
+      operationId: download_statement_excel_api_v1_statements__statement_id__excel_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: statement_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      responses:
+        '200':
+          description: Бинарный XLSX
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+  /api/v1/statements/{statement_id}/refresh-rating:
+    post:
+      tags:
+      - Statements
+      summary: Явно обновить рейтинг и применимые итоги ведомости
+      description: Запросить применимый расчёт без фоновой подмены сохранённых итогов.
+      operationId: refresh_statement_rating_api_v1_statements__statement_id__refresh_rating_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: statement_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatementMutation'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatementResponse'
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+  /api/v1/statements/{statement_id}/submit:
+    post:
+      tags:
+      - Statements
+      summary: Зафиксировать ведомость
+      description: Отделить фиксацию от подписи и закрытия.
+      operationId: submit_statement_api_v1_statements__statement_id__submit_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: statement_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatementMutation'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatementResponse'
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+  /api/v1/statements/{statement_id}/sign:
+    post:
+      tags:
+      - Statements
+      summary: Подписать ведомость через согласованный адаптер
+      description: Применить подпись либо явно обозначенный stub без закрытия.
+      operationId: sign_statement_api_v1_statements__statement_id__sign_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: statement_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatementMutation'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatementResponse'
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+  /api/v1/statements/{statement_id}/close:
+    post:
+      tags:
+      - Statements
+      summary: Закрыть ведомость
+      description: Проверить роль и согласованные условия закрытия под блокировкой дисциплины.
+      operationId: close_statement_api_v1_statements__statement_id__close_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: statement_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatementMutation'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatementResponse'
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+  /api/v1/statements/{statement_id}/return:
+    post:
+      tags:
+      - Statements
+      summary: Вернуть фиксацию на исправление
+      description: Проверить полномочие УО и сохранить основание нового черновика.
+      operationId: return_statement_api_v1_statements__statement_id__return_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: statement_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatementRevisionRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatementResponse'
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+  /api/v1/statements/{statement_id}/annul:
+    post:
+      tags:
+      - Statements
+      summary: Аннулировать подписанную редакцию
+      description: Архивировать подпись и открыть новую локальную редакцию по полномочию УО.
+      operationId: annul_statement_api_v1_statements__statement_id__annul_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: statement_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatementRevisionRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatementResponse'
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+  /api/v1/statements/{statement_id}/reopen:
+    post:
+      tags:
+      - Statements
+      summary: Повторно открыть учебный период
+      description: Требовать полномочие руководителя, причину и неизменяемый архив закрытой редакции.
+      operationId: reopen_statement_api_v1_statements__statement_id__reopen_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: statement_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatementRevisionRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatementResponse'
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+  /api/v1/statements/{statement_id}/versions:
+    get:
+      tags:
+      - Statements
+      summary: Получить историю редакций ведомости
+      description: Ограничить каждую архивную редакцию актуальной областью пользователя.
+      operationId: list_statement_versions_api_v1_statements__statement_id__versions_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: statement_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/StatementVersionInfo'
+                title: Response List Statement Versions Api V1 Statements  Statement Id  Versions Get
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+  /api/v1/statements/{statement_id}/versions/{revision}:
+    get:
+      tags:
+      - Statements
+      summary: Получить архивную редакцию ведомости
+      description: Прочитать точный снимок без изменения текущей редакции.
+      operationId: get_statement_version_api_v1_statements__statement_id__versions__revision__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: statement_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      - name: revision
+        in: path
+        required: true
+        schema:
+          type: integer
+          maximum: 2147483647
+          minimum: 1
+          title: Revision
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatementResponse'
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+  /api/v1/statements/{statement_id}/versions/{revision}/pdf:
+    get:
+      tags:
+      - Statements
+      summary: Выгрузить архивную редакцию PDF
+      description: Проверить область архивного снимка при каждой бинарной выдаче.
+      operationId: download_statement_version_pdf_api_v1_statements__statement_id__versions__revision__pdf_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: statement_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      - name: revision
+        in: path
+        required: true
+        schema:
+          type: integer
+          maximum: 2147483647
+          minimum: 1
+          title: Revision
+      responses:
+        '200':
+          description: Бинарный PDF
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+  /api/v1/statements/{statement_id}/versions/{revision}/excel:
+    get:
+      tags:
+      - Statements
+      summary: Выгрузить архивную редакцию Excel
+      description: Проверить область архивного снимка перед выгрузкой таблицы.
+      operationId: download_statement_version_excel_api_v1_statements__statement_id__versions__revision__excel_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: statement_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      - name: revision
+        in: path
+        required: true
+        schema:
+          type: integer
+          maximum: 2147483647
+          minimum: 1
+          title: Revision
+      responses:
+        '200':
+          description: Бинарный Excel
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+  /api/v1/statements/{statement_id}/exports:
+    post:
+      tags:
+      - Statements
+      summary: Создать файл и ссылку на 15 минут
+      description: Проверить область при каждой новой выдаче и подтвердить сохранность файла.
+      operationId: create_statement_export_api_v1_statements__statement_id__exports_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: statement_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatementExportRequest'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatementFileResponse'
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+  /api/v1/statements/files/{file_id}:
+    get:
+      tags:
+      - Statements
+      summary: Прочитать файл по ограниченной ссылке
+      description: Выдать неизменяемый файл по capability до истечения исходных 900 секунд.
+      operationId: get_statement_file_api_v1_statements_files__file_id__get
+      security:
+      - statementFileToken: []
+      parameters:
+      - name: file_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: File Id
+      responses:
+        '200':
+          description: Сохранённый PDF или XLSX
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+        '410':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Срок ссылки истёк
 components:
   securitySchemes:
+    statementFileToken:
+      type: apiKey
+      in: query
+      name: token
     bearerAuth:
       type: http
       scheme: bearer
@@ -2370,7 +3586,7 @@ components:
         application/problem+json:
           schema: {$ref: "#/components/schemas/Problem"}
     Conflict:
-      description: "Конфликт состояния: дубль, закрытая ведомость"
+      description: "Конфликт состояния: повтор занятия"
       content:
         application/problem+json:
           schema: {$ref: "#/components/schemas/Problem"}
@@ -2391,6 +3607,498 @@ components:
           schema: {$ref: "#/components/schemas/Problem"}
 
   schemas:
+    StatementFileResponse:
+      properties:
+        file_id:
+          type: string
+          format: uuid
+          title: File Id
+        statement_id:
+          type: string
+          format: uuid
+          title: Statement Id
+        workflow_revision:
+          type: integer
+          title: Workflow Revision
+        media_type:
+          type: string
+          title: Media Type
+        size_bytes:
+          type: integer
+          title: Size Bytes
+        sha256:
+          type: string
+          title: Sha256
+        template_id:
+          type: string
+          title: Template Id
+        expires_at:
+          type: string
+          format: date-time
+          title: Expires At
+        download_url:
+          type: string
+          title: Download Url
+      type: object
+      required:
+      - file_id
+      - statement_id
+      - workflow_revision
+      - media_type
+      - size_bytes
+      - sha256
+      - template_id
+      - expires_at
+      - download_url
+      title: StatementFileResponse
+      description: Сохранённый файл и ссылка с исходным сроком действия 900 секунд.
+    StatementExportRequest:
+      properties:
+        format:
+          type: string
+          enum:
+          - pdf
+          - xlsx
+          title: Format
+        workflow_revision:
+          anyOf:
+          - type: integer
+            maximum: 2147483647.0
+            minimum: 1.0
+          - type: 'null'
+          title: Workflow Revision
+      additionalProperties: false
+      type: object
+      required:
+      - format
+      title: StatementExportRequest
+      description: Формат и необязательная точная архивная редакция выгрузки.
+    StatementVersionInfo:
+      properties:
+        workflow_revision:
+          type: integer
+          title: Workflow Revision
+        workflow_state:
+          type: string
+          title: Workflow State
+        archived:
+          type: boolean
+          title: Archived
+        action:
+          type: string
+          title: Action
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+      type: object
+      required:
+      - workflow_revision
+      - workflow_state
+      - archived
+      - action
+      - created_at
+      title: StatementVersionInfo
+      description: Открытая редакция или неизменяемый архив в области доступа пользователя.
+    StatementRevisionRequest:
+      properties:
+        revision:
+          type: integer
+          maximum: 2147483647.0
+          minimum: 1.0
+          title: Revision
+        workflow_revision:
+          type: integer
+          minimum: 1.0
+          title: Workflow Revision
+        reason:
+          type: string
+          maxLength: 1000
+          minLength: 10
+          title: Reason
+      additionalProperties: false
+      type: object
+      required:
+      - revision
+      - workflow_revision
+      - reason
+      title: StatementRevisionRequest
+      description: Предметная и локальная версии с обязательным основанием действия УО.
+    StatementImport:
+      properties:
+        source_guid:
+          type: string
+          format: uuid
+          title: Source Guid
+        revision:
+          type: integer
+          maximum: 2147483647.0
+          minimum: 1.0
+          title: Revision
+      additionalProperties: false
+      type: object
+      required:
+      - source_guid
+      - revision
+      title: StatementImport
+      description: Ссылка на уже существующую мастер-ведомость.
+    StatementListItem:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        source_guid:
+          type: string
+          format: uuid
+          title: Source Guid
+        offering_id:
+          type: string
+          format: uuid
+          title: Offering Id
+        period_id:
+          type: string
+          format: uuid
+          title: Period Id
+        source_status:
+          type: string
+          title: Source Status
+        kind:
+          type: string
+          enum:
+          - regular
+          - individual
+          - exam_sheet
+          - retake_1
+          - retake_2
+          - academic_difference
+          title: Kind
+        version:
+          type: integer
+          maximum: 2147483647.0
+          minimum: 1.0
+          title: Version
+        number:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Number
+      type: object
+      required:
+      - id
+      - source_guid
+      - offering_id
+      - period_id
+      - source_status
+      - kind
+      - version
+      - number
+      title: StatementListItem
+      description: Метаданные ведомости в разрешённой области чтения.
+    StatementMutation:
+      properties:
+        revision:
+          type: integer
+          maximum: 2147483647.0
+          minimum: 1.0
+          title: Revision
+        values:
+          additionalProperties:
+            anyOf:
+            - type: string
+            - type: 'null'
+          type: object
+          maxProperties: 1000
+          title: Values
+        rows:
+          items:
+            $ref: '#/components/schemas/StatementRowChange'
+          type: array
+          maxItems: 10000
+          title: Rows
+        workflow_revision:
+          anyOf:
+          - type: integer
+            minimum: 1.0
+          - type: 'null'
+          title: Workflow Revision
+        reason:
+          anyOf:
+          - type: string
+            maxLength: 1000
+            pattern: ^[^\u0000]*$
+          - type: 'null'
+          title: Reason
+      additionalProperties: false
+      type: object
+      required:
+      - revision
+      title: StatementMutation
+      description: Ожидаемая предметная версия и значения для согласованного адаптера.
+    StatementPage:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/StatementListItem'
+          type: array
+          title: Items
+        total:
+          type: integer
+          title: Total
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+      type: object
+      required:
+      - items
+      - total
+      title: StatementPage
+      description: Страница с подсчётом только разрешённых ведомостей.
+    StatementResponse:
+      properties:
+        source_guid:
+          type: string
+          format: uuid
+          title: Source Guid
+        offering_id:
+          type: string
+          format: uuid
+          title: Offering Id
+        period_id:
+          type: string
+          format: uuid
+          title: Period Id
+        kind:
+          type: string
+          enum:
+          - regular
+          - individual
+          - exam_sheet
+          - retake_1
+          - retake_2
+          - academic_difference
+          title: Kind
+        source_status:
+          type: string
+          maxLength: 64
+          minLength: 1
+          title: Source Status
+        workflow_state:
+          anyOf:
+          - type: string
+            enum:
+            - draft
+            - formed
+            - signed
+            - closed
+          - type: 'null'
+          title: Workflow State
+        workflow_revision:
+          type: integer
+          minimum: 1.0
+          title: Workflow Revision
+          default: 1
+        version:
+          type: integer
+          maximum: 2147483647.0
+          minimum: 1.0
+          title: Version
+        number:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Number
+        discipline:
+          type: string
+          maxLength: 500
+          minLength: 1
+          title: Discipline
+        period:
+          type: string
+          maxLength: 500
+          minLength: 1
+          title: Period
+        rows:
+          items:
+            $ref: '#/components/schemas/StatementRow'
+          type: array
+          maxItems: 10000
+          title: Rows
+        formed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Formed At
+        fixed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Fixed At
+        signed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Signed At
+        signature_stub:
+          type: boolean
+          title: Signature Stub
+          default: false
+        source_signature_confirmed:
+          type: boolean
+          title: Source Signature Confirmed
+          default: false
+        signed_by:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Signed By
+        closed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Closed At
+        template_id:
+          type: string
+          maxLength: 128
+          minLength: 1
+          title: Template Id
+          default: lks_v1
+        id:
+          type: string
+          format: uuid
+          title: Id
+        imported_at:
+          type: string
+          format: date-time
+          title: Imported At
+      additionalProperties: false
+      type: object
+      required:
+      - source_guid
+      - offering_id
+      - period_id
+      - kind
+      - source_status
+      - version
+      - discipline
+      - period
+      - rows
+      - id
+      - imported_at
+      title: StatementResponse
+      description: Карточка сохранённой ведомости с локальным идентификатором.
+    StatementRow:
+      properties:
+        source_slot_id:
+          type: string
+          maxLength: 64
+          minLength: 1
+          title: Source Slot Id
+        student_id:
+          type: string
+          format: uuid
+          title: Student Id
+        group_id:
+          type: string
+          maxLength: 64
+          minLength: 1
+          title: Group Id
+        student_name:
+          type: string
+          maxLength: 500
+          minLength: 1
+          title: Student Name
+        current_rating:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Current Rating
+        final_mark:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Final Mark
+        total:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Total
+        admitted:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Admitted
+        final_points:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Final Points
+        final_points_entered:
+          type: boolean
+          title: Final Points Entered
+          default: false
+        calculation_state:
+          type: string
+          enum:
+          - manual
+          - calculated
+          - stale
+          title: Calculation State
+          default: manual
+        calculation_points:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Calculation Points
+      additionalProperties: false
+      type: object
+      required:
+      - source_slot_id
+      - student_id
+      - group_id
+      - student_name
+      title: StatementRow
+      description: Сохранённый результат студента без локального пересчёта БРС.
+    StatementRowChange:
+      properties:
+        source_slot_id:
+          type: string
+          maxLength: 64
+          minLength: 1
+          title: Source Slot Id
+        final_mark:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Final Mark
+        final_points:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Final Points
+      additionalProperties: false
+      type: object
+      required:
+      - source_slot_id
+      title: StatementRowChange
+      description: Явно переданный результат существующей строки без изменения её идентичности.
     Problem:
       type: object
       required: [type, title, status, code]
@@ -2679,23 +4387,49 @@ components:
               comment: {type: string, maxLength: 500}
 
     AttendanceBulkRequest:
-      type: object
-      required: [lesson_id, items]
       properties:
-        lesson_id: {type: string, format: uuid}
+        lesson_id:
+          type: string
+          format: uuid
+          title: Lesson Id
         items:
-          type: array
-          maxItems: 200
           items:
-            type: object
-            required: [student_id]
             properties:
-              student_id: {type: string, format: uuid}
+              student_id:
+                type: string
+                format: uuid
+                title: Student Id
               status:
                 type: string
-                enum: [present, absent, late, excused, sick]
+                enum:
+                - present
+                - absent
+                - late
+                - excused
+                - sick
+                title: Status
                 default: absent
-
+            type: object
+            required:
+            - student_id
+            title: AttendanceBulkItem
+            description: Одна явно переданная отметка студента.
+          type: array
+          maxItems: 200
+          title: Items
+        reason:
+          anyOf:
+          - type: string
+            maxLength: 2000
+          - type: 'null'
+          title: Reason
+          description: Причина обязательна при записи позже 30 календарных дней от занятия
+      type: object
+      required:
+      - lesson_id
+      - items
+      title: AttendanceBulkRequest
+      description: Отметки одного занятия с частичной валидацией строк.
     BulkResult:
       type: object
       properties:
@@ -2884,39 +4618,6 @@ components:
                   min_points: {type: number}
                   grade: {type: string, pattern: '^[^\u0000]*$'}
             - {type: "null"}
-
-    Statement:
-      type: object
-      description: |
-        Прежняя форма локального представления; внешняя идентичность, виды, версии и
-        соответствие статусов Тандему требуют согласования. formed не означает генерацию PDF,
-        signed не заменяет закрытие учебным офисом. До уточнения контракт не задаёт
-        полную машину переходов фиксации, подписи/stub и закрытия.
-      properties:
-        id: {type: string, format: uuid}
-        offering_id: {type: string, format: uuid}
-        period: {$ref: "#/components/schemas/Ref"}
-        version: {type: integer}
-        status: {type: string, enum: [draft, formed, closed, signed]}
-        rows:
-          type: array
-          items:
-            type: object
-            properties:
-              student: {$ref: "#/components/schemas/Ref"}
-              grade: {type: string, nullable: true}
-              points: {type: number, nullable: true}
-        formed_at: {type: string, format: date-time}
-        closed_at: {type: string, format: date-time, nullable: true}
-        pdf_url: {type: string, nullable: true}
-
-    StatementCreate:
-      type: object
-      required: [offering_id, period_id]
-      properties:
-        offering_id: {type: string, format: uuid}
-        period_id: {type: string, format: uuid}
-        include_students_without_grades: {type: boolean, default: true}
 
     AuditRecord:
       properties:

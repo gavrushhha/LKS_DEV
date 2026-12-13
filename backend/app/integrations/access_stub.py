@@ -37,7 +37,24 @@ class StubGrant(BaseModel):
     resource: Literal["offering", "group", "grading_scale"]
     resource_id: str
     actions: tuple[
-        Literal["read", "write", "assign", "unlink", "delete", "submit", "approve", "return", "apply"], ...
+        Literal[
+            "read",
+            "write",
+            "assign",
+            "unlink",
+            "delete",
+            "submit",
+            "approve",
+            "return",
+            "apply",
+            "statement_submit",
+            "statement_sign",
+            "statement_close",
+            "statement_return",
+            "statement_annul",
+            "statement_reopen",
+        ],
+        ...,
     ]
 
 

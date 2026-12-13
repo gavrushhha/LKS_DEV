@@ -1,9 +1,9 @@
-"""Схемы массовой отметки посещаемости Т9.1."""
+"""Схемы массовой отметки посещаемости."""
 
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, SkipValidation
+from pydantic import BaseModel, Field, SkipValidation, field_validator
 
 AttendanceStatus = Literal["present", "absent", "late", "excused", "sick"]
 
@@ -20,3 +20,19 @@ class AttendanceBulkRequest(BaseModel):
 
     lesson_id: UUID
     items: list[SkipValidation[AttendanceBulkItem]] = Field(max_length=200)
+
+    reason: str | None = Field(
+        default=None,
+        max_length=2000,
+        description="Причина обязательна при записи позже 30 календарных дней от занятия",
+    )
+
+    @field_validator("reason")
+    @classmethod
+    def validate_reason(cls, value: str | None) -> str | None:
+        """Нормализовать причину и не допустить NUL в аудите."""
+        if value is not None:
+            if "\x00" in value:
+                raise ValueError("Причина не должна содержать NUL")
+            return value.strip()
+        return None

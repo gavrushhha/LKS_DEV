@@ -107,3 +107,71 @@ async def test_api_requires_authentication_and_valid_request(client):
     finally:
         app.dependency_overrides.pop(get_current_user, None)
         app.dependency_overrides.pop(get_attendance_service, None)
+
+
+@pytest.mark.parametrize("reason", [None, "Основание", "  Основание  ", ""])
+def test_optional_reason_is_normalized_without_new_minimum(reason):
+    request = AttendanceBulkRequest(lesson_id=uuid4(), items=[], reason=reason)
+    assert request.reason == (reason.strip() if reason is not None else None)
+    with pytest.raises(ValidationError):
+        AttendanceBulkRequest(lesson_id=uuid4(), items=[], reason="ошибка\x00")
+
+
+@pytest.mark.parametrize("explicit_null", [False, True])
+async def test_absent_reason_keeps_legacy_fingerprint(explicit_null):
+    import json
+    from hashlib import sha256
+
+    repository = MagicMock()
+    repository.bulk_upsert = AsyncMock(return_value=BulkResult())
+    access = AsyncMock(has_access=AsyncMock(return_value=True))
+    user = User(str(uuid4()), "test", ("teacher",))
+    body = {"lesson_id": str(uuid4()), "items": [{"student_id": str(uuid4())}]}
+    legacy_hash = sha256(
+        json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+    ).hexdigest()
+    request = AttendanceBulkRequest.model_validate(body | ({"reason": None} if explicit_null else {}))
+    await AttendanceService(repository, access).bulk_upsert(uuid4(), user, uuid4(), request)
+    assert repository.bulk_upsert.await_args.args[5] == legacy_hash
+
+
+@pytest.mark.parametrize(
+    "age,roles,reason,expected",
+    [
+        (30, ("teacher",), None, None),
+        (31, ("teacher",), "Основание", 403),
+        (31, ("methodist",), None, 422),
+        (31, ("admin",), "  ", 422),
+        (31, ("methodist",), "а", None),
+        (31, ("admin",), "а", None),
+    ],
+)
+def test_attendance_calendar_window(age, roles, reason, expected, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from app.core.attendance_rules import require_attendance_edit_window
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "journal_utc_offset_minutes", 180)
+    now = datetime(2026, 12, 13, 8, tzinfo=UTC)
+    lesson = now.date() - timedelta(days=age)
+    if expected is None:
+        require_attendance_edit_window(lesson, now, roles, reason)
+    else:
+        with pytest.raises(ApiError) as error:
+            require_attendance_edit_window(lesson, now, roles, reason)
+        assert error.value.status_code == expected
+
+
+def test_local_midnight_changes_window_for_both_writers(monkeypatch):
+    from datetime import UTC, date, datetime
+
+    from app.core.attendance_rules import require_attendance_edit_window
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "journal_utc_offset_minutes", 180)
+    lesson = date(2026, 11, 13)
+    require_attendance_edit_window(lesson, datetime(2026, 12, 13, 20, 59, tzinfo=UTC), ("teacher",), None)
+    with pytest.raises(ApiError) as error:
+        require_attendance_edit_window(lesson, datetime(2026, 12, 13, 21, 1, tzinfo=UTC), ("teacher",), None)
+    assert error.value.code == "edit_window_expired"
