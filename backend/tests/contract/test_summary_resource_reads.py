@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from app.main import app
 from app.schemas.common import Ref
 from app.schemas.summary import StudentSummary
-from scripts.export_openapi import verify_openapi_contract
+from scripts.export_openapi import GRADEBOOK_ROUTES, verify_openapi_contract
 
 
 def test_scoped_read_contracts_match_both_references():
@@ -18,7 +18,7 @@ def test_scoped_read_contracts_match_both_references():
 
 
 @pytest.mark.parametrize(
-    "route", ["/api/v1/grading-scales", "/api/v1/journal/offerings/{offering_id}/summary"]
+    "route", ["/api/v1/grading-scales", "/api/v1/journal/offerings/{offering_id}/summary", *GRADEBOOK_ROUTES]
 )
 @pytest.mark.parametrize("field", ["security", "parameters", "responses"])
 def test_contract_rejects_unprotected_or_widened_read(route, field):
@@ -26,6 +26,14 @@ def test_contract_rejects_unprotected_or_widened_read(route, field):
     schema = deepcopy(app.openapi())
     schema["paths"][route]["get"][field] = [] if field != "responses" else {}
     with pytest.raises(ValueError):
+        verify_openapi_contract(schema)
+
+
+def test_contract_rejects_gradebook_response_field_changes():
+    """Обнаружить изменение состава полей аттестации."""
+    schema = deepcopy(app.openapi())
+    schema["components"]["schemas"]["GradebookAssessment"]["properties"].pop("publication_state")
+    with pytest.raises(ValueError, match="GradebookAssessment"):
         verify_openapi_contract(schema)
 
 

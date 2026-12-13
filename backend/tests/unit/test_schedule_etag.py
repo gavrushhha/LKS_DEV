@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from httpx import AsyncClient
 
-from app.api.v1.schedule import _etag_matches
 from app.core.config import settings
 from app.core.deps import User, get_current_user
+from app.core.http_cache import etag_matches
 from app.core.schedule_cache import ScheduleCache
 from app.core.schedule_deps import get_schedule_service
 from app.main import app
@@ -36,7 +36,7 @@ from app.services.schedule_service import ScheduleService, ScheduleSource
     ],
 )
 def test_if_none_match(header: str | None, matches: bool) -> None:
-    assert _etag_matches(header, 'W/"abc"') is matches
+    assert etag_matches(header, 'W/"abc"') is matches
 
 
 async def test_conditional_schedule_requests(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
