@@ -187,6 +187,27 @@ jobs:
             lks-worker-smoke -m scripts.statement_worker --status
       - name: Integration tests
         run: pytest -q -m integration -k "not test_bulk_500_p95" --ignore=tests/integration/test_statements_postgres.py --ignore=tests/integration/test_statement_t11_postgres.py --ignore=tests/integration/test_statement_workflow_postgres.py --ignore=tests/integration/test_gradebook_reconciliation_postgres.py
+      - name: Gradebook API e2e without skips
+        run: |
+          python -m pytest -o addopts='' -q -m e2e tests/integration/test_gradebook_api_e2e.py --junitxml=gradebook-e2e.xml
+          python - <<'PY'
+          from xml.etree import ElementTree
+
+          report = ElementTree.parse("gradebook-e2e.xml").getroot()
+          suites = [report] if report.tag == "testsuite" else list(report.findall("testsuite"))
+          tests = sum(int(suite.attrib.get("tests", "0")) for suite in suites)
+          skipped = sum(int(suite.attrib.get("skipped", "0")) for suite in suites)
+          if not tests or skipped:
+              raise SystemExit("Обязательные HTTP-сценарии зачётки не должны пропускаться")
+          print(f"HTTP зачётки: {tests} сценариев, {skipped} пропусков")
+          PY
+      - name: Upload gradebook API acceptance
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradebook-api-e2e
+          path: backend/gradebook-e2e.xml
+          if-no-files-found: error
       - name: Grade bulk p95 (500 rows, 20 samples, limit 1.5 s)
         run: pytest -q -s tests/integration/test_t8_http_postgres.py::test_bulk_500_p95
       - name: Seed T5.2 search p95 data
