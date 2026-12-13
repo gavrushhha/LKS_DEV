@@ -11,7 +11,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.deps import User
 from app.core.errors import ApiError
 from app.domain.statement_workflow import SOURCE_STATES, statement_state
-from app.events.gradebook import mark_gradebook_updated
 from app.models.grading_scale import GradingScale
 from app.models.journal import AuditRecord, Offering, Statement
 from app.models.statement_support import (
@@ -335,8 +334,7 @@ class StatementRepository:
         record = await self.session.scalar(
             select(Statement).where(Statement.source_guid == snapshot.source_guid).with_for_update()
         )
-        previous_snapshot = statement_snapshot(record) if record is not None else None
-        before = previous_snapshot.model_dump(mode="json") if previous_snapshot is not None else None
+        before = statement_snapshot(record).model_dump(mode="json") if record else None
         previous_identity = record.source_identity_hash if record else None
         if imported and record is not None:
             if snapshot.source_identity_hash is None:
@@ -745,9 +743,5 @@ class StatementRepository:
                         attempts=0,
                     )
                 )
-            affected = {row.student_id for row in snapshot.rows}
-            if previous_snapshot is not None:
-                affected.update(row.student_id for row in previous_snapshot.rows)
-            await mark_gradebook_updated(self.session, affected, "statement")
         await self.session.flush()
         return record

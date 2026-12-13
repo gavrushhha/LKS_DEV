@@ -30,11 +30,3 @@ def trusted_resource_access(monkeypatch):
     access = AccessClient(AsyncMock(has_access=AsyncMock(return_value=True)))
     monkeypatch.setitem(app.dependency_overrides, get_access_client, lambda: access)
     return access
-
-
-@pytest.fixture
-def isolated_gradebook_updates(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
-    """Изолировать обработчик зачётки в модульных тестах писателей журнала."""
-    updates = AsyncMock()
-    monkeypatch.setattr("app.repositories.journal_repository.mark_gradebook_updated", updates)
-    return updates
