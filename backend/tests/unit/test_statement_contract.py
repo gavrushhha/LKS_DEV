@@ -22,7 +22,10 @@ def test_statement_contract_copies_match_runtime():
             continue
         assert reference["paths"][path] == operations
         for operation in operations.values():
-            assert operation["security"] == [{"bearerAuth": []}]
+            expected_security = (
+                "statementFileToken" if path == "/api/v1/statements/files/{file_id}" else "bearerAuth"
+            )
+            assert operation["security"] == [{expected_security: []}]
             for status, response in operation["responses"].items():
                 if int(status) >= 400:
                     assert set(response["content"]) == {"application/problem+json"}

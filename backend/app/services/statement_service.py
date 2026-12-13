@@ -2,9 +2,10 @@
 
 import asyncio
 import json
-from datetime import UTC, datetime
+import secrets
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from pydantic import ValidationError
 
@@ -19,11 +20,13 @@ from app.integrations.statement_contracts import (
     StatementSource,
 )
 from app.models.journal import Offering
+from app.models.statement_support import StatementFile
 from app.repositories.statement_repository import StatementRepository, statement_snapshot
 from app.schemas.statements import (
-    RATING_KINDS,
     SourceStatement,
     StatementAction,
+    StatementExportRequest,
+    StatementFileResponse,
     StatementImport,
     StatementListItem,
     StatementMutation,
@@ -230,10 +233,6 @@ class StatementService:
             )
             snapshot = self._validate_decision(current, decision.snapshot)
             if action == "refresh_rating":
-                if current.kind not in RATING_KINDS:
-                    raise ApiError(
-                        409, "statement_rating_not_applicable", "Этот вид не учитывает текущий рейтинг"
-                    )
                 snapshot = self._validate_decision(
                     current,
                     await self._rating.refresh(
@@ -422,3 +421,67 @@ class StatementService:
             media_type,
         )
         return content
+
+    async def create_file(
+        self, user: User, statement_id: UUID, request: StatementExportRequest
+    ) -> StatementFileResponse:
+        """Сохранить файл разрешённой редакции и выдать отдельную files-ссылку на 900 секунд."""
+        snapshot = (
+            await self.version(user, statement_id, request.workflow_revision)
+            if request.workflow_revision is not None
+            else await self.get(user, statement_id)
+        )
+        content, media_type = await asyncio.to_thread(render_statement, snapshot, request.format)
+        digest, identifier, token = sha256(content).hexdigest(), uuid4(), secrets.token_urlsafe(32)
+        object_key = (
+            f"statements/{statement_id}/revisions/{snapshot.workflow_revision}/{digest}.{request.format}"
+        )
+        await self._files.put(object_key, content, media_type)
+        # Подтверждение чтением не позволяет выдать ссылку на неполный/неверный объект.
+        stored = await self._files.get(object_key)
+        if sha256(stored).hexdigest() != digest or len(stored) != len(content):
+            raise ApiError(503, "statement_file_integrity", "Сохранённый файл не прошёл проверку")
+        now = datetime.now(UTC)
+        async with self._repository.session.begin():
+            offering = await self._repository.offering(snapshot.offering_id)
+            await self._authorize(user, snapshot, offering)
+            record = StatementFile(
+                id=identifier,
+                statement_id=statement_id,
+                workflow_revision=snapshot.workflow_revision,
+                object_key=object_key,
+                media_type=media_type,
+                size_bytes=len(content),
+                sha256=digest,
+                template_id=snapshot.template_id,
+                token_hash=sha256(token.encode()).hexdigest(),
+                created_at=now,
+                expires_at=now + timedelta(seconds=900),
+            )
+            await self._repository.add_file(record)
+        return StatementFileResponse(
+            file_id=identifier,
+            statement_id=statement_id,
+            workflow_revision=snapshot.workflow_revision,
+            media_type=media_type,
+            size_bytes=len(content),
+            sha256=digest,
+            template_id=snapshot.template_id,
+            expires_at=record.expires_at,
+            download_url=f"/api/v1/statements/files/{identifier}?token={token}",
+        )
+
+    async def download_file(self, file_id: UUID, token: str) -> tuple[bytes, str]:
+        """Применить исходный TTL capability без повторного access после выдачи ссылки."""
+        async with self._repository.session.begin():
+            record = await self._repository.file(file_id)
+            if record is None or not secrets.compare_digest(
+                record.token_hash, sha256(token.encode()).hexdigest()
+            ):
+                raise ApiError(404, "statement_file_not_found", "Файл не найден")
+            if record.expires_at <= datetime.now(UTC):
+                raise ApiError(410, "statement_file_expired", "Срок действия ссылки истёк")
+            content = await self._files.get(record.object_key)
+            if len(content) != record.size_bytes or sha256(content).hexdigest() != record.sha256:
+                raise ApiError(503, "statement_file_integrity", "Файл не прошёл проверку целостности")
+            return content, record.media_type

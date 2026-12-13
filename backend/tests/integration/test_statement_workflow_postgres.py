@@ -405,3 +405,85 @@ async def test_reimport_historical_closed_does_not_close_reopened_period(stateme
     async with ctx.sessions() as session:
         assert await StatementRepository(session).period_closed(ctx.offering_id, ctx.period)
         assert await read_statement_status(session, ctx.offering_id) == "closed"
+
+
+@pytest.mark.parametrize("extension", ["pdf", "xlsx"])
+async def test_files_api_persists_bytes_ttl_revocation_and_integrity(statements_api, tmp_path, extension):
+    from datetime import timedelta
+    from hashlib import sha256
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+    from pypdf import PdfReader
+    from test_statement_t11_postgres import state
+
+    from app.models.statement_support import StatementFile
+
+    ctx = statements_api
+    root = tmp_path / "files-api"
+    app.state.statement_files = LocalStatementFiles(root)
+    first = await prepare(ctx)
+    path = f"/api/v1/statements/{first['id']}"
+    before = await state(ctx, first["id"])
+    stamp = datetime.now(UTC)
+    created = await ctx.client.post(path + "/exports", json={"format": extension})
+    assert created.status_code == 201, created.text
+    metadata = created.json()
+    assert metadata["file_id"] and metadata["template_id"] == "lks_v1"
+    expires = datetime.fromisoformat(metadata["expires_at"].replace("Z", "+00:00"))
+    assert 899 <= (expires - stamp).total_seconds() <= 901
+    downloaded = await ctx.client.get(metadata["download_url"])
+    assert downloaded.status_code == 200
+    assert downloaded.headers["content-type"] == metadata["media_type"]
+    assert len(downloaded.content) == metadata["size_bytes"]
+    assert sha256(downloaded.content).hexdigest() == metadata["sha256"]
+    if extension == "pdf":
+        text = "".join(page.extract_text() for page in PdfReader(BytesIO(downloaded.content)).pages)
+    else:
+        text = " ".join(
+            str(cell.value) for row in load_workbook(BytesIO(downloaded.content)).active for cell in row
+        )
+    assert "Обычная ведомость" in text and "Алгебра" in text and "Тестовый Студент" in text
+    assert await state(ctx, first["id"]) == before
+    wrong = metadata["download_url"][:-1] + ("A" if metadata["download_url"][-1] != "A" else "B")
+    assert (await ctx.client.get(wrong)).status_code == 404
+    ctx.provider.has_access.return_value = False
+    assert (await ctx.client.post(path + "/exports", json={"format": extension})).status_code == 403
+    assert (await ctx.client.get(metadata["download_url"])).content == downloaded.content
+    ctx.provider.has_access.return_value = True
+    async with ctx.sessions() as session:
+        file = await session.get(StatementFile, UUID(metadata["file_id"]))
+        object_key = file.object_key
+    (root / object_key).write_bytes(b"corrupted")
+    assert (await ctx.client.get(metadata["download_url"])).status_code == 503
+    (root / object_key).write_bytes(downloaded.content)
+    async with ctx.sessions.begin() as session:
+        await session.execute(
+            update(StatementFile)
+            .where(StatementFile.id == UUID(metadata["file_id"]))
+            .values(expires_at=datetime.now(UTC) - timedelta(seconds=1))
+        )
+    assert (await ctx.client.get(metadata["download_url"])).status_code == 410
+    assert await state(ctx, first["id"]) == before
+
+
+async def test_export_storage_failure_has_no_file_metadata_or_subject_writes(statements_api):
+    from test_statement_t11_postgres import state
+
+    from app.core.errors import ApiError
+    from app.models.statement_support import StatementFile
+
+    ctx = statements_api
+    first = await prepare(ctx)
+    before = await state(ctx, first["id"])
+    app.state.statement_files = AsyncMock()
+    app.state.statement_files.put.side_effect = ApiError(503, "statement_files_unavailable", "Тестовый отказ")
+    failed = await ctx.client.post(f"/api/v1/statements/{first['id']}/exports", json={"format": "pdf"})
+    assert failed.status_code == 503
+    assert await state(ctx, first["id"]) == before
+    async with ctx.sessions() as session:
+        assert not list(
+            await session.scalars(
+                select(StatementFile).where(StatementFile.statement_id == UUID(first["id"]))
+            )
+        )

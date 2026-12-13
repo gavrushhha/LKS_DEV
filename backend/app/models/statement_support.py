@@ -1,4 +1,4 @@
-"""Хранение предметных событий электронной ведомости."""
+"""Хранение событий, архива и файлов электронной ведомости."""
 
 from datetime import datetime
 from uuid import UUID, uuid4
@@ -60,3 +60,20 @@ class StatementPeriod(Base):
     reopened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     reopened_by: Mapped[UUID] = mapped_column(Uuid)
     reason: Mapped[str] = mapped_column(String(1000))
+
+
+class StatementFile(Base):
+    """Неизменяемый файл редакции и ограниченная по времени ссылка files ЛКС."""
+
+    __tablename__ = "statement_file"
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    statement_id: Mapped[UUID] = mapped_column(Uuid, index=True)
+    workflow_revision: Mapped[int] = mapped_column(Integer)
+    object_key: Mapped[str] = mapped_column(String(500))
+    media_type: Mapped[str] = mapped_column(String(128))
+    size_bytes: Mapped[int] = mapped_column(Integer)
+    sha256: Mapped[str] = mapped_column(String(64))
+    template_id: Mapped[str] = mapped_column(String(128))
+    token_hash: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)

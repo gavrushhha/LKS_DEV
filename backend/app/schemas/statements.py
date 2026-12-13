@@ -51,7 +51,7 @@ class SourceStatement(BaseModel):
     signature_observed: bool = Field(default=False, exclude=True)
     signed_by: UUID | None = None
     closed_at: datetime | None = None
-    template_id: str = Field(default="technical_v1", min_length=1, max_length=128)
+    template_id: str = Field(default="lks_v1", min_length=1, max_length=128)
 
     @field_validator("formed_at", "fixed_at", "signed_at", "closed_at")
     @classmethod
@@ -176,3 +176,25 @@ class StatementVersionInfo(BaseModel):
     action: str
     created_at: datetime
     reason: str | None = None
+
+
+class StatementExportRequest(BaseModel):
+    """Формат и необязательная точная архивная редакция выгрузки."""
+
+    model_config = ConfigDict(extra="forbid")
+    format: Literal["pdf", "xlsx"]
+    workflow_revision: int | None = Field(default=None, ge=1, strict=True)
+
+
+class StatementFileResponse(BaseModel):
+    """Сохранённый файл и ссылка с исходным сроком действия 900 секунд."""
+
+    file_id: UUID
+    statement_id: UUID
+    workflow_revision: int
+    media_type: str
+    size_bytes: int
+    sha256: str
+    template_id: str
+    expires_at: datetime
+    download_url: str

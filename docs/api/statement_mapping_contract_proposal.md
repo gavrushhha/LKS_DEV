@@ -1,6 +1,6 @@
-# Кандидат контракта внешней identity ведомостей и offering
+# Контракт проверяемой identity ведомостей и offering
 
-Статус: техническое предложение, не принятая production карта и не новый API прав.
+Статус: принят технический контракт ЛКС по поручению пользователя от 13.12.2026; конкретная личная карта не поставляется в Git и не является новым API прав.
 Проверенный источник даёт journal GUID и epp_year_part GUID. В локальном Offering
 есть curriculum_unit_id, teacher_id, group_id и period_id, но нет внешней identity
 журнала/учебной части. Равенство UUID этих полей исходным GUID без контракта не
@@ -32,3 +32,45 @@ period и cache мостик к академической группе. Это 
 контракта runtime использует существующий явный StatementBinding и не заполняет
 несопоставленные offering/period автоматически. Subject version, retake kind,
 часть/масштаб и общий расчёт БРС остаются отдельными проверяемыми контрактами.
+
+
+## Обязательная карта reader
+
+Значение по source GUID содержит source_journal_guid, source_period_guid и source_slots:
+ключ slot ID → wpe_id (численная строка), wpe_guid, academic_group_guid. Прежняя карта
+без этих полей требует обновления и даёт контролируемый503. student_ids связывает
+cachedstudent_id с personrole GUID локального студента, student_groups — с численным
+academic group.id в ScheduleGroup.source_id. GUID группы не подменяет численный ID.
+
+SELECT строит все пути через WPE/yearpart/journal и EXISTS membership, затем cache
+academic группы, без произвольного LIMIT1 или удаления historical removed путей.
+Дубли путей, приводящие к одной идентичности, допустимы; любая другая конечная
+identity, несовпадение cachedstudent_id/w.student_id, GUID студента/WPE, журнала,
+периода или группы отклоняются. Численный offering/period проверяется сервисом.
+Это проверка текущих связей, не выдуманная историческая проекция.
+
+664 допускает обычную,1188 — экзаменационный лист. Для list 536/3472 явные пары
+причины code 8/GUID e2c3ed1b-bddf-47a3-b1fe-cf4c461cd7fb и code 2/GUID
+5ae42dbe-c6ef-4927-b458-5395ba44dd04 требуют ППА2 и академразницу соответственно.
+Остальные типы берутся из проверенной per-document карты; genericretake и trynumber
+не классифицируются автоматически. Неизвестный/неподтверждённый вид не снабжают
+выдуманным default. Версия карты задаётся явно при её публикации и проверяется API;
+нет утверждения, будто source schema содержит универсальную subject version.
+
+`python -m scripts.check_statement_bindings --source-guid UUID` проверяет новую карту
+на настроенных LKS/Tandem read-only соединениях. --calculate дополнительно запускает
+применимый общий расчёт без save/audit/outbox. Вывод — valid/kind/rows, без ID студентов,
+оценок, SQL, DSN и содержимого скриптов. Карта хранится вне проекта/Git с ограниченным
+доступом; настройки путей задаются STATEMENT_BINDINGS_FILE/STATEMENT_RATING_BINDINGS_FILE.
+
+
+Для известной formingdate каждый academic путь подтверждается историей:
+com_abs_history_element_t.owner_id=student.id → stud_prop_history_element_t по id,
+grouplink_id=academic group.id. Проверяется одна и та же группа на начале и конце
+дня, а также отсутствие иной/NULL группы во всём пересечении этого дня. Поэтому
+день перевода или несколько исторических групп не выбираются случайно. Только
+history_confirmed=true пути участвуют в карте; после этого конечная identity
+остаётся единственной. При NULL formingdate дату не придумывают: допускается только
+однозначный текущий путь с текущей локальной группой, неоднозначность даёт 503.
+При подтверждённой исторической группе текущая JournalStudent.group_id её не заменяет.
+Это техническое делегированное решение от 13.12.2026, не новое право доступа.

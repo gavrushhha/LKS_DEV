@@ -78,3 +78,6 @@ markers = [
     "contract: проверка соответствия OpenAPI-спеке",
     "e2e: сквозные сценарии через API",
 ]
+
+[tool.coverage.run]
+concurrency = ["greenlet", "thread"]

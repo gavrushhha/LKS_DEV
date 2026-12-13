@@ -83,7 +83,7 @@ async def test_real_s3_sdk_request_and_readback_contract_without_network():
             },
         )
         await S3StatementFiles(client, "local-test").put("statements/doc.pdf", content, "application/pdf")
-        assert client.get_object(Bucket="local-test", Key="statements/doc.pdf")["Body"].read() == content
+        assert await S3StatementFiles(client, "local-test").get("statements/doc.pdf") == content
         stub.assert_no_pending_responses()
     client.close()
 

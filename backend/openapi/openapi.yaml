@@ -2610,7 +2610,7 @@ paths:
     post:
       tags:
       - Statements
-      summary: Явно обновить рейтинг ведомости
+      summary: Явно обновить рейтинг и применимые итоги ведомости
       description: Запросить применимый расчёт без фоновой подмены сохранённых итогов.
       operationId: refresh_statement_rating_api_v1_statements__statement_id__refresh_rating_post
       security:
@@ -3331,8 +3331,149 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
           description: Не настроена обязательная зависимость или политика
+  /api/v1/statements/{statement_id}/exports:
+    post:
+      tags:
+      - Statements
+      summary: Создать файл и ссылку на 15 минут
+      description: Проверить область при каждой новой выдаче и подтвердить сохранность файла.
+      operationId: create_statement_export_api_v1_statements__statement_id__exports_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: statement_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Statement Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatementExportRequest'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatementFileResponse'
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+  /api/v1/statements/files/{file_id}:
+    get:
+      tags:
+      - Statements
+      summary: Прочитать файл по ограниченной ссылке
+      description: Выдать неизменяемый файл по capability до истечения исходных 900 секунд.
+      operationId: get_statement_file_api_v1_statements_files__file_id__get
+      security:
+      - statementFileToken: []
+      parameters:
+      - name: file_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: File Id
+      responses:
+        '200':
+          description: Сохранённый PDF или XLSX
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Некорректные параметры
+        '401':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Требуется аутентификация
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Нет доступа
+        '404':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Ведомость не найдена
+        '409':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Конфликт состояния или версии
+        '503':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Не настроена обязательная зависимость или политика
+        '410':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          description: Срок ссылки истёк
 components:
   securitySchemes:
+    statementFileToken:
+      type: apiKey
+      in: query
+      name: token
     bearerAuth:
       type: http
       scheme: bearer
@@ -3401,6 +3542,71 @@ components:
           schema: {$ref: "#/components/schemas/Problem"}
 
   schemas:
+    StatementFileResponse:
+      properties:
+        file_id:
+          type: string
+          format: uuid
+          title: File Id
+        statement_id:
+          type: string
+          format: uuid
+          title: Statement Id
+        workflow_revision:
+          type: integer
+          title: Workflow Revision
+        media_type:
+          type: string
+          title: Media Type
+        size_bytes:
+          type: integer
+          title: Size Bytes
+        sha256:
+          type: string
+          title: Sha256
+        template_id:
+          type: string
+          title: Template Id
+        expires_at:
+          type: string
+          format: date-time
+          title: Expires At
+        download_url:
+          type: string
+          title: Download Url
+      type: object
+      required:
+      - file_id
+      - statement_id
+      - workflow_revision
+      - media_type
+      - size_bytes
+      - sha256
+      - template_id
+      - expires_at
+      - download_url
+      title: StatementFileResponse
+      description: Сохранённый файл и ссылка с исходным сроком действия 900 секунд.
+    StatementExportRequest:
+      properties:
+        format:
+          type: string
+          enum:
+          - pdf
+          - xlsx
+          title: Format
+        workflow_revision:
+          anyOf:
+          - type: integer
+            minimum: 1.0
+          - type: 'null'
+          title: Workflow Revision
+      additionalProperties: false
+      type: object
+      required:
+      - format
+      title: StatementExportRequest
+      description: Формат и необязательная точная архивная редакция выгрузки.
     StatementVersionInfo:
       properties:
         workflow_revision:
@@ -3696,7 +3902,7 @@ components:
           maxLength: 128
           minLength: 1
           title: Template Id
-          default: technical_v1
+          default: lks_v1
         id:
           type: string
           format: uuid

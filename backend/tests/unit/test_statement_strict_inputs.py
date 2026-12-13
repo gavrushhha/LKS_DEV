@@ -21,6 +21,9 @@ from app.source.tandem.statement_reader import StatementBinding
 def source_binding():
     """Построить синтетическую корректную карту с документированными делителями."""
     return {
+        "source_journal_guid": str(uuid4()),
+        "source_period_guid": str(uuid4()),
+        "source_slots": {},
         "offering_id": str(uuid4()),
         "period_id": str(uuid4()),
         "version": 1,

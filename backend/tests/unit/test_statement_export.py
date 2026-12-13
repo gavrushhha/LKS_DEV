@@ -97,3 +97,55 @@ def test_export_fixation_stage_does_not_invent_missing_date(status, dated):
         assert "Фиксация: " + expected in text
         if not dated:
             assert snapshot.fixed_at is None
+
+
+@pytest.mark.parametrize(
+    "kind,title,rating",
+    [
+        ("regular", "Обычная ведомость", True),
+        ("individual", "Индивидуальная ведомость", True),
+        ("exam_sheet", "Экзаменационный лист", True),
+        ("retake_1", "Ведомость ППА 1", True),
+        ("retake_2", "Ведомость ППА 2", False),
+        ("academic_difference", "Лист академической разницы", False),
+    ],
+)
+def test_own_versioned_templates_for_six_kinds(kind, title, rating):
+    from app.schemas.statements import StatementRow
+
+    snapshot = StatementResponse(
+        id=uuid4(),
+        imported_at=datetime.now(UTC),
+        source_guid=uuid4(),
+        offering_id=uuid4(),
+        period_id=uuid4(),
+        version=1,
+        kind=kind,
+        source_status="readyClose",
+        source_signature_confirmed=True,
+        discipline="Алгебра",
+        period="Осень",
+        rows=[
+            StatementRow(
+                source_slot_id="10",
+                student_id=uuid4(),
+                student_name="Студент",
+                group_id="1",
+                current_rating="3.14159" if rating else None,
+                final_points=0,
+                total="0",
+                final_mark="2",
+            )
+        ],
+    )
+    for extension in ("pdf", "xlsx"):
+        content, _ = render_statement(snapshot, extension)
+        if extension == "pdf":
+            text = "".join(page.extract_text() for page in PdfReader(BytesIO(content)).pages)
+        else:
+            text = " ".join(str(cell.value) for row in load_workbook(BytesIO(content)).active for cell in row)
+        assert title in text and "Бланк ЛКС lks_v1" in text
+        assert "Подпись: подтверждены данные источника" in text
+        assert ("3.14159" in text) is rating
+        if not rating:
+            assert "Текущий рейтинг не учитывается" in text

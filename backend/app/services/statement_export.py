@@ -27,16 +27,31 @@ PDF_MEDIA = "application/pdf"
 XLSX_MEDIA = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
+KINDS = {
+    "regular": "Обычная ведомость",
+    "individual": "Индивидуальная ведомость",
+    "exam_sheet": "Экзаменационный лист",
+    "retake_1": "Ведомость ППА 1",
+    "retake_2": "Ведомость ППА 2",
+    "academic_difference": "Лист академической разницы",
+}
+
+
 def _cells(snapshot: StatementResponse) -> list[list[str]]:
-    result = [["Студент", "Группа", "Текущий рейтинг", "Итоговый ЭК", "Итого", "Допуск"]]
+    rating = snapshot.kind in RATING_KINDS
+    result = [
+        ["Студент", "Группа"]
+        + (["Текущий рейтинг"] if rating else [])
+        + ["Баллы контроля", "Итоговый ЭК", "Итого", "Допуск"]
+    ]
     for row in snapshot.rows:
         result.append(
-            [
-                row.student_name,
-                row.group_id,
-                (row.current_rating or "—") if snapshot.kind in RATING_KINDS else "Не учитывается",
+            [row.student_name, row.group_id]
+            + ([row.current_rating if row.current_rating is not None else "—"] if rating else [])
+            + [
+                str(row.final_points) if row.final_points is not None else "—",
                 row.final_mark or "—",
-                row.total or "—",
+                row.total if row.total is not None else "—",
                 "—" if row.admitted is None else ("Да" if row.admitted else "Нет"),
             ]
         )
@@ -67,6 +82,8 @@ def _caption(snapshot: StatementResponse) -> list[str]:
         else ("закрыта, дата отсутствует в снимке" if stage == "closed" else "не закрыта")
     )
     signature = "Подпись: нет сведений в снимке"
+    if snapshot.source_signature_confirmed:
+        signature = "Подпись: подтверждены данные источника; дата и подписант не прочитаны"
     if snapshot.signed_at or snapshot.signed_by or snapshot.signature_stub:
         signed_date = snapshot.signed_at.isoformat() if snapshot.signed_at else "дата отсутствует в снимке"
         signature = (
@@ -78,18 +95,23 @@ def _caption(snapshot: StatementResponse) -> list[str]:
         f"Ведомость {snapshot.number or snapshot.source_guid}",
         f"Дисциплина: {snapshot.discipline}",
         f"Период: {snapshot.period}",
-        f"Вид: {snapshot.kind}; версия: {snapshot.version}; редакция: {snapshot.workflow_revision}; "
+        f"Вид: {KINDS[snapshot.kind]}; версия: {snapshot.version}; редакция: {snapshot.workflow_revision}; "
         f"стадия: {stage}; статус источника: {snapshot.source_status}",
         f"Фиксация: {fixation}",
         signature,
         f"Закрытие: {closure}",
-        "Технический шаблон. Производственный бланк не согласован.",
+        f"Бланк ЛКС {snapshot.template_id}; {KINDS[snapshot.kind]}. "
+        + (
+            "Рейтинг учтён в сохранённом снимке."
+            if snapshot.kind in RATING_KINDS
+            else "Текущий рейтинг не учитывается."
+        ),
     ]
 
 
 def render_statement(snapshot: StatementResponse, extension: str) -> tuple[bytes, str]:
     """Сформировать бинарный документ без изменения данных и стадии ведомости."""
-    if snapshot.template_id != "technical_v1":
+    if snapshot.template_id not in {"technical_v1", "lks_v1"}:
         raise ApiError(503, "statement_template_unavailable", "Шаблон ведомости не подключён")
     output = BytesIO()
     if extension == "xlsx":
@@ -133,7 +155,7 @@ def render_statement(snapshot: StatementResponse, extension: str) -> tuple[bytes
     elements.append(Spacer(1, 12))
     table = Table(
         [[Paragraph(escape(value), style) for value in row] for row in _cells(snapshot)],
-        colWidths=[210, 100, 120, 100, 100, 100],
+        colWidths=[190] + [570 / (len(_cells(snapshot)[0]) - 1)] * (len(_cells(snapshot)[0]) - 1),
         repeatRows=1,
     )
     table.setStyle(

@@ -43,6 +43,7 @@ from app.models.journal import (
 from app.models.schedule_dictionary import ScheduleGroup
 from app.models.statement_support import (
     StatementEvent,
+    StatementFile,
     StatementImportRequest,
     StatementPeriod,
     StatementRevision,
@@ -150,6 +151,7 @@ async def statements_api(monkeypatch):
             )
             await session.execute(delete(StatementEvent).where(StatementEvent.statement_id.in_(ids)))
             await session.execute(delete(AuditRecord).where(AuditRecord.entity_id.in_(ids)))
+            await session.execute(delete(StatementFile).where(StatementFile.statement_id.in_(ids)))
             await session.execute(delete(StatementRevision).where(StatementRevision.statement_id.in_(ids)))
             await session.execute(delete(Statement).where(Statement.offering_id == offering_id))
             lessons = select(Lesson.id).where(Lesson.offering_id == offering_id)

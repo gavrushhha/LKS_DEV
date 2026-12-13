@@ -96,6 +96,10 @@ class StatementFiles(Protocol):
         """Сохранить файл по устойчивому ключу без публичной ссылки."""
         ...
 
+    async def get(self, key: str) -> bytes:
+        """Прочитать сохранённый объект по внутреннему ключу."""
+        ...
+
 
 class TransientStatementFiles:
     """Временный режим бинарной выдачи без постоянного хранилища."""
@@ -104,6 +108,10 @@ class TransientStatementFiles:
         """Оставить постоянное хранение отключённым до подключения files/S3."""
         return None
 
+    async def get(self, key: str) -> bytes:
+        """Не выдавать фиктивное содержимое из временного адаптера."""
+        raise ApiError(503, "statement_files_unavailable", "Временное хранилище не сохраняет файлы")
+
 
 class UnconfiguredStatementFiles:
     """Недоступное постоянное хранилище без ложного подтверждения сохранения."""
@@ -111,3 +119,7 @@ class UnconfiguredStatementFiles:
     async def put(self, key: str, content: bytes, media_type: str) -> None:
         """Отказать в выдаче, если обязательное хранение не подключено."""
         raise ApiError(503, "statement_files_unavailable", "Постоянное хранилище ведомостей не настроено")
+
+    async def get(self, key: str) -> bytes:
+        """Отказать в чтении из ненастроенного хранилища."""
+        raise ApiError(503, "statement_files_unavailable", "Хранилище ведомостей не настроено")

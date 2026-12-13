@@ -516,8 +516,21 @@ access подменяются явно управляемым provider; producti
 Для проверки без брокера: переопределить команду образом на
 `python -m scripts.statement_worker --status`, передав отдельный LKS_DB_DSN.
 Постоянный worker запускается той же командой без --status; нужны согласованный
-STATEMENT_EVENTS_EXCHANGE и служебный RABBITMQ_DSN. При использовании web-образа
+STATEMENT_EVENTS_EXCHANGE (внутренний topic `lks.statements.v1`) и служебный RABBITMQ_DSN. При использовании web-образа
 для постоянного worker следует отключить его HTTP healthcheck; отдельный Compose
 сервис не создаётся без выбранной схемы эксплуатации.
 В CI отдельная *_test БД мигрируется и все PostgreSQL сценарии ведомостей проходят
 отдельным шагом с запретом skip; runtime smoke выполняет --status без брокера.
+
+
+Штатная политика ведомостей: typed fill → явный общий расчёт → submit → sign-stub → close.
+Метаданные исходной версии и локальной редакции разделены; возврат, аннулирование и
+повторное открытие требуют отдельных scoped grants УО/руководителя и причины, прежние
+снимки доступны через versions. Решения пользователя от 13.12.2026 записаны в матрице;
+прежний default policy503 не является штатным режимом. Реальная ЭП не заявляется.
+POST `/api/v1/statements/{id}/exports` создаёт file_id/SHA256/template_id и ссылку 900с;
+бинарные PDF/Excel сохранены. Старый URL живёт исходный TTL после отзыва, новый требует
+актуального доступа. Приняты собственные бланки ЛКС lks_v1, runtime содержит DejaVuSans.
+Проверяемый source manifest включает journal/period и все WPE/academic group paths;
+предпроверка `python -m scripts.check_statement_bindings --source-guid UUID [--calculate]`
+не записывает данные и не выводит персональные строки. Карты/credentials хранят вне Git.

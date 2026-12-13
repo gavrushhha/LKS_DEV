@@ -14,6 +14,7 @@ from app.models.grading_scale import GradingScale
 from app.models.journal import AuditRecord, Offering, Statement
 from app.models.statement_support import (
     StatementEvent,
+    StatementFile,
     StatementImportRequest,
     StatementPeriod,
     StatementRevision,
@@ -98,6 +99,15 @@ class StatementRepository:
                     created_at=datetime.now(UTC),
                 )
             )
+
+    async def add_file(self, record: StatementFile) -> None:
+        """Сохранить метаданные подтверждённого объекта в текущей транзакции."""
+        self.session.add(record)
+        await self.session.flush()
+
+    async def file(self, file_id: UUID) -> StatementFile | None:
+        """Прочитать ссылку files по её случайному идентификатору."""
+        return await self.session.get(StatementFile, file_id)
 
     async def generation(self, offering_id: UUID, period_id: UUID) -> int:
         """Получить текущее поколение периода без отмены ограничений отдельных документов."""

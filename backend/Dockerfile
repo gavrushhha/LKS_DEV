@@ -7,6 +7,8 @@ COPY pyproject.toml ./
 RUN mkdir app && touch app/__init__.py && pip install --upgrade pip && pip install .
 
 FROM base AS runtime
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/*
 RUN groupadd --system lks && useradd --system --gid lks --home-dir /app --no-create-home lks
 COPY --from=deps /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
 COPY --from=deps /usr/local/bin /usr/local/bin

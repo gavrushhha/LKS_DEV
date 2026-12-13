@@ -197,7 +197,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
         assert {c["name"] for c in inspect(connection).get_columns("statement")} == set(
             Statement.__table__.columns.keys()
         )
-        assert {"statement_event", "statement_revision", "statement_period"} <= set(
+        assert {"statement_event", "statement_revision", "statement_period", "statement_file"} <= set(
             inspect(connection).get_table_names()
         )
         assert {
@@ -215,6 +215,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
             seventh.downgrade()
         assert "statement_revision" not in inspect(connection).get_table_names()
         assert "statement_period" not in inspect(connection).get_table_names()
+        assert "statement_file" not in inspect(connection).get_table_names()
         assert "statement_import_request" not in inspect(connection).get_table_names()
         assert "tandem_outbox" not in inspect(connection).get_table_names()
         assert "grading_rule_snapshot" not in inspect(connection).get_table_names()

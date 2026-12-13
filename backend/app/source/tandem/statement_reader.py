@@ -21,12 +21,45 @@ from app.source.tandem.client import TandemClient
 # Один SELECT сохраняет согласованность шапки и строк на одном снимке источника.
 STATEMENT_QUERY = """
 SELECT d.guid_p, d.discriminator, d.number_p, d.formingdate_p, d.fixationdate_p, d.closedate_p,
-       st.code_p AS source_status,
+       st.code_p AS source_status, reason.code_p AS reason_code, reason.guid_p AS reason_guid,
        EXISTS (SELECT 1 FROM sessiondocumentfixperson_t fp
                WHERE fp.sessiondocument_id=d.id
                  AND NULLIF(btrim(fp.signdata_p), '') IS NOT NULL) AS source_signature_confirmed,
        COALESCE((SELECT jsonb_agg(jsonb_build_object(
            'slot_id', s.id::text, 'student_id', s.cachedstudent_id::text,
+           'identity_paths', (SELECT jsonb_agg(DISTINCT jsonb_build_object(
+               'student_id', w.student_id::text, 'student_guid', pr.guid_p,
+               'wpe_id', w.id::text, 'wpe_guid', w.guid_p,
+               'journal_guid', j.guid_p, 'period_guid', yp.guid_p,
+               'academic_group_id', ag.id::text, 'academic_group_guid', ag.guid_p,
+               'history_confirmed', CASE WHEN d.formingdate_p IS NULL THEN NULL ELSE
+                 EXISTS (SELECT 1 FROM com_abs_history_element_t h
+                         JOIN stud_prop_history_element_t ph ON ph.id=h.id
+                         WHERE h.owner_id=w.student_id AND ph.grouplink_id=ag.id
+                           AND h.datefrom_p <= d.formingdate_p::date::timestamp
+                           AND (h.dateto_p IS NULL OR h.dateto_p >= d.formingdate_p::date::timestamp))
+                 AND EXISTS (SELECT 1 FROM com_abs_history_element_t h
+                         JOIN stud_prop_history_element_t ph ON ph.id=h.id
+                         WHERE h.owner_id=w.student_id AND ph.grouplink_id=ag.id
+                           AND h.datefrom_p < (d.formingdate_p::date+1)::timestamp
+                           AND (h.dateto_p IS NULL OR h.dateto_p >= (d.formingdate_p::date+1)::timestamp))
+                 AND NOT EXISTS (SELECT 1 FROM com_abs_history_element_t h
+                         JOIN stud_prop_history_element_t ph ON ph.id=h.id
+                         WHERE h.owner_id=w.student_id AND ph.grouplink_id IS DISTINCT FROM ag.id
+                           AND h.datefrom_p < (d.formingdate_p::date+1)::timestamp
+                           AND (h.dateto_p IS NULL OR h.dateto_p >= d.formingdate_p::date::timestamp))
+               END))
+             FROM epp_student_wpe_part_t wp
+             JOIN epp_student_wpe_t w ON w.id=wp.studentwpe_id
+             JOIN personrole_t pr ON pr.id=w.student_id
+             JOIN epp_year_part_t yp ON yp.year_id=w.year_id AND yp.part_id=w.part_id
+             JOIN tr_journal j ON j.registryelementpart_id=w.registryelementpart_id AND j.yearpart_id=yp.id
+             JOIN tr_journal_group g ON g.journal_id=j.id
+             JOIN eppedugroupcache_t ec ON ec.realedugroup_id=g.group_id
+             JOIN group_t ag ON ag.id=ec.group_id
+             WHERE wp.id=s.studentwpecaction_id AND EXISTS
+               (SELECT 1 FROM tr_journal_group_student gs
+                WHERE gs.group_id=g.id AND gs.studentwpe_id=w.id)),
            'ratings', (SELECT jsonb_agg(jsonb_build_object(
                'part_number', r.partnumber_p, 'rating', r.fixedcurrentratingaslong_p::text,
                'admitted', r.allowed_p)) FROM session_slot_rating_data_t r WHERE r.slot_id=s.id),
@@ -38,15 +71,40 @@ SELECT d.guid_p, d.discriminator, d.number_p, d.formingdate_p, d.fixationdate_p,
            FROM session_doc_slot_t s WHERE s.document_id=d.id), '[]'::jsonb) AS slots
 FROM session_doc_t d
 JOIN sessiondocumentstatus_t st ON st.id=d.documentstatus_id
+LEFT JOIN session_doc_simple_t simple ON simple.id=d.id
+LEFT JOIN sessionssimpledocumentreason_t reason ON reason.id=simple.reason_id
 WHERE d.guid_p=$1
 LIMIT 2
 """
+
+
+class StatementSlotIdentity(BaseModel):
+    """Проверенная конечная идентичность слота без подмены численного ID GUID."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    wpe_id: str = Field(pattern=r"^[1-9][0-9]*$")
+    wpe_guid: UUID
+    academic_group_guid: UUID
+
+
+class StatementSourcePath(StatementSlotIdentity):
+    """Один фактический путь через членство и cache академической группы."""
+
+    student_id: str = Field(pattern=r"^[1-9][0-9]*$")
+    student_guid: UUID
+    journal_guid: UUID
+    period_guid: UUID
+    academic_group_id: str = Field(pattern=r"^[1-9][0-9]*$")
+    history_confirmed: bool | None = Field(default=None, strict=True)
 
 
 class StatementBinding(BaseModel):
     """Явно проверенные связи, которые пока нельзя однозначно вывести из схемы."""
 
     model_config = ConfigDict(extra="forbid")
+    source_journal_guid: UUID
+    source_period_guid: UUID
+    source_slots: dict[str, StatementSlotIdentity]
     offering_id: UUID
     period_id: UUID
     version: int = Field(ge=1, strict=True)
@@ -115,14 +173,31 @@ class TandemStatementSource:
             raise ApiError(503, "statement_source_unavailable", "Источник ведомостей недоступен") from exc
         if not records:
             raise ApiError(404, "statement_not_found", "Ведомость источника не найдена")
-        if len(records) != 1 or records[0]["discriminator"] != binding.discriminator:
+        if (
+            binding.discriminator not in {664, 3243, 1188, 536, 3472}
+            or len(records) != 1
+            or records[0]["discriminator"] != binding.discriminator
+        ):
             raise ApiError(
                 503, "statement_mapping_unavailable", "Идентичность или вид источника неоднозначны"
             )
         record = records[0]
+        if (binding.discriminator == 664 and binding.kind != "regular") or (
+            binding.discriminator == 1188 and binding.kind != "exam_sheet"
+        ):
+            raise ApiError(503, "statement_mapping_unavailable", "Вид противоречит подтипу источника")
+        reasons = {
+            ("8", "e2c3ed1b-bddf-47a3-b1fe-cf4c461cd7fb"): "retake_2",
+            ("2", "5ae42dbe-c6ef-4927-b458-5395ba44dd04"): "academic_difference",
+        }
+        reason_kind = reasons.get((str(record.get("reason_code")), str(record.get("reason_guid"))))
+        if binding.discriminator in {536, 3472} and reason_kind and binding.kind != reason_kind:
+            raise ApiError(503, "statement_mapping_unavailable", "Вид противоречит явной причине документа")
         slots = record["slots"]
         if isinstance(slots, str):
             slots = json.loads(slots)
+        if set(binding.source_slots) != {slot["slot_id"] for slot in slots}:
+            raise ApiError(503, "statement_mapping_unavailable", "Состав слотов карты изменился")
         rows = []
         students = {
             student.id: student
@@ -136,6 +211,30 @@ class TandemStatementSource:
             group_id = binding.student_groups.get(slot["student_id"])
             if student is None or not group_id:
                 raise ApiError(503, "statement_mapping_unavailable", "Студент источника не связан с ЛКС")
+            identity = binding.source_slots[slot["slot_id"]]
+            paths = [StatementSourcePath.model_validate(path) for path in slot.get("identity_paths") or []]
+            if record["formingdate_p"] is not None:
+                paths = [path for path in paths if path.history_confirmed is True]
+            expected = StatementSourcePath(
+                **identity.model_dump(),
+                student_id=slot["student_id"],
+                student_guid=student.id,
+                journal_guid=binding.source_journal_guid,
+                period_guid=binding.source_period_guid,
+                academic_group_id=group_id,
+            )
+            if (
+                not paths
+                or any(
+                    path.model_dump(exclude={"history_confirmed"})
+                    != expected.model_dump(exclude={"history_confirmed"})
+                    for path in paths
+                )
+                or (record["formingdate_p"] is None and student.group_id != group_id)
+            ):
+                raise ApiError(
+                    503, "statement_mapping_unavailable", "Путь слота, студента или группы не подтверждён"
+                )
             ratings = [r for r in slot["ratings"] or [] if r["part_number"] == binding.rating_part_number]
             marks = slot["marks"] or []
             if len(ratings) > 1 or len(marks) > 1:

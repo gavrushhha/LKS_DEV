@@ -63,7 +63,7 @@ class Settings(BaseSettings):
     statement_pdf_font_path: str = ""
     statement_s3_bucket: str = ""
     statement_files_directory: str = ""
-    statement_events_exchange: str = ""
+    statement_events_exchange: str = "lks.statements.v1"
     statement_s3_endpoint_url: str = ""
     statement_s3_region: str = "us-east-1"
     statement_s3_access_key: SecretStr = Field(default=SecretStr(""), repr=False)

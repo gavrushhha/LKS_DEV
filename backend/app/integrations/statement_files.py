@@ -4,7 +4,7 @@ import asyncio
 import os
 from hashlib import sha256
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 from uuid import uuid4
 
 from app.core.errors import ApiError
@@ -18,6 +18,10 @@ class S3Client(Protocol):
 
     def put_object(self, *, Bucket: str, Key: str, Body: bytes, ContentType: str) -> object:
         """Сохранить объект без назначения публичного ACL."""
+        ...
+
+    def get_object(self, *, Bucket: str, Key: str) -> dict[str, Any]:
+        """Прочитать закрытый объект через служебный SDK."""
         ...
 
     def close(self) -> None:
@@ -40,6 +44,25 @@ class S3StatementFiles:
             )
         except Exception as exc:
             logger.warning("statement_file_store_failed", error_type=type(exc).__name__)
+            raise ApiError(503, "statement_files_unavailable", "Хранилище ведомостей недоступно") from exc
+
+    async def get(self, key: str) -> bytes:
+        """Прочитать закрытый объект без выдачи публичного ACL."""
+
+        def read() -> bytes:
+            body = self._client.get_object(Bucket=self._bucket, Key=key)["Body"]
+            try:
+                content = body.read()
+                if not isinstance(content, bytes):
+                    raise TypeError("Некорректное тело объекта")
+                return content
+            finally:
+                body.close()
+
+        try:
+            return await asyncio.to_thread(read)
+        except Exception as exc:
+            logger.warning("statement_file_read_failed", error_type=type(exc).__name__)
             raise ApiError(503, "statement_files_unavailable", "Хранилище ведомостей недоступно") from exc
 
 
@@ -71,3 +94,14 @@ class LocalStatementFiles:
         except (OSError, ValueError) as exc:
             logger.warning("statement_local_store_failed", error_type=type(exc).__name__)
             raise ApiError(503, "statement_files_unavailable", "Локальное хранилище недоступно") from exc
+
+    async def get(self, key: str) -> bytes:
+        """Прочитать сохранённые байты только внутри настроенного корня."""
+        try:
+            path = self._root.joinpath(*key.split("/")).resolve()
+            if ".." in key.split("/") or not path.is_relative_to(self._root):
+                raise ValueError("Ключ файла выходит за пределы хранилища")
+            return await asyncio.to_thread(path.read_bytes)
+        except (OSError, ValueError) as exc:
+            logger.warning("statement_local_read_failed", error_type=type(exc).__name__)
+            raise ApiError(503, "statement_files_unavailable", "Локальный файл недоступен") from exc

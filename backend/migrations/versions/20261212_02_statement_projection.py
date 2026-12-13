@@ -61,6 +61,23 @@ def upgrade() -> None:
         schema=schema,
     )
     op.create_table(
+        "statement_file",
+        sa.Column("id", sa.Uuid(), primary_key=True),
+        sa.Column("statement_id", sa.Uuid(), nullable=False),
+        sa.Column("workflow_revision", sa.Integer(), nullable=False),
+        sa.Column("object_key", sa.String(500), nullable=False),
+        sa.Column("media_type", sa.String(128), nullable=False),
+        sa.Column("size_bytes", sa.Integer(), nullable=False),
+        sa.Column("sha256", sa.String(64), nullable=False),
+        sa.Column("template_id", sa.String(128), nullable=False),
+        sa.Column("token_hash", sa.String(64), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
+        schema=schema,
+    )
+    op.create_index("ix_statement_file_statement_id", "statement_file", ["statement_id"], schema=schema)
+    op.create_index("ix_statement_file_expires_at", "statement_file", ["expires_at"], schema=schema)
+    op.create_table(
         "statement_period",
         sa.Column("offering_id", sa.Uuid(), primary_key=True),
         sa.Column("period_id", sa.Uuid(), primary_key=True),
@@ -145,6 +162,9 @@ def downgrade() -> None:
             existing_nullable=False,
             schema=schema,
         )
+    op.drop_index("ix_statement_file_expires_at", table_name="statement_file", schema=schema)
+    op.drop_index("ix_statement_file_statement_id", table_name="statement_file", schema=schema)
+    op.drop_table("statement_file", schema=schema)
     op.drop_table("statement_period", schema=schema)
     op.drop_column("statement", "pending_workflow_action", schema=schema)
     op.drop_column("statement", "period_generation", schema=schema)

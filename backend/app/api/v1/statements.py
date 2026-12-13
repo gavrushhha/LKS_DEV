@@ -3,12 +3,16 @@
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Header, Query
+from fastapi import APIRouter, Depends, Header, Query, Security
+from fastapi.security import APIKeyQuery
 from starlette.responses import Response
 
 from app.core.deps import CurrentUser
+from app.core.errors import ApiError
 from app.core.statement_deps import StatementServiceDep
 from app.schemas.statements import (
+    StatementExportRequest,
+    StatementFileResponse,
     StatementImport,
     StatementMutation,
     StatementPage,
@@ -136,7 +140,7 @@ async def fill_statement(
 @router.post(
     "/{statement_id}/refresh-rating",
     response_model=StatementResponse,
-    summary="Явно обновить рейтинг ведомости",
+    summary="Явно обновить рейтинг и применимые итоги ведомости",
 )
 async def refresh_statement_rating(
     statement_id: UUID, data: StatementMutation, user: CurrentUser, service: StatementServiceDep
@@ -269,3 +273,48 @@ async def download_statement_version_excel(
         media_type=XLSX_MEDIA,
         headers={"Cache-Control": "private, no-store"},
     )
+
+
+@router.post(
+    "/{statement_id}/exports",
+    response_model=StatementFileResponse,
+    status_code=201,
+    summary="Создать файл и ссылку на 15 минут",
+)
+async def create_statement_export(
+    statement_id: UUID, data: StatementExportRequest, user: CurrentUser, service: StatementServiceDep
+) -> StatementFileResponse:
+    """Проверить область при каждой новой выдаче и подтвердить сохранность файла."""
+    return await service.create_file(user, statement_id, data)
+
+
+_file_key = APIKeyQuery(name="token", scheme_name="statementFileToken", auto_error=False)
+
+
+def file_capability(token: Annotated[str | None, Security(_file_key)]) -> str:
+    """Получить отдельный краткоживущий files-токен без подмены bearer пользователя."""
+    if token is None or not 40 <= len(token) <= 100:
+        raise ApiError(404, "statement_file_not_found", "Файл не найден")
+    return token
+
+
+@router.get(
+    "/files/{file_id}",
+    response_class=Response,
+    summary="Прочитать файл по ограниченной ссылке",
+    responses={
+        200: {
+            "description": "Сохранённый PDF или XLSX",
+            "content": {
+                media: {"schema": {"type": "string", "format": "binary"}} for media in (PDF_MEDIA, XLSX_MEDIA)
+            },
+        },
+        410: {**_ERRORS[404], "description": "Срок ссылки истёк"},
+    },
+)
+async def get_statement_file(
+    file_id: UUID, token: Annotated[str, Depends(file_capability)], service: StatementServiceDep
+) -> Response:
+    """Выдать неизменяемый файл по capability до истечения исходных 900 секунд."""
+    content, media_type = await service.download_file(file_id, token)
+    return Response(content, media_type=media_type, headers={"Cache-Control": "private, no-store"})

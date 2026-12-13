@@ -316,14 +316,22 @@ async def test_refresh_rejects_stale_or_substituted_bindings_atomically(rating_w
     assert await state(ctx, first["id"]) == before
 
 
+@pytest.mark.parametrize("rating_world", [WEIGHTED_SCRIPT, AVERAGE_SCRIPT], indirect=True)
 @pytest.mark.parametrize("kind", ["retake_2", "academic_difference"])
-async def test_refresh_excludes_two_kinds_before_calculation(rating_world, kind):
+async def test_refresh_excludes_current_rating_but_calculates_final_control(rating_world, kind, monkeypatch):
+    monkeypatch.setattr(
+        "app.services.statement_rating.TandemSummaryCalculation.calculate",
+        AsyncMock(side_effect=AssertionError("Текущий рейтинг не применяется")),
+    )
     ctx = rating_world.ctx
     ctx.source.snapshot.kind = kind
     ctx.source.snapshot.rows[0].current_rating = None
     first = await prepare(ctx)
     response = await ctx.client.post(f"/api/v1/statements/{first['id']}/refresh-rating", json={"revision": 1})
-    assert response.status_code == 409 and response.json()["code"] == "statement_rating_not_applicable"
+    assert response.status_code == 200, response.text
+    assert response.json()["rows"][0]["total"] == (
+        "3.0" if rating_world.checked.rules.script_hash == WEIGHTED_SCRIPT else "6.0"
+    )
     assert (await ctx.client.get(f"/api/v1/statements/{first['id']}")).json()["rows"][0][
         "current_rating"
     ] is None
@@ -337,7 +345,13 @@ async def test_real_reader_uses_request_connection_under_parallel_pool_limit(
     engine = create_async_engine(ctx.engine.url, pool_size=pool_size, max_overflow=0, pool_timeout=0.5)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     guid = ctx.source.snapshot.source_guid
+    source_journal, source_wpe, source_group = uuid4(), uuid4(), uuid4()
     binding = {
+        "source_journal_guid": str(source_journal),
+        "source_period_guid": str(ctx.period),
+        "source_slots": {
+            "10": {"wpe_id": "40", "wpe_guid": str(source_wpe), "academic_group_guid": str(source_group)}
+        },
         "offering_id": str(ctx.offering_id),
         "period_id": str(ctx.period),
         "version": 1,
@@ -362,7 +376,26 @@ async def test_real_reader_uses_request_connection_under_parallel_pool_limit(
         "formingdate_p": None,
         "fixationdate_p": None,
         "closedate_p": None,
-        "slots": [{"slot_id": "10", "student_id": "20", "ratings": [], "marks": []}],
+        "slots": [
+            {
+                "slot_id": "10",
+                "student_id": "20",
+                "ratings": [],
+                "marks": [],
+                "identity_paths": [
+                    {
+                        "student_id": "20",
+                        "student_guid": str(ctx.student_id),
+                        "wpe_id": "40",
+                        "wpe_guid": str(source_wpe),
+                        "journal_guid": str(source_journal),
+                        "period_guid": str(ctx.period),
+                        "academic_group_id": ctx.group,
+                        "academic_group_guid": str(source_group),
+                    }
+                ],
+            }
+        ],
     }
 
     async def fetch(*args):
@@ -469,7 +502,9 @@ async def test_guid_import_lock_precedes_source_read_and_preserves_latest_snapsh
     assert saved["source_status"] == "fixDocument" and saved["version"] == 1
     excel = await ctx.client.get(path + "/excel")
     pdf = await ctx.client.get(path + "/pdf")
-    assert load_workbook(BytesIO(excel.content)).active["D11"].value == "5"
+    sheet = load_workbook(BytesIO(excel.content)).active
+    final_column = next(cell.column for cell in sheet[10] if cell.value == "Итоговый ЭК")
+    assert sheet.cell(11, final_column).value == "5"
     assert "fixDocument" in "".join(page.extract_text() for page in PdfReader(BytesIO(pdf.content)).pages)
     async with ctx.sessions() as session:
         assert (
@@ -526,7 +561,13 @@ async def test_bad_raw_rating_map_rolls_back_all_local_writes(rating_world, corr
 async def test_bad_raw_source_map_rolls_back_reservation(statements_api, tmp_path, corruption):
     ctx = statements_api
     guid = str(ctx.source.snapshot.source_guid)
+    source_journal, source_wpe, source_group = uuid4(), uuid4(), uuid4()
     binding = {
+        "source_journal_guid": str(source_journal),
+        "source_period_guid": str(ctx.period),
+        "source_slots": {
+            "10": {"wpe_id": "40", "wpe_guid": str(source_wpe), "academic_group_guid": str(source_group)}
+        },
         "offering_id": str(ctx.offering_id),
         "period_id": str(ctx.period),
         "version": 1,

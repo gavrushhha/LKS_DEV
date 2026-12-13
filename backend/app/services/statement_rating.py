@@ -11,7 +11,7 @@ from app.core.errors import ApiError
 from app.domain.brs import StatementKind, session_rating
 from app.integrations.strict_json import load_unique_json
 from app.repositories.statement_rating import StatementRatingRepository
-from app.schemas.statements import SourceStatement
+from app.schemas.statements import RATING_KINDS, SourceStatement
 from app.services.brs_calculation import TandemSummaryCalculation
 
 KINDS: dict[str, StatementKind] = {
@@ -117,13 +117,17 @@ class TandemStatementRating:
             event.lesson_id is None or event.lesson_id not in lesson_ids for event in checked.rules.events
         ):
             self._invalid()
-        calculated = {UUID(row.student.id): row for row in await TandemSummaryCalculation().calculate(inputs)}
+        calculated = (
+            {UUID(row.student.id): row for row in await TandemSummaryCalculation().calculate(inputs)}
+            if current.kind in RATING_KINDS
+            else {}
+        )
         rows = []
         try:
             for row in current.rows:
                 result = session_rating(
                     checked.rules,
-                    calculated[row.student_id].brs_points,
+                    calculated[row.student_id].brs_points if current.kind in RATING_KINDS else None,
                     row.final_points
                     if row.final_points_entered
                     else binding.slots[row.source_slot_id].final_points,
