@@ -8,7 +8,7 @@ from pydantic import BaseModel
 
 from app.core.deps import CurrentUser
 from app.core.errors import PROBLEM_CONTENT_TYPE
-from app.core.gradebook_deps import GradebookServiceDep
+from app.core.gradebook_deps import GradebookServiceDep, RetakeServiceDep
 from app.core.http_cache import etag_matches, weak_etag
 from app.schemas.gradebook import (
     GradebookDisciplineDetail,
@@ -17,6 +17,7 @@ from app.schemas.gradebook import (
     GradebookSemesterDetail,
     GradebookSemesterList,
 )
+from app.schemas.retakes import RetakeList, RetakeResponse, RetakeTransition
 
 _ERRORS: dict[int | str, dict[str, Any]] = {
     code: {
@@ -153,3 +154,46 @@ async def get_offering_progress(
 ) -> GradebookOfferingProgress | Response:
     """Получить состояния аттестаций в пределах выбранного offering."""
     return _conditional(await service.offering_progress(user, student_id, offering_id), response, validator)
+
+
+@router.get(
+    "/{student_id}/assessments/{assessment_id}/retakes",
+    response_model=RetakeList,
+    operation_id="listGradebookRetakes",
+    summary="История пересдач аттестации",
+    responses=_RESPONSES,
+)
+async def list_retakes(
+    student_id: UUID,
+    assessment_id: UUID,
+    user: CurrentUser,
+    service: RetakeServiceDep,
+    response: Response,
+    validator: Validator,
+) -> RetakeList | Response:
+    """Получить попытки пересдач доступной аттестации."""
+    return _conditional(await service.history(user, student_id, assessment_id), response, validator)
+
+
+@router.post(
+    "/{student_id}/retakes/{attempt_id}/transitions",
+    response_model=RetakeResponse,
+    operation_id="transitionGradebookRetake",
+    summary="Переход состояния пересдачи по полномочию УО",
+    responses={
+        status: {
+            "description": text,
+            "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
+        }
+        for status, text in ((409, "Попытка или ведомость изменились"), (422, "Недопустимый переход"))
+    },
+)
+async def transition_retake(
+    student_id: UUID,
+    attempt_id: UUID,
+    change: RetakeTransition,
+    user: CurrentUser,
+    service: RetakeServiceDep,
+) -> RetakeResponse:
+    """Выполнить допустимый переход с причиной и аудитом."""
+    return await service.transition(user, student_id, attempt_id, change)

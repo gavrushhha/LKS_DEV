@@ -11,7 +11,7 @@ from app.events.outbox import publish
 from app.events.types import GRADEBOOK_UPDATED
 from app.models.gradebook import TranscriptSnapshot
 
-GradebookChange = Literal["source_projection", "journal_grade", "statement"]
+GradebookChange = Literal["source_projection", "journal_grade", "statement", "retake_state"]
 
 
 async def mark_gradebook_updated(

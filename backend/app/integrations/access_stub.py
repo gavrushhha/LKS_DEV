@@ -50,6 +50,7 @@ class StubGrant(BaseModel):
             "statement_submit",
             "statement_sign",
             "statement_close",
+            "retake_transition",
             "statement_return",
             "statement_annul",
             "statement_reopen",

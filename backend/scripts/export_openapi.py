@@ -36,6 +36,7 @@ CREATE_LESSON_ROUTE = "/api/v1/journal/offerings/{offering_id}/lessons"
 PATCH_LESSON_ROUTE = "/api/v1/journal/lessons/{lesson_id}"
 HISTORY_ROUTE = "/api/v1/journal/offerings/{offering_id}/history"
 GRADEBOOK_ROUTES = (
+    "/api/v1/gradebook/{student_id}/assessments/{assessment_id}/retakes",
     "/api/v1/gradebook/{student_id}/semesters",
     "/api/v1/gradebook/{student_id}/semesters/{semester}",
     "/api/v1/gradebook/{student_id}/semesters/{semester}/disciplines/{discipline_id}",
@@ -291,6 +292,10 @@ def _verify_scoped_reads(expected: dict[str, Any], actual: dict[str, Any]) -> No
         "GradebookProgramProgress",
         "GradebookOfferingProgress",
         "GradebookOfferingAssessment",
+        "RetakeState",
+        "RetakeResponse",
+        "RetakeList",
+        "RetakeTransition",
     ):
         if actual["components"]["schemas"].get(name) != expected["components"]["schemas"][name]:
             raise ValueError(f"{name}: схема зачётки не соответствует контракту")
@@ -311,6 +316,9 @@ def verify_openapi_contract(actual: dict[str, Any]) -> None:
             raise ValueError(f"{spec_path.name}: отсутствуют маршруты: {', '.join(sorted(missing))}")
         _verify_journal_contract(expected, actual)
         _verify_scoped_reads(expected, actual)
+        route = "/api/v1/gradebook/{student_id}/retakes/{attempt_id}/transitions"
+        if actual["paths"].get(route) != expected["paths"][route]:
+            raise ValueError("Контракт переходов пересдач не соответствует спецификации")
         for route, act_path_item in actual_paths.items():
             if route not in expected.get("paths", {}):
                 raise ValueError(f"{spec_path.name}: маршрут {route} отсутствует в эталонной спеке")
