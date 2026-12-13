@@ -2,6 +2,7 @@
 
 import asyncio
 from pathlib import Path
+from typing import Never
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -148,7 +149,7 @@ class TandemStatementRating:
                     final_points,
                     KINDS[current.kind],
                 )
-                if result.state != "calculated":
+                if result.state != "calculated" or result.positive is None:
                     self._invalid()
                 rows.append(
                     row.model_copy(
@@ -171,7 +172,7 @@ class TandemStatementRating:
         return current.model_copy(update={"rows": rows}, deep=True)
 
     @staticmethod
-    def _invalid() -> None:
+    def _invalid() -> Never:
         raise ApiError(
             503,
             "statement_rating_mapping_inconsistent",

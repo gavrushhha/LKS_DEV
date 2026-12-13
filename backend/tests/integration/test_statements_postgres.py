@@ -40,6 +40,7 @@ from app.models.journal import (
     Offering,
     Statement,
 )
+from app.models.outbox import OutboxEvent
 from app.models.schedule_dictionary import ScheduleGroup
 from app.models.statement_support import (
     StatementEvent,
@@ -145,6 +146,7 @@ async def statements_api(monkeypatch):
             )
     finally:
         async with sessions.begin() as session:
+            await session.execute(delete(OutboxEvent).where(OutboxEvent.subject == str(student_id)))
             ids = select(Statement.id).where(Statement.offering_id == offering_id)
             await session.execute(
                 delete(StatementImportRequest).where(StatementImportRequest.actor_id.in_([actor, outsider]))
