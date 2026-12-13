@@ -75,14 +75,12 @@ def test_migrations_create_expected_columns_and_are_reversible():
     eighth = load_revision("20261208_01_tandem_outbox.py")
     ninth = load_revision("20261212_01_grading_rules.py")
     tenth = load_revision("20261212_02_statement_projection.py")
-    gradebook = load_revision("20261213_01_gradebook.py")
-    merged = load_revision("20261213_02_merge_statements_gradebook.py")
     outbox = load_revision("20261207_01_outbox.py")
+    gradebook = load_revision("20261213_01_gradebook.py")
     progress = load_revision("20261213_03_progress_revision.py")
-    assert progress.down_revision == (outbox.revision, merged.revision)
+    assert progress.down_revision == gradebook.revision
+    assert gradebook.down_revision == outbox.revision
     assert outbox.down_revision == tenth.revision
-    assert merged.down_revision == (tenth.revision, gradebook.revision)
-    assert gradebook.down_revision == ninth.revision
     assert tenth.down_revision == ninth.revision
     assert ninth.down_revision == eighth.revision
     assert eighth.down_revision == seventh.revision
@@ -203,8 +201,8 @@ def test_migrations_create_expected_columns_and_are_reversible():
         assert not absence_valid["nullable"]
         with Operations.context(context):
             tenth.upgrade()
-            gradebook.upgrade()
             outbox.upgrade()
+            gradebook.upgrade()
             progress.upgrade()
         for model in (GradebookEntry, RetakeHistory, TranscriptSnapshot):
             inspector = inspect(connection)
