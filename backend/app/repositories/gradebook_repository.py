@@ -215,8 +215,15 @@ class GradebookRepository:
         )
         projection_id = (await self._session.scalars(upsert.returning(model.id))).one_or_none()
         if projection_id is not None:
-            if not isinstance(row, RetakeHistory):
-                await mark_gradebook_updated(self._session, (row.student_id,), "source_projection")
+            student_id = (
+                await self._session.scalar(
+                    select(GradebookEntry.student_id).where(GradebookEntry.id == row.gradebook_entry_id)
+                )
+                if isinstance(row, RetakeHistory)
+                else row.student_id
+            )
+            if student_id is not None:
+                await mark_gradebook_updated(self._session, (student_id,), "source_projection")
             return projection_id
 
         existing = await self._session.execute(

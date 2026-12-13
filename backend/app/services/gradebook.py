@@ -122,6 +122,11 @@ class GradebookService:
             raise ApiError(404, "not_found", "Запрошенные данные зачётки не найдены")
         return result
 
+    async def assessment_ids(self, user: User, student_id: UUID) -> frozenset[UUID]:
+        """Получить идентификаторы аттестаций в подтверждённой области студента."""
+        result = await self._read(user, student_id)
+        return frozenset(entry.id for entry in result.entries)
+
     async def list_semesters(self, user: User, student_id: UUID) -> GradebookSemesterList:
         """Получить список доступных семестров."""
         result = await self._read(user, student_id)

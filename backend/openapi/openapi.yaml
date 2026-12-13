@@ -2522,6 +2522,176 @@ paths:
         '404': *gradebookprogress09
         '503': *gradebookprogress10
         '304': *gradebookprogress11
+  /api/v1/gradebook/{student_id}/assessments/{assessment_id}/retakes:
+    get:
+      tags:
+      - Gradebook
+      summary: История пересдач аттестации
+      description: Получить попытки пересдач доступной аттестации.
+      operationId: listGradebookRetakes
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: student_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Student Id
+      - name: assessment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Assessment Id
+      - name: if-none-match
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: If-None-Match
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RetakeList'
+          headers:
+            ETag:
+              schema:
+                type: string
+            Cache-Control:
+              schema:
+                type: string
+            Vary:
+              schema:
+                type: string
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Данные зачётки не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '304':
+          description: Данные зачётки не изменились
+          headers:
+            ETag:
+              schema:
+                type: string
+            Cache-Control:
+              schema:
+                type: string
+            Vary:
+              schema:
+                type: string
+  /api/v1/gradebook/{student_id}/retakes/{attempt_id}/transitions:
+    post:
+      tags:
+      - Gradebook
+      summary: Переход состояния пересдачи по полномочию УО
+      description: Выполнить допустимый переход с причиной и аудитом.
+      operationId: transitionGradebookRetake
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: student_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Student Id
+      - name: attempt_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Attempt Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RetakeTransition'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RetakeResponse'
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Данные зачётки не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Попытка или ведомость изменились
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Недопустимый переход
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/statements:
     get:
       tags:
@@ -3860,6 +4030,102 @@ components:
           schema: {$ref: "#/components/schemas/Problem"}
 
   schemas:
+    RetakeState:
+      type: string
+      enum:
+      - scheduled
+      - in_progress
+      - passed
+      - failed
+      title: RetakeState
+      description: Стадия отдельной попытки пересдачи.
+    RetakeResponse:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        assessment_id:
+          type: string
+          format: uuid
+          title: Assessment Id
+        attempt_number:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Attempt Number
+        scheduled_date:
+          anyOf:
+          - type: string
+            format: date
+          - type: 'null'
+          title: Scheduled Date
+        state:
+          anyOf:
+          - $ref: '#/components/schemas/RetakeState'
+          - type: 'null'
+        result:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Result
+        status_label:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Status Label
+      type: object
+      required:
+      - id
+      - assessment_id
+      - attempt_number
+      - scheduled_date
+      - state
+      - result
+      - status_label
+      title: RetakeResponse
+      description: Попытка с известными реквизитами источника.
+    RetakeList:
+      properties:
+        student_id:
+          type: string
+          format: uuid
+          title: Student Id
+        assessment_id:
+          type: string
+          format: uuid
+          title: Assessment Id
+        attempts:
+          items:
+            $ref: '#/components/schemas/RetakeResponse'
+          type: array
+          title: Attempts
+      type: object
+      required:
+      - student_id
+      - assessment_id
+      - attempts
+      title: RetakeList
+      description: История попыток одной аттестации.
+    RetakeTransition:
+      properties:
+        expected_state:
+          $ref: '#/components/schemas/RetakeState'
+        state:
+          $ref: '#/components/schemas/RetakeState'
+        reason:
+          type: string
+          maxLength: 300
+          minLength: 10
+          title: Reason
+      additionalProperties: false
+      type: object
+      required:
+      - expected_state
+      - state
+      - reason
+      title: RetakeTransition
+      description: Ожидаемая стадия, целевая стадия и основание изменения.
     ProgramProgressStatus:
       type: string
       enum:
