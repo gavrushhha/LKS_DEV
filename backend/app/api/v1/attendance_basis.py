@@ -27,7 +27,10 @@ async def get_basis_service(session: LksSessionDep, access: AccessClientDep) -> 
     summary="Подтвердить локальное основание посещаемости",
     description=(
         "Teacher своего offering, methodist/admin при обязательном access, только до фиксации. "
-        "Происхождение local_confirmation не объявляется данными Тандема."
+        "Происхождение local_confirmation не объявляется данными Тандема. "
+        "Для каждого занятия проверяются 30 календарных дней включительно по местной дате журнала; "
+        "позже подтверждение доступно только methodist/admin с непустой причиной. "
+        "Все строки проверяются до записи, в том числе при неизменном повторе."
     ),
     responses={
         code: {

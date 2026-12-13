@@ -949,30 +949,87 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
   /api/v1/journal/offerings/{offering_id}/attendance:bulk:
-    parameters:
-      - $ref: "#/components/parameters/OfferingId"
     post:
-      tags: [Journal]
+      tags:
+      - Journal
+      summary: Массовая отметка посещаемости
+      description: До 200 записей за вызов, идемпотентно по Idempotency-Key. Требуются право записи в дисциплину через
+        access и занятие этой дисциплины. Преподаватель ведёт только свою дисциплину. Отказ в доступе — 403, недоступная
+        проверка прав — 503. До 30 календарных дней включительно действует обычная запись; позже только methodist/admin
+        с непустой причиной reason. Срок проверяется и при replay.
       operationId: bulkUpsertAttendance
-      summary: "Массовая отметка посещаемости"
-      description: "До 200 записей за вызов, идемпотентно по Idempotency-Key. Требуются право записи в дисциплину через access и занятие этой дисциплины. Преподаватель ведёт только свою дисциплину. Отказ в доступе — 403, недоступная проверка прав — 503."
+      security:
+      - bearerAuth: []
       parameters:
-        - name: Idempotency-Key
-          in: header
-          required: true
-          schema: {type: string, format: uuid}
+      - name: offering_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Offering Id
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Idempotency-Key
       requestBody:
         required: true
         content:
           application/json:
-            schema: {$ref: "#/components/schemas/AttendanceBulkRequest"}
+            schema:
+              $ref: '#/components/schemas/AttendanceBulkRequest'
       responses:
-        "200":
-          description: "Результат"
+        '200':
+          description: Результат
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/BulkResult"}
-
+              schema:
+                $ref: '#/components/schemas/BulkResult'
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав или ведомость закрыта
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Дисциплина или занятие не найдено
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Ключ использован для другого запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Для поздней записи отсутствует причина
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/journal/offerings/{offering_id}/summary:
     get:
       tags:
@@ -1315,7 +1372,9 @@ paths:
       - Journal
       summary: Подтвердить локальное основание посещаемости
       description: Teacher своего offering, methodist/admin при обязательном access, только до фиксации. Происхождение
-        local_confirmation не объявляется данными Тандема.
+        local_confirmation не объявляется данными Тандема. Для каждого занятия проверяются 30 календарных дней включительно
+        по местной дате журнала; позже подтверждение доступно только methodist/admin с непустой причиной. Все строки
+        проверяются до записи, в том числе при неизменном повторе.
       operationId: confirmAttendanceRiskBasis
       security:
       - bearerAuth: []
@@ -1373,7 +1432,6 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-
   /api/v1/grading-scales/{scale_id}:
     get:
       tags:
@@ -4314,23 +4372,49 @@ components:
               comment: {type: string, maxLength: 500}
 
     AttendanceBulkRequest:
-      type: object
-      required: [lesson_id, items]
       properties:
-        lesson_id: {type: string, format: uuid}
+        lesson_id:
+          type: string
+          format: uuid
+          title: Lesson Id
         items:
-          type: array
-          maxItems: 200
           items:
-            type: object
-            required: [student_id]
             properties:
-              student_id: {type: string, format: uuid}
+              student_id:
+                type: string
+                format: uuid
+                title: Student Id
               status:
                 type: string
-                enum: [present, absent, late, excused, sick]
+                enum:
+                - present
+                - absent
+                - late
+                - excused
+                - sick
+                title: Status
                 default: absent
-
+            type: object
+            required:
+            - student_id
+            title: AttendanceBulkItem
+            description: Одна явно переданная отметка студента.
+          type: array
+          maxItems: 200
+          title: Items
+        reason:
+          anyOf:
+          - type: string
+            maxLength: 2000
+          - type: 'null'
+          title: Reason
+          description: Причина обязательна при записи позже 30 календарных дней от занятия
+      type: object
+      required:
+      - lesson_id
+      - items
+      title: AttendanceBulkRequest
+      description: Отметки одного занятия с частичной валидацией строк.
     BulkResult:
       type: object
       properties:

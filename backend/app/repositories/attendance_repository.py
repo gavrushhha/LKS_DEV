@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.attendance_rules import require_attendance_edit_window
 from app.core.errors import ApiError
 from app.integrations.access import AccessClient
 from app.models.journal import Attendance, AuditRecord, Lesson, Offering
@@ -34,6 +35,7 @@ class AttendanceRepository:
         fingerprint: str,
         items: list[tuple[int, AttendanceBulkItem]],
         errors: list[BulkError],
+        reason: str | None = None,
     ) -> BulkResult:
         """Применить допустимые отметки и аудит атомарно вместе с результатом запроса."""
         async with self._session.begin():
@@ -66,6 +68,8 @@ class AttendanceRepository:
             now = datetime.now(UTC)
             status = await read_statement_status(self._session, offering_id)
             require_writable_statement(status)
+            require_attendance_edit_window(lesson.date, now, roles, reason)
+            reason = (reason or "").strip() or None
             record, reserved = await reserve_bulk_request(
                 self._session, key, actor_id, offering_id, "attendance:bulk", fingerprint, now
             )
@@ -113,7 +117,8 @@ class AttendanceRepository:
                         before=before,
                         after=snapshot_attendance(
                             mark, offering_id=str(offering_id), group_id=offering.group_id
-                        ),
+                        )
+                        | ({"reason": reason} if reason is not None else {}),
                         # Порядок применённых строк пакета должен сохраняться в истории.
                         created_at=now + timedelta(microseconds=result.applied),
                     )
