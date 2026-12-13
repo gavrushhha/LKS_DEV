@@ -126,6 +126,7 @@ class RetakeHistory(GradebookProjection):
     scheduled_date: Mapped[date | None] = mapped_column(Date)
     source_statement_id: Mapped[str] = mapped_column(String(64))
     source_statement_status: Mapped[str] = mapped_column(String(32))
+    result_positive: Mapped[bool | None] = mapped_column(Boolean)
     source_statement_closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     source_result_id: Mapped[str | None] = mapped_column(String(64))
     result_value: Mapped[str | None] = mapped_column(String)
