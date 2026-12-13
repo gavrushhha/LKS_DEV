@@ -141,8 +141,11 @@ GET `/api/v1/gradebook/{student_id}/progress` возвращает `percent` и 
 
 ## Проверки PostgreSQL
 
-Из `backend` запустите `pytest -q tests/integration -k gradebook` с
-`LKS_GRADEBOOK_TEST_DSN`, указывающим на отдельную БД с суффиксом
-`_gradebook_test`. Тесты прогоняют up/down/up, повторный импорт, запрет
+Из `backend` запустите `pytest -q tests/integration/test_gradebook_storage_postgres.py`
+для проверки хранилища. Тесты прогоняют up/down/up, повторный импорт, запрет
 публикации открытого результата и `EXPLAIN (ANALYZE, BUFFERS)`
 выборки по студенту и семестру с историей пересдач.
+
+Для общего прогона сценариев зачётки запустите `pytest -q tests/integration -k gradebook`.
+Обе команды используют `LKS_GRADEBOOK_TEST_DSN`, указывающий на отдельную БД
+с суффиксом `_gradebook_test`.
