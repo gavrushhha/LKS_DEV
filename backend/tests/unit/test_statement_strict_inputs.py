@@ -100,7 +100,7 @@ def test_divisors_accept_documented_numbers(value):
     assert StatementBinding.model_validate(binding).rating_divisor > 0
 
 
-@pytest.mark.parametrize("revision", [True, False, "1", 0, -1, 1.5, None])
+@pytest.mark.parametrize("revision", [True, False, "1", 0, -1, 1.5, None, 2147483648, 10**100])
 @pytest.mark.parametrize("method", ["post", "patch"])
 async def test_invalid_revision_is_rejected_before_service(client, monkeypatch, revision, method):
     service = SimpleNamespace(prepare=AsyncMock(), mutate=AsyncMock())
@@ -156,3 +156,51 @@ def test_valid_integer_dto_and_rating_version():
                 rule_revision="a" * 64,
                 slots={},
             )
+
+
+@pytest.mark.parametrize("version", [1, 2147483647, 0, -1, 2147483648, True, False, "1", 1.0, None])
+def test_master_version_has_one_strict_integer_contract(version):
+    from app.schemas.statements import SourceStatement, StatementListItem, StatementRevisionRequest
+
+    guid = uuid4()
+    source = {
+        "source_guid": guid,
+        "offering_id": uuid4(),
+        "period_id": uuid4(),
+        "kind": "regular",
+        "source_status": "draft",
+        "discipline": "Алгебра",
+        "period": "Осень",
+        "rows": [],
+    }
+    cases = [
+        (SourceStatement, source | {"version": version}),
+        (StatementImport, {"source_guid": guid, "revision": version}),
+        (StatementMutation, {"revision": version}),
+        (
+            StatementRevisionRequest,
+            {"revision": version, "workflow_revision": 1, "reason": "Исправление результатов"},
+        ),
+        (StatementListItem, source | {"id": uuid4(), "version": version, "number": None}),
+        (StatementBinding, source_binding() | {"version": version}),
+        (
+            StatementRatingBinding,
+            {
+                "source_statement_guid": guid,
+                "statement_version": version,
+                "offering_id": uuid4(),
+                "period_id": uuid4(),
+                "source_journal_guid": uuid4(),
+                "source_period_guid": uuid4(),
+                "rule_revision": "a" * 64,
+                "slots": {},
+            },
+        ),
+    ]
+    for model, body in cases:
+        if type(version) is int and 1 <= version <= 2147483647:
+            model.model_validate(body)
+        else:
+            with pytest.raises(ValidationError):
+                model.model_validate(body)
+    assert StatementMutation(revision=1, workflow_revision=2147483648).workflow_revision == 2147483648

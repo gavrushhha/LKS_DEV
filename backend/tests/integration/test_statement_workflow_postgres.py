@@ -1479,3 +1479,148 @@ async def test_cancelled_history_does_not_cancel_independent_document(statements
     )
     assert grade.status_code == 403 and grade.json()["code"] == "statement_closed"
     assert await state(ctx, independent["id"]) == before
+
+
+async def _master_boundary_state(ctx):
+    from sqlalchemy import func
+
+    from app.models.journal import AuditRecord
+    from app.models.statement_support import StatementImportRequest
+    from app.models.tandem_outbox import TandemOutbox
+    from app.repositories.statement_repository import statement_snapshot
+
+    async with ctx.sessions() as session:
+        rows = [
+            statement_snapshot(record).model_dump(mode="json")
+            for record in await session.scalars(
+                select(Statement).where(Statement.offering_id == ctx.offering_id).order_by(Statement.id)
+            )
+        ]
+        counts = tuple(
+            [
+                await session.scalar(select(func.count()).select_from(model))
+                for model in [
+                    StatementRevision,
+                    AuditRecord,
+                    StatementEvent,
+                    TandemOutbox,
+                    StatementImportRequest,
+                ]
+            ]
+        )
+    return rows, counts
+
+
+async def test_master_integer_maximum_and_request_overflow_are_atomic(statements_api, tmp_path):
+    from app.schemas.statements import SourceStatement
+
+    ctx = statements_api
+    ctx.source.snapshot = SourceStatement.model_validate(
+        ctx.source.snapshot.model_dump() | {"version": 2147483647}
+    )
+    await _install_reader(ctx, tmp_path, ctx.source.snapshot.model_dump(mode="json"), "noMark")
+    maximum = await prepare(ctx)
+    assert maximum["version"] == 2147483647
+    listed = await ctx.client.get("/api/v1/statements")
+    assert listed.status_code == 200 and listed.json()["items"][0]["version"] == 2147483647
+    async with ctx.sessions() as session:
+        assert (await session.get(Statement, UUID(maximum["id"]))).version == 2147483647
+    before = await _master_boundary_state(ctx)
+    path = f"/api/v1/statements/{maximum['id']}"
+    key = str(uuid4())
+    for method, suffix, body in [
+        ("POST", "/api/v1/statements", {"source_guid": maximum["source_guid"], "revision": 2147483648}),
+        ("PATCH", path, {"revision": 2147483648}),
+        ("POST", path + "/submit", {"revision": 2147483648}),
+        (
+            "POST",
+            path + "/return",
+            {"revision": 2147483648, "workflow_revision": 1, "reason": "Исправление результатов"},
+        ),
+    ]:
+        response = await ctx.client.request(method, suffix, headers={"Idempotency-Key": key}, json=body)
+        assert response.status_code == 400 and response.json()["code"] == "validation_error"
+        assert await _master_boundary_state(ctx) == before
+    mismatch = await ctx.client.post(
+        "/api/v1/statements",
+        headers={"Idempotency-Key": key},
+        json={"source_guid": maximum["source_guid"], "revision": 2147483646},
+    )
+    assert mismatch.status_code == 409 and mismatch.json()["code"] == "statement_revision_conflict"
+    assert await _master_boundary_state(ctx) == before
+    app.state.statement_source = ctx.source
+    ctx.source.snapshot = ctx.source.snapshot.model_copy(update={"version": 2147483648})
+    invalid = await ctx.client.post(
+        "/api/v1/statements",
+        headers={"Idempotency-Key": key},
+        json={"source_guid": maximum["source_guid"], "revision": 2147483647},
+    )
+    assert invalid.status_code == 503 and invalid.json()["code"] == "statement_source_invalid"
+    assert await _master_boundary_state(ctx) == before
+    ctx.source.snapshot = ctx.source.snapshot.model_copy(update={"version": 2147483647})
+    assert (await prepare(ctx, key=key))["id"] == maximum["id"]
+
+
+async def test_overflow_binding_precheck_and_http_rollback_with_key_reuse(statements_api, tmp_path):
+    import asyncio
+    import json
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    ctx = statements_api
+    first = await prepare(ctx)
+    _, binding, path = await _install_reader(ctx, tmp_path, first, "noMark")
+    binding["version"] = 2147483648
+    path.write_text(json.dumps({first["source_guid"]: binding}), encoding="utf-8")
+    before = await _master_boundary_state(ctx)
+    key = str(uuid4())
+    rejected = await ctx.client.post(
+        "/api/v1/statements",
+        headers={"Idempotency-Key": key},
+        json={"source_guid": first["source_guid"], "revision": 1},
+    )
+    assert rejected.status_code == 503 and rejected.json()["code"] == "statement_mapping_unavailable"
+    app.state.statement_source._client.connect.assert_not_awaited()
+    assert await _master_boundary_state(ctx) == before
+    environment = os.environ.copy() | {
+        "APP_ENV": "dev",
+        "LKS_DB_DSN": os.environ["LKS_STATEMENTS_TEST_DSN"],
+        "STATEMENT_BINDINGS_FILE": str(path),
+        "TANDEM_DB_DSN": "",
+    }
+    checked = await asyncio.to_thread(
+        subprocess.run,
+        [sys.executable, "-m", "scripts.check_statement_bindings", "--source-guid", first["source_guid"]],
+        cwd=Path(__file__).parents[2],
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert checked.returncode == 1
+    assert json.loads(checked.stdout) == {"valid": False, "code": "statement_mapping_unavailable"}
+    assert await _master_boundary_state(ctx) == before
+    binding["version"] = 1
+    path.write_text(json.dumps({first["source_guid"]: binding}), encoding="utf-8")
+    recovered = await prepare(ctx, key=key)
+    assert recovered["id"] == first["id"] and recovered["version"] == 1
+
+
+async def test_overflow_rating_binding_does_not_partially_update(rating_world):
+    import json
+
+    ctx = rating_world.ctx
+    first = await prepare(ctx)
+    path = f"/api/v1/statements/{first['id']}/refresh-rating"
+    rating_world.manifest["statement_version"] = 2147483648
+    rating_world.file.write_text(json.dumps({first["source_guid"]: rating_world.manifest}), encoding="utf-8")
+    before = await _master_boundary_state(ctx)
+    rejected = await ctx.client.post(path, json={"revision": 1})
+    assert rejected.status_code == 503 and rejected.json()["code"] == "statement_rating_mapping_unavailable"
+    assert await _master_boundary_state(ctx) == before
+    rating_world.manifest["statement_version"] = 1
+    rating_world.file.write_text(json.dumps({first["source_guid"]: rating_world.manifest}), encoding="utf-8")
+    accepted = await ctx.client.post(path, json={"revision": 1})
+    assert accepted.status_code == 200, accepted.text

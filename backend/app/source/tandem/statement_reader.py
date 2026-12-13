@@ -15,7 +15,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import ApiError
 from app.integrations.strict_json import load_unique_json
 from app.models.journal import JournalStudent
-from app.schemas.statements import RATING_KINDS, SourceStatement, StatementKind, StatementRow
+from app.schemas.statements import (
+    RATING_KINDS,
+    SourceStatement,
+    StatementKind,
+    StatementMasterVersion,
+    StatementRow,
+)
 from app.source.tandem.client import TandemClient
 
 # Один SELECT сохраняет согласованность шапки и строк на одном снимке источника.
@@ -107,7 +113,7 @@ class StatementBinding(BaseModel):
     source_slots: dict[str, StatementSlotIdentity]
     offering_id: UUID
     period_id: UUID
-    version: int = Field(ge=1, strict=True)
+    version: StatementMasterVersion
     kind: StatementKind
     discriminator: int = Field(strict=True)
     discipline: str

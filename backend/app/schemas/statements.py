@@ -1,7 +1,7 @@
 """Контракты локального представления электронной ведомости."""
 
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 StatementKind = Literal["regular", "individual", "exam_sheet", "retake_1", "retake_2", "academic_difference"]
 StatementAction = Literal["fill", "refresh_rating", "submit", "sign", "close"]
 RATING_KINDS = frozenset({"regular", "individual", "exam_sheet", "retake_1"})
+StatementMasterVersion = Annotated[int, Field(ge=1, le=2147483647, strict=True)]
 
 
 class StatementRow(BaseModel):
@@ -43,7 +44,7 @@ class SourceStatement(BaseModel):
     source_status: str = Field(min_length=1, max_length=64)
     workflow_state: Literal["draft", "formed", "signed", "closed"] | None = None
     workflow_revision: int = Field(default=1, ge=1, strict=True)
-    version: int = Field(ge=1, strict=True)
+    version: StatementMasterVersion
     number: str | None = Field(default=None, max_length=128)
     discipline: str = Field(min_length=1, max_length=500)
     period: str = Field(min_length=1, max_length=500)
@@ -84,7 +85,7 @@ class StatementImport(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     source_guid: UUID
-    revision: int = Field(ge=1, strict=True)
+    revision: StatementMasterVersion
 
 
 class StatementResponse(SourceStatement):
@@ -111,7 +112,7 @@ class StatementListItem(BaseModel):
     period_id: UUID
     source_status: str
     kind: StatementKind
-    version: int
+    version: StatementMasterVersion
     number: str | None
 
 
@@ -144,7 +145,7 @@ class StatementMutation(BaseModel):
     """Ожидаемая предметная версия и значения для согласованного адаптера."""
 
     model_config = ConfigDict(extra="forbid")
-    revision: int = Field(ge=1, strict=True)
+    revision: StatementMasterVersion
     values: dict[str, str | None] = Field(default_factory=dict, max_length=1000)
     rows: list[StatementRowChange] = Field(default_factory=list, max_length=10000)
     workflow_revision: int | None = Field(default=None, ge=1, strict=True)
@@ -158,7 +159,7 @@ class StatementRevisionRequest(BaseModel):
     """Предметная и локальная версии с обязательным основанием действия УО."""
 
     model_config = ConfigDict(extra="forbid")
-    revision: int = Field(ge=1, strict=True)
+    revision: StatementMasterVersion
     workflow_revision: int = Field(ge=1, strict=True)
     reason: str = Field(min_length=10, max_length=1000)
 

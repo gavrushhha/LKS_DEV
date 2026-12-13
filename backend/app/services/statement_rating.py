@@ -11,7 +11,7 @@ from app.core.errors import ApiError
 from app.domain.brs import StatementKind, session_rating
 from app.integrations.strict_json import load_unique_json
 from app.repositories.statement_rating import StatementRatingRepository
-from app.schemas.statements import RATING_KINDS, SourceStatement
+from app.schemas.statements import RATING_KINDS, SourceStatement, StatementMasterVersion
 from app.services.brs_calculation import TandemSummaryCalculation
 
 KINDS: dict[str, StatementKind] = {
@@ -48,7 +48,7 @@ class StatementRatingBinding(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
     source_statement_guid: UUID
-    statement_version: int = Field(ge=1, strict=True)
+    statement_version: StatementMasterVersion
     offering_id: UUID
     period_id: UUID
     source_journal_guid: UUID

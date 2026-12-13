@@ -3709,6 +3709,7 @@ components:
       properties:
         revision:
           type: integer
+          maximum: 2147483647.0
           minimum: 1.0
           title: Revision
         workflow_revision:
@@ -3736,6 +3737,7 @@ components:
           title: Source Guid
         revision:
           type: integer
+          maximum: 2147483647.0
           minimum: 1.0
           title: Revision
       additionalProperties: false
@@ -3778,6 +3780,8 @@ components:
           title: Kind
         version:
           type: integer
+          maximum: 2147483647.0
+          minimum: 1.0
           title: Version
         number:
           anyOf:
@@ -3800,6 +3804,7 @@ components:
       properties:
         revision:
           type: integer
+          maximum: 2147483647.0
           minimum: 1.0
           title: Revision
         values:
@@ -3902,6 +3907,7 @@ components:
           default: 1
         version:
           type: integer
+          maximum: 2147483647.0
           minimum: 1.0
           title: Version
         number:
