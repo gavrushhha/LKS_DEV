@@ -274,26 +274,41 @@ class StatementRepository:
         )
         if stage not in {"formed", "signed", "closed"}:
             return False
-        archived = await self.session.scalar(
-            select(StatementRevision)
-            .where(
+        incoming_dates = (
+            incoming.fixed_at,
+            incoming.signed_at if incoming.signature_observed else None,
+            incoming.closed_at,
+        )
+        # Из JSON выбираются только реквизиты: строки и результаты архивов не загружаются.
+        history = await self.session.stream(
+            select(
+                StatementRevision.snapshot["fixed_at"].as_string(),
+                StatementRevision.snapshot["signed_at"].as_string(),
+                StatementRevision.snapshot["closed_at"].as_string(),
+            ).where(
                 StatementRevision.statement_id == record.id,
                 StatementRevision.action.in_({"return", "annul", "reopen"}),
             )
-            .order_by(StatementRevision.revision.desc())
-            .limit(1)
         )
-        if archived is None:
+        found = False
+        try:
+            async for dates in history:
+                found = True
+                for current, archived in zip(incoming_dates, dates, strict=True):
+                    if current is not None and archived is not None:
+                        previous = datetime.fromisoformat(archived).astimezone(UTC)
+                        if current == previous:
+                            raise ApiError(
+                                409, "statement_sync_conflict", "Источник повторяет отменённую редакцию УО"
+                            )
+        finally:
+            await history.close()
+        if not found:
             return False
-        previous = StatementResponse.model_validate(archived.snapshot)
         if (
             incoming.fixed_at is None
-            or incoming.fixed_at == previous.fixed_at
             or (record.fixed_at is not None and incoming.fixed_at != record.fixed_at)
-            or (
-                incoming.closed_at is not None
-                and (incoming.closed_at == previous.closed_at or incoming.closed_at < incoming.fixed_at)
-            )
+            or (incoming.closed_at is not None and incoming.closed_at < incoming.fixed_at)
         ):
             raise ApiError(
                 409, "statement_sync_conflict", "Источник не подтвердил реквизиты новой редакции УО"

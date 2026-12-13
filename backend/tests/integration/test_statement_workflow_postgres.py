@@ -1244,3 +1244,238 @@ async def test_archive_revision_boundaries_with_working_files(statements_api, tm
     async with ctx.sessions() as session:
         count = await session.scalar(select(func.count()).select_from(StatementFile))
         assert count == (2 if expected == 200 else 0)
+
+
+@pytest.mark.parametrize(
+    "initial,following",
+    [
+        (initial, (decision,))
+        for initial in ["fixDocument", "readyClose", "closed"]
+        for decision in ["return", "annul", "reopen"]
+    ]
+    + [("closed", ("return", "annul", "reopen"))],
+)
+@pytest.mark.parametrize("confirmed_draft", [False, True])
+async def test_all_cancelled_office_revisions_remain_rejected(
+    statements_api, initial, following, confirmed_draft
+):
+    from datetime import timedelta, timezone
+
+    from test_statement_t11_postgres import state
+
+    from app.models.statement_support import StatementImportRequest
+    from app.schemas.statements import SourceStatement
+
+    ctx = statements_api
+    app.state.statement_policy = StatementWorkflowPolicy(AccessClient(ctx.provider))
+    ctx.user["current"] = User(str(ctx.actor), "test", ("admin",))
+    now = datetime.now(UTC)
+    original = ctx.source.snapshot.model_copy(
+        update={
+            "source_status": initial,
+            "fixed_at": now - timedelta(days=7),
+            "closed_at": now - timedelta(days=5) if initial == "closed" else None,
+            "source_signature_confirmed": initial == "readyClose",
+        },
+        deep=True,
+    )
+    ctx.source.snapshot = original
+    current = await prepare(ctx)
+    path = f"/api/v1/statements/{current['id']}"
+    cancelled = [original.model_copy(deep=True)]
+
+    async def revise(action):
+        nonlocal current
+        response = await ctx.client.post(
+            path + "/" + action,
+            json={
+                "revision": current["version"],
+                "workflow_revision": current["workflow_revision"],
+                "reason": "Исправление результатов в новой редакции",
+            },
+        )
+        assert response.status_code == 200, response.text
+        current = response.json()
+        assert current["workflow_state"] == "draft"
+
+    await revise({"fixDocument": "return", "readyClose": "annul", "closed": "reopen"}[initial])
+    for action in following:
+        current = (await ctx.client.post(path + "/submit", json={"revision": 1})).json()
+        if action in {"annul", "reopen"}:
+            current = (await ctx.client.post(path + "/sign", json={"revision": 1})).json()
+        if action == "reopen":
+            current = (await ctx.client.post(path + "/close", json={"revision": 1})).json()
+        assert (
+            current["workflow_state"] == {"return": "formed", "annul": "signed", "reopen": "closed"}[action]
+        )
+        cancelled.append(
+            SourceStatement.model_validate(
+                {key: value for key, value in current.items() if key not in {"id", "imported_at"}}
+            ).model_copy(
+                update={
+                    "source_status": {"return": "fixDocument", "annul": "readyClose", "reopen": "closed"}[
+                        action
+                    ],
+                    "workflow_state": None,
+                    "signature_observed": True,
+                }
+            )
+        )
+        await revise(action)
+    # Разные ISO-записи одного момента не создают новую предметную редакцию.
+    async with ctx.sessions.begin() as session:
+        archives = list(
+            await session.scalars(
+                select(StatementRevision).where(StatementRevision.statement_id == UUID(current["id"]))
+            )
+        )
+        for archive in archives:
+            payload = dict(archive.snapshot)
+            for field in ["fixed_at", "signed_at", "closed_at"]:
+                if payload[field] is not None:
+                    value = datetime.fromisoformat(payload[field])
+                    payload[field] = (
+                        value.astimezone(timezone(timedelta(hours=3))).isoformat()
+                        if initial == "closed"
+                        else value.isoformat()
+                    )
+            archive.snapshot = payload
+    draft = original.model_copy(
+        update={
+            "source_status": "noMark",
+            "workflow_state": None,
+            "fixed_at": None,
+            "closed_at": None,
+            "source_signature_confirmed": False,
+        },
+        deep=True,
+    )
+    if confirmed_draft:
+        ctx.source.snapshot = draft
+        current = await prepare(ctx)
+    ctx.source.snapshot = draft.model_copy(update={"source_guid": uuid4()}, deep=True)
+    peer = await prepare(ctx)
+
+    async def snapshot_state():
+        async with ctx.sessions() as session:
+            record = await session.get(Statement, UUID(current["id"]))
+            repo = StatementRepository(session)
+            metadata = (
+                record.status,
+                record.period_generation,
+                record.local_pending,
+                record.pending_workflow_action,
+                await repo.generation(ctx.offering_id, ctx.period),
+                await repo.period_closed(ctx.offering_id, ctx.period),
+            )
+            archives = [
+                (r.revision, r.snapshot, r.action, r.reason, r.created_at)
+                for r in await session.scalars(
+                    select(StatementRevision)
+                    .where(StatementRevision.statement_id == record.id)
+                    .order_by(StatementRevision.revision)
+                )
+            ]
+            reservations = list(await session.scalars(select(StatementImportRequest.key)))
+        return await state(ctx, current["id"]), metadata, archives, set(reservations)
+
+    before = await snapshot_state()
+    assert before[1][0] == "draft" and before[1][-1] is False
+    assert before[1][2] is not confirmed_draft
+    for obsolete in cancelled:
+        for source_status in [obsolete.source_status, "newUnsupported"]:
+            ctx.source.snapshot = obsolete.model_copy(update={"source_status": source_status}, deep=True)
+            response = await ctx.client.post(
+                "/api/v1/statements",
+                headers={"Idempotency-Key": str(uuid4())},
+                json={"source_guid": str(original.source_guid), "revision": 1},
+            )
+            assert (
+                response.status_code == 409 and response.json()["code"] == "statement_sync_conflict"
+            ), response.text
+            assert await snapshot_state() == before
+    grade = await ctx.client.post(
+        f"/api/v1/journal/offerings/{ctx.offering_id}/grades:bulk",
+        headers={"Idempotency-Key": str(uuid4())},
+        json={"items": [{"student_id": str(ctx.student_id), "value": "5", "grade_type": "current"}]},
+    )
+    assert grade.status_code == 200, grade.text
+    changed = await ctx.client.patch(
+        f"/api/v1/statements/{peer['id']}",
+        json={"revision": 1, "rows": [{"source_slot_id": "10", "final_mark": "4"}]},
+    )
+    assert changed.status_code == 200, changed.text
+    before_progress = await snapshot_state()
+    fixed_at = datetime.now(UTC)
+    ctx.source.snapshot = draft.model_copy(
+        update={"source_status": "fixDocument", "fixed_at": fixed_at}, deep=True
+    )
+    actual = await prepare(ctx)
+    assert actual["fixed_at"] is not None and actual["rows"] == current["rows"]
+    ctx.source.snapshot = ctx.source.snapshot.model_copy(
+        update={"source_status": "closed", "closed_at": datetime.now(UTC)}, deep=True
+    )
+    closed = await prepare(ctx)
+    assert closed["closed_at"] is not None and closed["rows"] == current["rows"]
+    after = await snapshot_state()
+    assert after[1][1] == before_progress[1][1] and after[1][-1] is True
+    assert after[0][1][1:] == before_progress[0][1][1:]
+    blocked = await ctx.client.patch(
+        f"/api/v1/statements/{peer['id']}",
+        json={"revision": 1, "rows": [{"source_slot_id": "10", "final_mark": "5"}]},
+    )
+    assert blocked.status_code == 403 and blocked.json()["code"] == "statement_closed"
+    blocked_grade = await ctx.client.post(
+        f"/api/v1/journal/offerings/{ctx.offering_id}/grades:bulk",
+        headers={"Idempotency-Key": str(uuid4())},
+        json={"items": [{"student_id": str(ctx.student_id), "value": "4", "grade_type": "current"}]},
+    )
+    assert blocked_grade.status_code == 403 and blocked_grade.json()["code"] == "statement_closed"
+    assert await snapshot_state() == after
+
+
+@pytest.mark.parametrize("stage", ["fixDocument", "readyClose"])
+async def test_cancelled_history_does_not_cancel_independent_document(statements_api, stage):
+    from datetime import timedelta
+
+    from test_statement_t11_postgres import state
+
+    ctx = statements_api
+    ctx.user["current"] = User(str(ctx.actor), "test", ("admin",))
+    app.state.statement_policy = StatementWorkflowPolicy(AccessClient(ctx.provider))
+    ctx.source.snapshot = ctx.source.snapshot.model_copy(
+        update={
+            "source_status": stage,
+            "fixed_at": datetime.now(UTC) - timedelta(days=7),
+            "source_signature_confirmed": stage == "readyClose",
+        },
+        deep=True,
+    )
+    source = ctx.source.snapshot.model_copy(deep=True)
+    first = await prepare(ctx)
+    response = await ctx.client.post(
+        f"/api/v1/statements/{first['id']}/" + ("return" if stage == "fixDocument" else "annul"),
+        json={
+            "revision": 1,
+            "workflow_revision": first["workflow_revision"],
+            "reason": "Исправление результатов ведомости",
+        },
+    )
+    assert response.status_code == 200, response.text
+    ctx.source.snapshot = source.model_copy(update={"source_guid": uuid4()}, deep=True)
+    independent = await prepare(ctx)
+    repeated = await prepare(ctx)
+    assert repeated["workflow_revision"] == independent["workflow_revision"]
+    before = await state(ctx, independent["id"])
+    rejected = await ctx.client.patch(
+        f"/api/v1/statements/{independent['id']}",
+        json={"revision": 1, "rows": [{"source_slot_id": "10", "final_mark": "4"}]},
+    )
+    assert rejected.status_code == 403
+    grade = await ctx.client.post(
+        f"/api/v1/journal/offerings/{ctx.offering_id}/grades:bulk",
+        headers={"Idempotency-Key": str(uuid4())},
+        json={"items": [{"student_id": str(ctx.student_id), "value": "5", "grade_type": "current"}]},
+    )
+    assert grade.status_code == 403 and grade.json()["code"] == "statement_closed"
+    assert await state(ctx, independent["id"]) == before
