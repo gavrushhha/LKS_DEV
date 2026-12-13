@@ -223,7 +223,6 @@ def test_migrations_create_expected_columns_and_are_reversible():
         assert "tandem_outbox" in inspect(connection).get_table_names()
         assert "attendance_bulk_request" in inspect(connection).get_table_names()
         with Operations.context(context):
-            with Operations.context(context):
             twelfth.downgrade()
             eleventh.downgrade()
             tenth.downgrade()
