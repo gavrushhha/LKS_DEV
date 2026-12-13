@@ -5,12 +5,17 @@ from uuid import UUID
 
 from app.core.deps import User
 from app.core.errors import ApiError
+from app.core.program_progress_cache import ProgramProgressCache
+from app.domain.program_progress import calculate_program_progress
 from app.integrations.access import AccessClient
 from app.models.gradebook import GradebookEntry
 from app.repositories.gradebook_repository import GradebookRead, GradebookReadScope, GradebookRepository
 from app.schemas.gradebook import (
     GradebookAssessment,
     GradebookDisciplineDetail,
+    GradebookOfferingAssessment,
+    GradebookOfferingProgress,
+    GradebookProgramProgress,
     GradebookPublicationState,
     GradebookResult,
     GradebookSemester,
@@ -43,9 +48,16 @@ def _course(entries: list[GradebookEntry]) -> int | None:
     return next(iter(courses)) if len(courses) == 1 else None
 
 
-def _assessment(entry: GradebookEntry) -> GradebookAssessment:
+def _publication(entry: GradebookEntry, correcting: frozenset[UUID]) -> GradebookPublicationState:
+    if entry.id in correcting:
+        return GradebookPublicationState.CORRECTING
+    return GradebookPublicationState(entry.publication_state)
+
+
+def _assessment(entry: GradebookEntry, correcting: frozenset[UUID]) -> GradebookAssessment:
+    publication = _publication(entry, correcting)
     result = None
-    if entry.publication_state == "published" and entry.result_value is not None:
+    if publication == GradebookPublicationState.PUBLISHED and entry.result_value is not None:
         result = GradebookResult(
             value=entry.result_value, positive=entry.result_positive, date=entry.result_date
         )
@@ -57,8 +69,8 @@ def _assessment(entry: GradebookEntry) -> GradebookAssessment:
         hours=entry.hours,
         credits=entry.credits,
         teachers=entry.teachers,
-        publication_state=GradebookPublicationState(entry.publication_state),
-        status_label="На исправлении" if entry.publication_state == "correcting" else None,
+        publication_state=publication,
+        status_label="На исправлении" if publication == GradebookPublicationState.CORRECTING else None,
         result=result,
     )
 
@@ -66,10 +78,27 @@ def _assessment(entry: GradebookEntry) -> GradebookAssessment:
 class GradebookService:
     """Зачётка в подтверждённой области с ресурсной проверкой."""
 
-    def __init__(self, repository: GradebookRepository, access: AccessClient) -> None:
+    def __init__(
+        self, repository: GradebookRepository, access: AccessClient, cache: ProgramProgressCache | None = None
+    ) -> None:
         """Принять общий репозиторий и источник ресурсных решений."""
         self._repository = repository
         self._access = access
+        self._cache = cache
+
+    async def _authorize(self, user: User, student_id: UUID) -> GradebookReadScope:
+        scope = _read_scope(user, student_id)
+        if not await self._access.has_access(user.id, "gradebook", str(student_id), "read"):
+            raise ApiError(403, "insufficient_scope", "Нет доступа к зачётке")
+        return scope
+
+    @staticmethod
+    def _require_visible[T](result: T | None, scope: GradebookReadScope) -> T:
+        if result is None and not scope.all_student_data:
+            raise ApiError(403, "insufficient_scope", "Нет доступа к зачётке")
+        if result is None:
+            raise ApiError(404, "not_found", "Запрошенные данные зачётки не найдены")
+        return result
 
     async def _read(
         self,
@@ -78,16 +107,18 @@ class GradebookService:
         *,
         semester: int | None = None,
         discipline_id: str | None = None,
+        offering_id: UUID | None = None,
     ) -> GradebookRead:
-        scope = _read_scope(user, student_id)
-        if not await self._access.has_access(user.id, "gradebook", str(student_id), "read"):
-            raise ApiError(403, "insufficient_scope", "Нет доступа к зачётке")
-        result = await self._repository.read(
-            student_id, scope, semester=semester, discipline_id=discipline_id
+        scope = await self._authorize(user, student_id)
+        result = self._require_visible(
+            await self._repository.read(
+                student_id, scope, semester=semester, discipline_id=discipline_id, offering_id=offering_id
+            ),
+            scope,
         )
-        if result is None and not scope.all_student_data:
-            raise ApiError(403, "insufficient_scope", "Нет доступа к зачётке")
-        if result is None or (not result.entries and (semester is not None or not result.has_snapshot)):
+        if not result.entries and (
+            semester is not None or offering_id is not None or not result.has_snapshot
+        ):
             raise ApiError(404, "not_found", "Запрошенные данные зачётки не найдены")
         return result
 
@@ -114,7 +145,7 @@ class GradebookService:
             book_number=result.book_number,
             semester=semester,
             course=_course(result.entries),
-            assessments=[_assessment(entry) for entry in result.entries],
+            assessments=[_assessment(entry, result.correcting) for entry in result.entries],
         )
 
     async def discipline(
@@ -128,5 +159,43 @@ class GradebookService:
             semester=semester,
             course=_course(result.entries),
             discipline_id=discipline_id,
-            assessments=[_assessment(entry) for entry in result.entries],
+            assessments=[_assessment(entry, result.correcting) for entry in result.entries],
+        )
+
+    async def program_progress(self, user: User, student_id: UUID) -> GradebookProgramProgress:
+        """Получить процент по полному плану только при полной области чтения."""
+        scope = await self._authorize(user, student_id)
+        if self._cache is not None:
+            (revision,) = self._require_visible(
+                await self._repository.program_revision(student_id, scope), scope
+            )
+            if revision is not None:
+                cached = await self._cache.read(student_id, revision)
+                if cached is not None:
+                    return cached
+        basis = self._require_visible(await self._repository.program_basis(student_id, scope), scope)
+        progress = calculate_program_progress(basis.plan, basis.evidence)
+        result = GradebookProgramProgress(percent=progress.percent, status=progress.status)
+        if self._cache is not None and basis.revision is not None:
+            await self._cache.write(student_id, basis.revision, result)
+        return result
+
+    async def offering_progress(
+        self, user: User, student_id: UUID, offering_id: UUID
+    ) -> GradebookOfferingProgress:
+        """Получить состояния только аттестаций указанного offering."""
+        result = await self._read(user, student_id, offering_id=offering_id)
+        assessments = []
+        for entry in result.entries:
+            publication = _publication(entry, result.correcting)
+            assessments.append(
+                GradebookOfferingAssessment(
+                    assessment_id=entry.id,
+                    publication_state=publication,
+                    completed=publication == GradebookPublicationState.PUBLISHED
+                    and entry.result_positive is True,
+                )
+            )
+        return GradebookOfferingProgress(
+            student_id=student_id, offering_id=offering_id, assessments=assessments
         )

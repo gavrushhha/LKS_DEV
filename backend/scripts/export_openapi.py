@@ -39,6 +39,8 @@ GRADEBOOK_ROUTES = (
     "/api/v1/gradebook/{student_id}/semesters",
     "/api/v1/gradebook/{student_id}/semesters/{semester}",
     "/api/v1/gradebook/{student_id}/semesters/{semester}/disciplines/{discipline_id}",
+    "/api/v1/gradebook/{student_id}/progress",
+    "/api/v1/gradebook/{student_id}/progress/offerings/{offering_id}",
 )
 GRADE_OPERATIONS = {
     ("/api/v1/journal/offerings/{offering_id}/grades", "get"),
@@ -285,6 +287,10 @@ def _verify_scoped_reads(expected: dict[str, Any], actual: dict[str, Any]) -> No
         "GradebookAssessment",
         "GradebookSemesterDetail",
         "GradebookDisciplineDetail",
+        "ProgramProgressStatus",
+        "GradebookProgramProgress",
+        "GradebookOfferingProgress",
+        "GradebookOfferingAssessment",
     ):
         if actual["components"]["schemas"].get(name) != expected["components"]["schemas"][name]:
             raise ValueError(f"{name}: схема зачётки не соответствует контракту")

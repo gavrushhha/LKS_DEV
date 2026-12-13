@@ -20,6 +20,8 @@ from app.repositories.journal_repository import JournalRepository
 from app.schemas.journal import BulkResult, GradeBulkItem, GradeBulkRequest
 from app.services.journal_service import JournalService
 
+pytestmark = pytest.mark.usefixtures("trusted_resource_access", "isolated_gradebook_updates")
+
 
 async def test_bulk_validation_is_partial_and_hash_is_stable() -> None:
     """Оставить корректные записи и вернуть позиции некорректных."""
@@ -200,7 +202,9 @@ def test_grade_order_unknown_fails_closed() -> None:
         (25, "5", "Причина изменения", True),
     ],
 )
-async def test_bulk_update_requires_comment_when_needed(hours, value, comment, updated) -> None:
+async def test_bulk_update_requires_comment_when_needed(
+    hours, value, comment, updated, isolated_gradebook_updates: AsyncMock
+) -> None:
     """Проверить изменение, комментарий и запись аудита для каждой оценки."""
     offering, actor, key, scale_id, student = (uuid4() for _ in range(5))
     grade = Grade(
@@ -241,6 +245,9 @@ async def test_bulk_update_requires_comment_when_needed(hours, value, comment, u
     )
     result = await JournalRepository(session).bulk_create_grades(
         offering, actor, key, "hash", [(0, item)], [], actor_roles=("teacher",)
+    )
+    isolated_gradebook_updates.assert_awaited_once_with(
+        session, {student} if updated else set(), "journal_grade"
     )
     if updated:
         assert result.updated == 1 and result.applied == 1
@@ -385,6 +392,3 @@ async def test_bulk_rejects_only_rows_with_unstorable_text():
     args = repository.bulk_create_grades.await_args.args
     assert [index for index, _ in args[4]] == [2]
     assert [error.index for error in args[5]] == [0, 1]
-
-
-pytestmark = pytest.mark.usefixtures("trusted_resource_access")

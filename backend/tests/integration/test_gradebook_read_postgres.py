@@ -32,6 +32,7 @@ async def gradebook(migrated_gradebook):
     student, other, teacher, second_teacher = (uuid4() for _ in range(4))
     own_group, other_group = (str(uuid4().int % 10**18) for _ in range(2))
     offering, second_offering, discipline, other_discipline = (uuid4() for _ in range(4))
+    period, statement_guid = uuid4(), uuid4()
     principals = {
         "student": StubPrincipal(id=student, login="student", roles=("student",)),
         "other": StubPrincipal(id=other, login="other", roles=("student",)),
@@ -85,7 +86,7 @@ async def gradebook(migrated_gradebook):
                         Offering(
                             id=offering,
                             curriculum_unit_id=discipline,
-                            period_id=uuid4(),
+                            period_id=period,
                             teacher_id=teacher,
                             group_id=own_group,
                         ),
@@ -103,12 +104,13 @@ async def gradebook(migrated_gradebook):
                 now = datetime.now(UTC)
                 base = {
                     "student_id": student,
-                    "source": "tests",
+                    "source": "tandem",
                     "observed_at": now,
                     "semester": 1,
                     "course": 1,
                     "discipline_id": str(discipline),
                     "discipline_name": "Алгебра",
+                    "plan_attestation_id": "exam",
                     "control_form": "Экзамен",
                     "hours": "72.00",
                     "credits": "2.00",
@@ -118,7 +120,7 @@ async def gradebook(migrated_gradebook):
                     await repo.import_projection(
                         TranscriptSnapshot(
                             student_id=uid,
-                            source="tests",
+                            source="tandem",
                             external_id=str(uid),
                             observed_at=now,
                             book_number=book_number,
@@ -134,7 +136,7 @@ async def gradebook(migrated_gradebook):
                         result_positive=True,
                         result_date=date(2026, 12, 12),
                         source_result_id="result1",
-                        source_statement_id="statement1",
+                        source_statement_id=str(statement_guid),
                         source_statement_closed_at=now,
                     )
                 )
@@ -151,6 +153,15 @@ async def gradebook(migrated_gradebook):
             yield SimpleNamespace(
                 root=f"/api/v1/gradebook/{student}/semesters",
                 other=f"/api/v1/gradebook/{other}/semesters",
+                student=student,
+                teacher=teacher,
+                group=own_group,
+                offering=offering,
+                second_offering=second_offering,
+                period=period,
+                statement_guid=statement_guid,
+                now=now,
+                entry_fields=base,
                 discipline=discipline,
                 other_discipline=other_discipline,
                 entry_id=entry_id,

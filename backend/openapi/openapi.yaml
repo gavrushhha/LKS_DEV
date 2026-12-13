@@ -2414,6 +2414,114 @@ paths:
         '404': *gradebook09
         '503': *gradebook10
         '304': *gradebook11
+  /api/v1/gradebook/{student_id}/progress:
+    get:
+      tags: &gradebookprogress02
+      - Gradebook
+      summary: Прогресс по назначенной образовательной программе
+      description: Готовый процент завершённых дисциплин. Требуется доступ ко всему назначенному плану студента.
+      operationId: getGradebookProgramProgress
+      security: &gradebookprogress03
+      - bearerAuth: []
+      parameters:
+      - &gradebookprogress04
+        name: student_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Student Id
+      - &gradebookprogress05
+        name: if-none-match
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: If-None-Match
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GradebookProgramProgress'
+          headers: &gradebookprogress01
+            ETag:
+              schema:
+                type: string
+            Cache-Control:
+              schema:
+                type: string
+            Vary:
+              schema:
+                type: string
+        '400': &gradebookprogress06
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401': &gradebookprogress07
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403': &gradebookprogress08
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404': &gradebookprogress09
+          description: Данные зачётки не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503': &gradebookprogress10
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '304': &gradebookprogress11
+          description: Данные зачётки не изменились
+          headers: *gradebookprogress01
+  /api/v1/gradebook/{student_id}/progress/offerings/{offering_id}:
+    get:
+      tags: *gradebookprogress02
+      summary: Состояния аттестаций одной реализации
+      description: Состояния аттестаций одной реализации в пределах подтверждённой области доступа.
+      operationId: getGradebookOfferingProgress
+      security: *gradebookprogress03
+      parameters:
+      - *gradebookprogress04
+      - name: offering_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Offering Id
+      - *gradebookprogress05
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GradebookOfferingProgress'
+          headers: *gradebookprogress01
+        '400': *gradebookprogress06
+        '401': *gradebookprogress07
+        '403': *gradebookprogress08
+        '404': *gradebookprogress09
+        '503': *gradebookprogress10
+        '304': *gradebookprogress11
   /api/v1/statements:
     get:
       tags:
@@ -3752,6 +3860,71 @@ components:
           schema: {$ref: "#/components/schemas/Problem"}
 
   schemas:
+    ProgramProgressStatus:
+      type: string
+      enum:
+      - available
+      - empty_plan
+      - plan_unavailable
+      title: ProgramProgressStatus
+      description: Доступность знаменателя для расчёта прогресса.
+    GradebookProgramProgress:
+      properties:
+        percent:
+          anyOf:
+          - type: number
+            maximum: 100.0
+            minimum: 0.0
+          - type: 'null'
+          title: Percent
+        status:
+          $ref: '#/components/schemas/ProgramProgressStatus'
+      type: object
+      required:
+      - percent
+      - status
+      title: GradebookProgramProgress
+      description: Готовый процент по полному назначенному плану.
+    GradebookOfferingProgress:
+      properties:
+        student_id:
+          type: string
+          format: uuid
+          title: Student Id
+        offering_id:
+          type: string
+          format: uuid
+          title: Offering Id
+        assessments:
+          items:
+            $ref: '#/components/schemas/GradebookOfferingAssessment'
+          type: array
+          title: Assessments
+      type: object
+      required:
+      - student_id
+      - offering_id
+      - assessments
+      title: GradebookOfferingProgress
+      description: Доступные состояния аттестаций одной реализации.
+    GradebookOfferingAssessment:
+      properties:
+        assessment_id:
+          type: string
+          format: uuid
+          title: Assessment Id
+        publication_state:
+          $ref: '#/components/schemas/GradebookPublicationState'
+        completed:
+          type: boolean
+          title: Completed
+      type: object
+      required:
+      - assessment_id
+      - publication_state
+      - completed
+      title: GradebookOfferingAssessment
+      description: Состояние аттестации в разрешённой реализации дисциплины.
     GradebookAssessment:
       properties:
         id:
