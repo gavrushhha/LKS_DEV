@@ -14,7 +14,12 @@ from sqlalchemy.dialects import postgresql
 from app.core.config import settings
 from app.events.relay import DeliveryDeferred, cloud_event, relay_one
 from app.models.outbox import OutboxEvent
-from scripts.relay_outbox_kafka import KafkaStatementPublisher, _security_options, send_to_kafka
+from scripts.relay_outbox_kafka import (
+    KafkaShutdownError,
+    KafkaStatementPublisher,
+    _security_options,
+    send_to_kafka,
+)
 from scripts.relay_outbox_kafka import run as run_kafka
 from scripts.relay_outbox_rabbitmq import run as run_rabbit
 from scripts.relay_outbox_rabbitmq import send_to_rabbit
@@ -92,15 +97,16 @@ async def test_kafka_send_waits_for_confirmation_and_preserves_id() -> None:
         await send_to_kafka(producer, "education", event)
 
 
-async def test_kafka_restarts_after_producer_close_error(monkeypatch) -> None:
-    """Ошибка закрытия не должна останавливать последующие попытки подключения."""
+@pytest.mark.parametrize("close_failed", [True, False])
+async def test_kafka_restarts_only_after_successful_close(monkeypatch, close_failed) -> None:
+    """Запретить повторное создание отправителя после ошибки закрытия."""
     engine = MagicMock()
     engine.dispose = AsyncMock()
     monkeypatch.setattr(settings, "kafka_username", "relay")
     monkeypatch.setattr(settings, "kafka_password", SecretStr(uuid4().hex))
     first = MagicMock()
     first.start = AsyncMock(side_effect=ConnectionError("connection failed"))
-    first.stop = AsyncMock(side_effect=RuntimeError("close failed"))
+    first.stop = AsyncMock(side_effect=RuntimeError("close failed") if close_failed else None)
     second = MagicMock()
     second.start = AsyncMock(side_effect=asyncio.CancelledError())
     second.stop = AsyncMock()
@@ -109,11 +115,15 @@ async def test_kafka_restarts_after_producer_close_error(monkeypatch) -> None:
     monkeypatch.setattr("scripts.relay_outbox_kafka.async_sessionmaker", lambda *_args, **_kwargs: None)
     monkeypatch.setattr("scripts.relay_outbox_kafka.AIOKafkaProducer", factory)
     monkeypatch.setattr("scripts.relay_outbox_kafka.asyncio.sleep", AsyncMock())
-    with pytest.raises(asyncio.CancelledError):
+    with pytest.raises(KafkaShutdownError if close_failed else asyncio.CancelledError):
         await run_kafka("localhost:9092", "events", 0.1)
-    assert factory.call_count == 2
     first.stop.assert_awaited_once()
-    second.stop.assert_awaited_once()
+    if close_failed:
+        assert factory.call_count == 1
+        second.start.assert_not_awaited()
+    else:
+        assert factory.call_count == 2
+        second.stop.assert_awaited_once()
     engine.dispose.assert_awaited_once()
 
 

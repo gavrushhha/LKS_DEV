@@ -22,6 +22,11 @@ from app.models.outbox import OutboxEvent
 from scripts._common import validate_lks_write_dsn
 
 logger = get_logger(__name__)
+_KAFKA_TIMEOUT_SECONDS = 10.0
+
+
+class KafkaShutdownError(Exception):
+    """Невозможность подтвердить завершение отправителя перед переподключением."""
 
 
 async def send_to_kafka(producer: AIOKafkaProducer, topic: str, event: OutboxEvent) -> None:
@@ -49,7 +54,7 @@ class KafkaStatementPublisher:
 
 
 async def _send(producer: AIOKafkaProducer, topic: str, body: bytes, event_id: UUID) -> None:
-    async with asyncio.timeout(10):
+    async with asyncio.timeout(_KAFKA_TIMEOUT_SECONDS):
         await producer.send_and_wait(
             topic,
             body,
@@ -83,6 +88,7 @@ async def run(bootstrap: str, topic: str, interval: float, *, statements: bool =
             producer = AIOKafkaProducer(
                 bootstrap_servers=bootstrap, enable_idempotence=True, acks="all", **security
             )
+            pause = False
             try:
                 await producer.start()
                 send = partial(send_to_kafka, producer, topic)
@@ -98,19 +104,24 @@ async def run(bootstrap: str, topic: str, interval: float, *, statements: bool =
                 logger.warning("outbox_delivery_deferred", error_type=exc.error_type, retry_seconds=interval)
             except Exception as exc:
                 logger.warning("outbox_kafka_relay_failed", error_type=type(exc).__name__)
-                await asyncio.sleep(interval)
+                pause = True
             finally:
                 try:
-                    async with asyncio.timeout(10):
+                    async with asyncio.timeout(_KAFKA_TIMEOUT_SECONDS):
                         await producer.stop()
                 except Exception as exc:
-                    logger.warning("outbox_kafka_close_failed", error_type=type(exc).__name__)
+                    # После прерванного stop() фоновые повторы могут продолжаться.
+                    # Новый отправитель допустим только в новом процессе после выхода этого.
+                    logger.error("outbox_kafka_close_failed", error_type=type(exc).__name__)
+                    raise KafkaShutdownError from None
+            if pause:
+                await asyncio.sleep(interval)
     finally:
         await engine.dispose()
         logger.info("outbox_kafka_relay_stopped")
 
 
-def main() -> None:
+def main() -> int:
     """Принять адрес Kafka и существующий topic."""
     parser = argparse.ArgumentParser(description="Публикация outbox в Kafka")
     parser.add_argument("--bootstrap", required=True, help="адреса брокеров Kafka")
@@ -121,9 +132,13 @@ def main() -> None:
     if not args.bootstrap.strip() or not args.topic.strip() or args.interval <= 0:
         parser.error("Укажите брокер, topic и положительный интервал")
     configure_logging(settings.log_level)
-    with suppress(KeyboardInterrupt):
-        asyncio.run(run(args.bootstrap, args.topic, args.interval, statements=args.statements))
+    try:
+        with suppress(KeyboardInterrupt):
+            asyncio.run(run(args.bootstrap, args.topic, args.interval, statements=args.statements))
+    except KafkaShutdownError:
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
