@@ -33,7 +33,7 @@ def migrated_gradebook():
     env = {**os.environ, "APP_ENV": "dev", "LKS_DB_DSN": dsn}
     for action, target in (
         ("upgrade", "20261213_01"),
-        ("downgrade", "20261212_01"),
+        ("downgrade", "20261207_01"),
         ("upgrade", "20261213_01"),
     ):
         subprocess.run(  # noqa: S603

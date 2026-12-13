@@ -55,6 +55,8 @@ tags:
     description: "Расписание занятий из Тандема — только чтение, фильтрация, дельта"
   - name: Journal
     description: "Занятия, оценки, посещаемость, сводка по дисциплине"
+  - name: Gradebook
+    description: "Личная зачётка — семестры и итоги аттестаций"
   - name: Statements
     description: "Ведомости — формирование, закрытие, выгрузка"
   - name: Dictionaries
@@ -2269,6 +2271,149 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
 
+  /api/v1/gradebook/{student_id}/semesters:
+    get:
+      tags: &gradebook02
+      - Gradebook
+      summary: Семестры зачётки студента
+      description: Список доступных семестров студента. Данные выдаются в пределах Z01.
+      operationId: listGradebookSemesters
+      security: &gradebook03
+      - bearerAuth: []
+      parameters:
+      - &gradebook04
+        name: student_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Student Id
+      - &gradebook05
+        name: if-none-match
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: If-None-Match
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GradebookSemesterList'
+          headers: &gradebook01
+            ETag:
+              schema:
+                type: string
+            Cache-Control:
+              schema:
+                type: string
+            Vary:
+              schema:
+                type: string
+        '400': &gradebook06
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401': &gradebook07
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403': &gradebook08
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404': &gradebook09
+          description: Данные зачётки не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503': &gradebook10
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '304': &gradebook11
+          description: Данные зачётки не изменились
+          headers: *gradebook01
+  /api/v1/gradebook/{student_id}/semesters/{semester}:
+    get:
+      tags: *gradebook02
+      summary: Аттестации за семестр
+      description: Аттестации доступного семестра. Итог публикуется после закрытия исходной ведомости.
+      operationId: getGradebookSemester
+      security: *gradebook03
+      parameters:
+      - *gradebook04
+      - &gradebook12
+        name: semester
+        in: path
+        required: true
+        schema:
+          type: integer
+          maximum: 2147483647
+          minimum: 1
+          title: Semester
+      - *gradebook05
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GradebookSemesterDetail'
+          headers: *gradebook01
+        '400': *gradebook06
+        '401': *gradebook07
+        '403': *gradebook08
+        '404': *gradebook09
+        '503': *gradebook10
+        '304': *gradebook11
+  /api/v1/gradebook/{student_id}/semesters/{semester}/disciplines/{discipline_id}:
+    get:
+      tags: *gradebook02
+      summary: Аттестации по дисциплине за семестр
+      description: Аттестации дисциплины в выбранном семестре. При исправлении итог скрывается.
+      operationId: getGradebookDiscipline
+      security: *gradebook03
+      parameters:
+      - *gradebook04
+      - *gradebook12
+      - name: discipline_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 64
+          title: Discipline Id
+      - *gradebook05
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GradebookDisciplineDetail'
+          headers: *gradebook01
+        '400': *gradebook06
+        '401': *gradebook07
+        '403': *gradebook08
+        '404': *gradebook09
+        '503': *gradebook10
+        '304': *gradebook11
   /api/v1/statements:
     get:
       tags:
@@ -3607,6 +3752,203 @@ components:
           schema: {$ref: "#/components/schemas/Problem"}
 
   schemas:
+    GradebookAssessment:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        discipline_id:
+          type: string
+          title: Discipline Id
+        discipline_name:
+          type: string
+          title: Discipline Name
+        control_form:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Control Form
+        hours:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Hours
+        credits:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Credits
+        teachers:
+          items:
+            type: string
+          type: array
+          title: Teachers
+        publication_state:
+          $ref: '#/components/schemas/GradebookPublicationState'
+        status_label:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Status Label
+        result:
+          anyOf:
+          - $ref: '#/components/schemas/GradebookResult'
+          - type: 'null'
+      type: object
+      required:
+      - id
+      - discipline_id
+      - discipline_name
+      - control_form
+      - hours
+      - credits
+      - teachers
+      - publication_state
+      - status_label
+      - result
+      title: GradebookAssessment
+      description: Отдельная аттестация по дисциплине.
+    GradebookDisciplineDetail:
+      properties:
+        semester:
+          type: integer
+          title: Semester
+        course:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Course
+        student_id:
+          type: string
+          format: uuid
+          title: Student Id
+        book_number:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Book Number
+        assessments:
+          items:
+            $ref: '#/components/schemas/GradebookAssessment'
+          type: array
+          title: Assessments
+        discipline_id:
+          type: string
+          title: Discipline Id
+      type: object
+      required:
+      - semester
+      - course
+      - student_id
+      - book_number
+      - assessments
+      - discipline_id
+      title: GradebookDisciplineDetail
+      description: Доступные аттестации по одной дисциплине семестра.
+    GradebookPublicationState:
+      type: string
+      enum:
+      - pending
+      - correcting
+      - published
+      title: GradebookPublicationState
+      description: Доступность итога аттестации.
+    GradebookResult:
+      properties:
+        value:
+          type: string
+          title: Value
+        positive:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Positive
+        date:
+          anyOf:
+          - type: string
+            format: date
+          - type: 'null'
+          title: Date
+      type: object
+      required:
+      - value
+      - positive
+      - date
+      title: GradebookResult
+      description: Опубликованный итог из закрытой ведомости.
+    GradebookSemester:
+      properties:
+        semester:
+          type: integer
+          title: Semester
+        course:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Course
+      type: object
+      required:
+      - semester
+      - course
+      title: GradebookSemester
+      description: Учебный семестр зачётки.
+    GradebookSemesterDetail:
+      properties:
+        semester:
+          type: integer
+          title: Semester
+        course:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Course
+        student_id:
+          type: string
+          format: uuid
+          title: Student Id
+        book_number:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Book Number
+        assessments:
+          items:
+            $ref: '#/components/schemas/GradebookAssessment'
+          type: array
+          title: Assessments
+      type: object
+      required:
+      - semester
+      - course
+      - student_id
+      - book_number
+      - assessments
+      title: GradebookSemesterDetail
+      description: Доступные аттестации за один семестр.
+    GradebookSemesterList:
+      properties:
+        student_id:
+          type: string
+          format: uuid
+          title: Student Id
+        book_number:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Book Number
+        semesters:
+          items:
+            $ref: '#/components/schemas/GradebookSemester'
+          type: array
+          title: Semesters
+      type: object
+      required:
+      - student_id
+      - book_number
+      - semesters
+      title: GradebookSemesterList
+      description: Список доступных семестров студента.
     StatementFileResponse:
       properties:
         file_id:
