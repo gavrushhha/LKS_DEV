@@ -4,6 +4,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
+import asyncpg
 import pytest
 
 from app.core.config import settings
@@ -45,6 +46,7 @@ async def test_monitor_emits_once_then_rearms_after_recovery(monkeypatch):
     ("error", "code"),
     [
         (ConnectionError, "unavailable"),
+        (asyncpg.CrashShutdownError, "unavailable"),
         (TimeoutError, "timeout"),
         (ValueError, None),
         (asyncio.CancelledError, None),
@@ -56,7 +58,14 @@ async def test_monitor_limits_observation_to_source_transport(error, code, opera
     client = AsyncMock()
     getattr(client, operation).side_effect = error("sensitive")
     monitor = ScheduleSourceMonitor(client, MagicMock())
-    monitor._record = AsyncMock()
+    since = datetime.now(UTC) - timedelta(minutes=2)
+    state = ScheduleSourceState(source="tandem", stale_since=since, notified=True)
+    session = MagicMock()
+
+    async def record(error_code, started_at):
+        await _apply_observation(session, state, monitor._attempt, started_at, datetime.now(UTC), error_code)
+
+    monitor._record = AsyncMock(side_effect=record)
     with pytest.raises(error):
         if operation == "connect":
             await monitor.connect()
@@ -66,6 +75,8 @@ async def test_monitor_limits_observation_to_source_transport(error, code, opera
         monitor._record.assert_not_called()
     else:
         await monitor.completed()
+        assert state.stale_since == since and state.notified
+        session.add_all.assert_not_called()
         monitor._record.assert_awaited_once()
         assert monitor._record.await_args.args[0] == code
         assert "sensitive" not in str(monitor._record.await_args)

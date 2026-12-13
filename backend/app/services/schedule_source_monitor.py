@@ -49,6 +49,7 @@ class ScheduleSourceMonitor:
             asyncpg.TooManyConnectionsError,
             asyncpg.QueryCanceledError,
             asyncpg.AdminShutdownError,
+            asyncpg.CrashShutdownError,
         ) as exc:
             self._failed = True
             code = "timeout" if isinstance(exc, (TimeoutError, asyncpg.QueryCanceledError)) else "unavailable"
