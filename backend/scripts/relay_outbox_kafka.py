@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.core.config import settings
 from app.core.lks_db import create_lks_engine
 from app.core.logging import configure_logging, get_logger
-from app.events.relay import cloud_event, relay_one
+from app.events.relay import DeliveryDeferred, cloud_event, relay_one
 from app.events.statement_delivery import deliver_statement_event
 from app.events.types import STATEMENT_CLOSED, STATEMENT_FORMED
 from app.models.outbox import OutboxEvent
@@ -61,9 +61,7 @@ async def _send(producer: AIOKafkaProducer, topic: str, body: bytes, event_id: U
 def _security_options() -> dict[str, Any]:
     username = settings.kafka_username.strip()
     password = settings.kafka_password.get_secret_value()
-    if not username and not password and settings.app_env == "dev":
-        return {}
-    if not username or not password:
+    if not username or not password.strip():
         raise ValueError("Для Kafka необходимы служебные KAFKA_USERNAME и KAFKA_PASSWORD")
     return {
         "security_protocol": "SASL_SSL",
@@ -93,9 +91,11 @@ async def run(bootstrap: str, topic: str, interval: float, *, statements: bool =
                     if statements:
                         idle = await deliver_statement_event(sessions, publisher) == "idle"
                     else:
-                        idle = not await relay_one(sessions, send)
+                        idle = not await relay_one(sessions, send, retry_seconds=interval)
                     if idle:
                         await asyncio.sleep(interval)
+            except DeliveryDeferred as exc:
+                logger.warning("outbox_delivery_deferred", error_type=exc.error_type, retry_seconds=interval)
             except Exception as exc:
                 logger.warning("outbox_kafka_relay_failed", error_type=type(exc).__name__)
                 await asyncio.sleep(interval)

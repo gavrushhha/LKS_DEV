@@ -4,7 +4,7 @@ import argparse
 import asyncio
 from contextlib import suppress
 from functools import partial
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import aio_pika
 from pamqp.commands import Basic
@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.core.config import settings
 from app.core.lks_db import create_lks_engine
 from app.core.logging import configure_logging, get_logger
-from app.events.relay import cloud_event, relay_one
+from app.events.relay import DeliveryDeferred, cloud_event, relay_one
 from app.models.outbox import OutboxEvent
 from scripts._common import validate_lks_write_dsn
 
@@ -37,7 +37,8 @@ async def run(exchange_name: str, interval: float) -> None:
     """Повторять отправку неподтверждённых записей до остановки процесса."""
     dsn = settings.rabbitmq_dsn.get_secret_value()
     url = urlsplit(dsn)
-    if settings.app_env != "dev" and (not url.username or url.username == "guest" or not url.password):
+    username = unquote(url.username or "").strip()
+    if not username or username.casefold() == "guest" or not unquote(url.password or "").strip():
         raise ValueError("Для RabbitMQ необходим служебный RABBITMQ_DSN")
     logger.info("outbox_rabbit_relay_started")
     engine = create_lks_engine(validate_lks_write_dsn(settings.lks_db_dsn.get_secret_value()))
@@ -52,8 +53,10 @@ async def run(exchange_name: str, interval: float) -> None:
                     send = partial(send_to_rabbit, exchange)
 
                     while True:
-                        if not await relay_one(sessions, send):
+                        if not await relay_one(sessions, send, retry_seconds=interval):
                             await asyncio.sleep(interval)
+            except DeliveryDeferred as exc:
+                logger.warning("outbox_delivery_deferred", error_type=exc.error_type, retry_seconds=interval)
             except Exception as exc:
                 logger.warning("outbox_relay_failed", error_type=type(exc).__name__)
                 await asyncio.sleep(interval)

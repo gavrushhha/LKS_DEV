@@ -12,10 +12,11 @@ from pydantic import SecretStr
 from sqlalchemy.dialects import postgresql
 
 from app.core.config import settings
-from app.events.relay import cloud_event, relay_one
+from app.events.relay import DeliveryDeferred, cloud_event, relay_one
 from app.models.outbox import OutboxEvent
 from scripts.relay_outbox_kafka import KafkaStatementPublisher, _security_options, send_to_kafka
 from scripts.relay_outbox_kafka import run as run_kafka
+from scripts.relay_outbox_rabbitmq import run as run_rabbit
 from scripts.relay_outbox_rabbitmq import send_to_rabbit
 
 
@@ -64,14 +65,14 @@ async def test_relay_marks_only_after_success_and_uses_skip_locked() -> None:
     session.begin.return_value.__aenter__ = AsyncMock()
     session.begin.return_value.__aexit__ = AsyncMock(return_value=False)
     send = AsyncMock(side_effect=RuntimeError("failure"))
-    with pytest.raises(RuntimeError):
+    with pytest.raises(DeliveryDeferred, match="RuntimeError"):
         await relay_one(sessions, send)
-    assert event.published_at is None
+    assert event.published_at is None and event.next_attempt_at is not None
     statement = session.scalar.call_args.args[0]
     assert "FOR UPDATE SKIP LOCKED" in str(statement.compile(dialect=postgresql.dialect()))
     send.side_effect = None
     assert await relay_one(sessions, send) is True
-    assert event.published_at is not None
+    assert event.published_at is not None and event.next_attempt_at is None
     assert send.call_args.args[0].id == event.id
     session.scalar.return_value = None
     assert await relay_one(sessions, send) is False
@@ -95,6 +96,8 @@ async def test_kafka_restarts_after_producer_close_error(monkeypatch) -> None:
     """Ошибка закрытия не должна останавливать последующие попытки подключения."""
     engine = MagicMock()
     engine.dispose = AsyncMock()
+    monkeypatch.setattr(settings, "kafka_username", "relay")
+    monkeypatch.setattr(settings, "kafka_password", SecretStr(uuid4().hex))
     first = MagicMock()
     first.start = AsyncMock(side_effect=ConnectionError("connection failed"))
     first.stop = AsyncMock(side_effect=RuntimeError("close failed"))
@@ -139,15 +142,42 @@ async def test_kafka_statement_preserves_original_envelope_on_retry(event_type):
     assert producer.send_and_wait.await_count == 2
 
 
-def test_kafka_requires_authenticated_transport_outside_dev(monkeypatch):
-    """Запретить незаметный переход на открытый протокол без служебных данных."""
-    monkeypatch.setattr(settings, "app_env", "stage")
-    monkeypatch.setattr(settings, "kafka_username", "")
-    monkeypatch.setattr(settings, "kafka_password", SecretStr(""))
-    with pytest.raises(ValueError):
-        _security_options()
-    monkeypatch.setattr(settings, "kafka_username", "test")
-    monkeypatch.setattr(settings, "kafka_password", SecretStr("test"))
+@pytest.mark.parametrize("environment", ["dev", "stage", "prod"])
+async def test_relays_require_service_credentials_before_connecting(monkeypatch, environment):
+    """Исключить попытки подключения без служебной пары, включая guest в AMQP."""
+    monkeypatch.setattr(settings, "app_env", environment)
+    producer = MagicMock(side_effect=AssertionError)
+    connection = AsyncMock(side_effect=AssertionError)
+    monkeypatch.setattr("scripts.relay_outbox_kafka.AIOKafkaProducer", producer)
+    monkeypatch.setattr("scripts.relay_outbox_rabbitmq.aio_pika.connect_robust", connection)
+    for login, password in [("", ""), ("relay", ""), ("", uuid4().hex), ("relay", " ")]:
+        monkeypatch.setattr(settings, "kafka_username", login)
+        monkeypatch.setattr(settings, "kafka_password", SecretStr(password))
+        with pytest.raises(ValueError, match="KAFKA_USERNAME"):
+            await run_kafka("unused", "test", 1)
+    for auth in ("", "relay@", ":test@", "guest:test@", "%67uest:test@", "relay:%20@"):
+        monkeypatch.setattr(settings, "rabbitmq_dsn", SecretStr(f"amqp://{auth}unused/"))
+        with pytest.raises(ValueError, match="RABBITMQ_DSN"):
+            await run_rabbit("test", 1)
+    producer.assert_not_called()
+    connection.assert_not_awaited()
+
+
+@pytest.mark.parametrize("environment", ["dev", "stage", "prod"])
+async def test_relays_use_configured_service_credentials(monkeypatch, environment):
+    """Проверить защищённый Kafka и передачу выделенной учётной записи AMQP."""
+    monkeypatch.setattr(settings, "app_env", environment)
+    monkeypatch.setattr(settings, "kafka_username", "relay")
+    monkeypatch.setattr(settings, "kafka_password", SecretStr(uuid4().hex))
     options = _security_options()
     assert options["security_protocol"] == "SASL_SSL"
+    assert options["sasl_plain_username"] == "relay"
+    assert options["sasl_plain_password"] == settings.kafka_password.get_secret_value()
     assert options["ssl_context"].check_hostname
+    dsn = f"amqp://relay:{uuid4().hex}@unused/"
+    monkeypatch.setattr(settings, "rabbitmq_dsn", SecretStr(dsn))
+    connection = AsyncMock(side_effect=asyncio.CancelledError)
+    monkeypatch.setattr("scripts.relay_outbox_rabbitmq.aio_pika.connect_robust", connection)
+    with pytest.raises(asyncio.CancelledError):
+        await run_rabbit("test", 1)
+    connection.assert_awaited_once_with(dsn, timeout=10)

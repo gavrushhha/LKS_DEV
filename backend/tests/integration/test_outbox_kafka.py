@@ -9,20 +9,22 @@ from uuid import uuid4
 import pytest
 from aiokafka import AIOKafkaConsumer, AIOKafkaProducer
 from aiokafka.admin import AIOKafkaAdminClient, NewTopic
+from pydantic import SecretStr
 from sqlalchemy import delete, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.core.config import settings
 from app.events.outbox import publish
-from app.events.relay import relay_one
+from app.events.relay import DeliveryDeferred, relay_one
 from app.events.types import GRADE_CREATED
 from app.models.outbox import OutboxEvent
-from scripts.relay_outbox_kafka import send_to_kafka
+from scripts.relay_outbox_kafka import _security_options, send_to_kafka
 
 pytestmark = pytest.mark.integration
 
 
-async def test_kafka_outbox_retry_after_confirmation() -> None:
+async def test_kafka_outbox_retry_after_confirmation(monkeypatch) -> None:
     """Проверить публикацию и повтор после сбоя с прежним ID."""
     dsn = os.environ.get("LKS_OUTBOX_TEST_DSN", "")
     bootstrap = os.environ.get("LKS_OUTBOX_TEST_KAFKA", "")
@@ -31,14 +33,20 @@ async def test_kafka_outbox_retry_after_confirmation() -> None:
     url = make_url(dsn)
     if url.drivername != "postgresql+asyncpg" or not (url.database or "").endswith("_test"):
         pytest.fail("Разрешена только PostgreSQL БД с именем *_test")
+    # Учётные данные приложения никогда не передаются на адрес тестового брокера.
+    monkeypatch.setattr(settings, "kafka_username", os.environ.get("LKS_OUTBOX_TEST_KAFKA_USERNAME", ""))
+    monkeypatch.setattr(
+        settings, "kafka_password", SecretStr(os.environ.get("LKS_OUTBOX_TEST_KAFKA_PASSWORD", ""))
+    )
+    security = _security_options()
     engine = create_async_engine(dsn)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     marker = str(uuid4())
     topic = "lks-test-" + uuid4().hex
-    admin = AIOKafkaAdminClient(bootstrap_servers=bootstrap)
-    producer = AIOKafkaProducer(bootstrap_servers=bootstrap, enable_idempotence=True, acks="all")
+    admin = AIOKafkaAdminClient(bootstrap_servers=bootstrap, **security)
+    producer = AIOKafkaProducer(bootstrap_servers=bootstrap, enable_idempotence=True, acks="all", **security)
     consumer = AIOKafkaConsumer(
-        topic, bootstrap_servers=bootstrap, auto_offset_reset="earliest", enable_auto_commit=False
+        topic, bootstrap_servers=bootstrap, auto_offset_reset="earliest", enable_auto_commit=False, **security
     )
     topic_created = False
     try:
@@ -64,11 +72,12 @@ async def test_kafka_outbox_retry_after_confirmation() -> None:
             await send(event)
             raise RuntimeError("simulated failure")
 
-        with pytest.raises(RuntimeError, match="simulated failure"):
-            await relay_one(sessions, fail_after_confirmation)
+        with pytest.raises(DeliveryDeferred, match="RuntimeError"):
+            await relay_one(sessions, fail_after_confirmation, retry_seconds=0.1)
         async with sessions() as session:
             event = await session.scalar(select(OutboxEvent).where(OutboxEvent.subject == marker))
             assert event is not None and event.published_at is None
+        await asyncio.sleep(0.12)
         assert await relay_one(sessions, send)
         async with asyncio.timeout(30):
             for _ in range(2):

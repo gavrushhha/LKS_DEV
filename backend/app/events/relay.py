@@ -2,10 +2,10 @@
 
 import json
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models.outbox import OutboxEvent
@@ -31,18 +31,42 @@ def cloud_event(event: OutboxEvent) -> bytes:
     return json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
-async def relay_one(sessions: async_sessionmaker[AsyncSession], send: EventSender) -> bool:
-    """Отправить одну заблокированную запись и отметить её после подтверждения."""
+class DeliveryDeferred(Exception):
+    """Сохранённая отсрочка повторной отправки одной записи."""
+
+    def __init__(self, error_type: str) -> None:
+        super().__init__(error_type)
+        self.error_type = error_type
+
+
+async def relay_one(
+    sessions: async_sessionmaker[AsyncSession], send: EventSender, *, retry_seconds: float = 5.0
+) -> bool:
+    """Отправить готовую запись или сохранить срок повтора при отказе брокера."""
+    failure = None
     async with sessions() as session, session.begin():
         event = await session.scalar(
             select(OutboxEvent)
-            .where(OutboxEvent.published_at.is_(None))
-            .order_by(OutboxEvent.occurred_at, OutboxEvent.id)
+            .where(
+                OutboxEvent.published_at.is_(None),
+                or_(OutboxEvent.next_attempt_at.is_(None), OutboxEvent.next_attempt_at <= datetime.now(UTC)),
+            )
+            # Если переподключение заняло дольше паузы, старый отказ всё равно уступит уже готовым строкам.
+            .order_by(func.coalesce(OutboxEvent.next_attempt_at, OutboxEvent.occurred_at), OutboxEvent.id)
             .with_for_update(skip_locked=True)
             .limit(1)
         )
         if event is None:
             return False
-        await send(event)
-        event.published_at = datetime.now(UTC)
-        return True
+        try:
+            await send(event)
+        except Exception as exc:
+            event.next_attempt_at = datetime.now(UTC) + timedelta(seconds=retry_seconds)
+            failure = DeliveryDeferred(type(exc).__name__)
+        else:
+            event.next_attempt_at = None
+            event.published_at = datetime.now(UTC)
+    # Передать безопасную ошибку только после фиксации отсрочки, сохранив исходный ID.
+    if failure is not None:
+        raise failure
+    return True
