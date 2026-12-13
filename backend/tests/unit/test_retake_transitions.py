@@ -23,8 +23,12 @@ def test_transition_matrix(current, target):
         assert error.value.status_code == 422
 
 
-def test_unknown_state_requires_source_confirmation():
-    """Сохранить неизвестность до подтверждения состояния."""
-    with pytest.raises(ApiError) as error:
-        require_retake_transition(None, RetakeState.IN_PROGRESS)
-    assert error.value.status_code == 503
+@pytest.mark.parametrize("target", list(RetakeState))
+def test_uninitialized_attempt_starts_with_scheduling(target):
+    """Назначить первую локальную стадию явным действием УО."""
+    if target == RetakeState.SCHEDULED:
+        require_retake_transition(None, target)
+    else:
+        with pytest.raises(ApiError) as error:
+            require_retake_transition(None, target)
+        assert error.value.status_code == 422

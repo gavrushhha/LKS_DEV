@@ -40,7 +40,6 @@ from app.integrations.access import AccessClient
 from app.integrations.access_stub import StubAccessProvider
 from app.integrations.http import ExternalHttpClient
 from app.integrations.identity import IdentityClient, IdentityProvider
-from app.integrations.retakes import UnconfiguredRetakeDelivery
 from app.integrations.statement_contracts import (
     UnconfiguredStatementFiles,
 )
@@ -186,7 +185,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.tandem_client, settings.statement_bindings_file
     )
     app.state.statement_policy = StatementWorkflowPolicy(app.state.access_client)
-    app.state.retake_delivery = UnconfiguredRetakeDelivery()
     app.state.statement_rating = TandemStatementRating(settings.statement_rating_bindings_file)
     app.state.statement_s3_client = None
     if settings.statement_s3_bucket:

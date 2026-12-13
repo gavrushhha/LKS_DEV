@@ -32,7 +32,7 @@ class RetakeTransition(BaseModel):
     """Ожидаемая стадия, целевая стадия и основание изменения."""
 
     model_config = ConfigDict(extra="forbid")
-    expected_state: RetakeState
+    expected_state: RetakeState | None
     state: RetakeState
     reason: str = Field(min_length=10, max_length=300)
 

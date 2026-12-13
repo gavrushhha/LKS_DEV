@@ -6,9 +6,9 @@ from uuid import UUID, uuid4
 from app.core.deps import User, grade_actor_id
 from app.core.errors import ApiError
 from app.domain.retakes import RetakeState, require_retake_transition
+from app.domain.statement_workflow import statement_state
 from app.events.gradebook import mark_gradebook_updated
 from app.integrations.access import AccessClient
-from app.integrations.retakes import RetakeTransitionDelivery
 from app.models.gradebook import RetakeHistory
 from app.models.journal import AuditRecord, Statement
 from app.repositories.retakes import RetakeRepository
@@ -36,6 +36,8 @@ def _response(attempt: RetakeHistory, correcting: bool = False) -> RetakeRespons
 
 def _correcting(attempt: RetakeHistory, statement: Statement | None) -> bool:
     """Скрыть прежний итог при открытии или замене исходной ведомости."""
+    if attempt.source_statement_closed_at is not None and attempt.source_statement_status != "closed":
+        return True
     if statement is None or attempt.source_statement_closed_at is None:
         return False
     return (
@@ -57,12 +59,11 @@ class RetakeService:
         repository: RetakeRepository,
         reader: GradebookService,
         access: AccessClient,
-        delivery: RetakeTransitionDelivery,
     ) -> None:
-        """Принять общие БД, scoped-чтение и адаптер доставки."""
+        """Принять общие БД, scoped-чтение и серверные права."""
         self._repository = repository
         self._session = repository.session
-        self._reader, self._access, self._delivery = reader, access, delivery
+        self._reader, self._access = reader, access
 
     async def history(self, user: User, student_id: UUID, assessment_id: UUID) -> RetakeList:
         """Прочитать попытки только доступной аттестации студента."""
@@ -79,7 +80,7 @@ class RetakeService:
     async def transition(
         self, user: User, student_id: UUID, attempt_id: UUID, change: RetakeTransition
     ) -> RetakeResponse:
-        """Проверить УО, блокировки и атомарно сохранить доставку, состояние и аудит."""
+        """Проверить УО и атомарно сохранить локальную стадию с аудитом."""
         if not set(user.roles) & {"methodist", "admin"}:
             raise ApiError(403, "insufficient_scope", "Нет полномочия учебного офиса")
         async with self._session.begin():
@@ -87,6 +88,9 @@ class RetakeService:
             if entry is None or entry.offering_id is None:
                 raise ApiError(403, "insufficient_scope", "Область попытки не подтверждена")
             offering = await self._repository.lock_offering(entry.offering_id)
+            entry = await self._repository.lock_entry(entry.id)
+            if offering is not None and entry.offering_id != offering.id:
+                raise ApiError(409, "retake_scope_changed", "Привязка аттестации изменилась")
             group = await self._repository.student_group(student_id)
             if (
                 offering is None
@@ -99,27 +103,51 @@ class RetakeService:
                     raise ApiError(
                         403, "insufficient_scope", "Нет отдельного полномочия управления попытками"
                     )
-            require_writable_statement(
-                await read_statement_status(self._session, offering.id), closed_status=409
-            )
             attempt = await self._repository.lock_attempt(attempt_id)
-            if attempt.source_statement_closed_at is not None or attempt.source_statement_status not in {
-                "noMark",
-                "partFill",
-                "fullFill",
-                "draft",
-            }:
-                raise ApiError(409, "retake_statement_locked", "Исходная ведомость пересдачи заблокирована")
             current = _state(attempt)
-            require_retake_transition(current, change.state)
             if current != change.expected_state:
                 raise ApiError(409, "retake_state_conflict", "Состояние попытки изменилось")
+            require_retake_transition(current, change.state)
             if attempt.source_state is not None:
                 raise ApiError(409, "retake_source_controlled", "Состояние попытки управляется источником")
-            try:
-                await self._delivery.enqueue(self._session, attempt, change)
-            except (ConnectionError, TimeoutError) as exc:
-                raise ApiError(503, "retake_delivery_unavailable", "Передача состояния недоступна") from exc
+            statement = await self._repository.source_statement(attempt)
+            if change.state in {RetakeState.PASSED, RetakeState.FAILED}:
+                if (
+                    attempt.source_statement_status != "closed"
+                    or attempt.source_statement_closed_at is None
+                    or attempt.source_result_id is None
+                    or attempt.result_value is None
+                    or attempt.result_positive is not (change.state == RetakeState.PASSED)
+                    or _correcting(attempt, statement)
+                ):
+                    raise ApiError(
+                        409, "retake_result_unconfirmed", "Итог попытки не подтверждён закрытой ведомостью"
+                    )
+            else:
+                if statement is not None:
+                    require_writable_statement(
+                        statement_state(
+                            statement.source_status or statement.status,
+                            workflow_state=statement.workflow_state,
+                            fixed_at=statement.fixed_at,
+                            signed_at=statement.signed_at,
+                            signature_stub=statement.signature_stub,
+                            closed_at=statement.closed_at,
+                        ),
+                        closed_status=409,
+                    )
+                require_writable_statement(
+                    await read_statement_status(self._session, offering.id), closed_status=409
+                )
+                if attempt.source_statement_closed_at is not None or attempt.source_statement_status not in {
+                    "noMark",
+                    "partFill",
+                    "fullFill",
+                    "draft",
+                }:
+                    raise ApiError(
+                        409, "retake_statement_locked", "Исходная ведомость пересдачи заблокирована"
+                    )
             before = {"state": current}
             attempt.local_state = change.state
             self._session.add(
@@ -134,6 +162,6 @@ class RetakeService:
                     created_at=datetime.now(UTC),
                 )
             )
-            await mark_gradebook_updated(self._session, (student_id,), "source_projection")
+            await mark_gradebook_updated(self._session, (student_id,), "retake_state")
             await self._session.flush()
             return _response(attempt)

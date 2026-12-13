@@ -17,7 +17,9 @@ class RetakeState(StrEnum):
 def require_retake_transition(current: RetakeState | None, target: RetakeState) -> None:
     """Проверить переход без восстановления неизвестного состояния по дате."""
     if current is None:
-        raise ApiError(503, "retake_state_unavailable", "Состояние попытки не подтверждено")
+        if target == RetakeState.SCHEDULED:
+            return
+        raise ApiError(422, "invalid_retake_transition", "Сначала необходимо назначить пересдачу")
     allowed = {
         RetakeState.SCHEDULED: {RetakeState.IN_PROGRESS},
         RetakeState.IN_PROGRESS: {RetakeState.PASSED, RetakeState.FAILED},

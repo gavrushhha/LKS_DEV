@@ -4110,7 +4110,9 @@ components:
     RetakeTransition:
       properties:
         expected_state:
-          $ref: '#/components/schemas/RetakeState'
+          anyOf:
+          - $ref: '#/components/schemas/RetakeState'
+          - type: 'null'
         state:
           $ref: '#/components/schemas/RetakeState'
         reason:

@@ -8,7 +8,6 @@ from redis.asyncio import Redis
 from app.core.access_deps import AccessClientDep
 from app.core.lks_db import LksSessionDep
 from app.core.program_progress_cache import ProgramProgressCache
-from app.integrations.retakes import RetakeTransitionDelivery, UnconfiguredRetakeDelivery
 from app.repositories.gradebook_repository import GradebookRepository
 from app.repositories.retakes import RetakeRepository
 from app.services.gradebook import GradebookService
@@ -28,14 +27,10 @@ GradebookServiceDep = Annotated[GradebookService, Depends(get_gradebook_service)
 
 
 async def get_retake_service(
-    request: Request, session: LksSessionDep, access: AccessClientDep, reader: GradebookServiceDep
+    session: LksSessionDep, access: AccessClientDep, reader: GradebookServiceDep
 ) -> RetakeService:
-    """Собрать историю с адаптером доставки из жизненного цикла приложения."""
-    delivery = cast(
-        RetakeTransitionDelivery,
-        getattr(request.app.state, "retake_delivery", UnconfiguredRetakeDelivery()),
-    )
-    return RetakeService(RetakeRepository(session), reader, access, delivery)
+    """Собрать историю с общей сессией и серверными правами."""
+    return RetakeService(RetakeRepository(session), reader, access)
 
 
 RetakeServiceDep = Annotated[RetakeService, Depends(get_retake_service)]

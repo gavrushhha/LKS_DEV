@@ -40,6 +40,17 @@ class RetakeRepository:
         """Взять общую блокировку писателей периода."""
         return await self.session.scalar(select(Offering).where(Offering.id == offering_id).with_for_update())
 
+    async def lock_entry(self, entry_id: UUID) -> GradebookEntry:
+        """Защитить привязку аттестации без блокировки её внешних ключей."""
+        return (
+            await self.session.scalars(
+                select(GradebookEntry)
+                .where(GradebookEntry.id == entry_id)
+                .with_for_update(key_share=True)
+                .execution_options(populate_existing=True)
+            )
+        ).one()
+
     async def student_group(self, student_id: UUID) -> str | None:
         """Получить подтверждённую группу локального студента."""
         return await self.session.scalar(
@@ -56,3 +67,9 @@ class RetakeRepository:
                 .execution_options(populate_existing=True)
             )
         ).one()
+
+    async def source_statement(self, attempt: RetakeHistory) -> Statement | None:
+        """Прочитать связанную исходную ведомость для подтверждения результата."""
+        return await self.session.scalar(
+            select(Statement).where(Statement.source_guid.cast(String) == attempt.source_statement_id)
+        )
