@@ -40,6 +40,7 @@ async def test_recall_preserves_active_rules_and_requires_new_approval(client, m
     assert (await action(client, management, identifier, "apply")).status_code == 200
     before = (await client.get(management.path)).json()["rules"]
     assert (await client.patch(management.path, json=body)).status_code == 409
+    assert (await action(client, management, identifier, "recall", "Изменить веса")).status_code == 403
     management.login("teacher")
     assert (await action(client, management, identifier, "recall", "Изменить веса")).status_code == 403
     management.login("program_head", deny=("recall",))

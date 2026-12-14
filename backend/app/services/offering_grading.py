@@ -84,7 +84,9 @@ class OfferingGradingService:
         )
         if offering is None:
             raise ApiError(404, "not_found", "Дисциплина не найдена")
-        allowed = "admin" in roles or ("methodist" in roles and offering.group_id in user.managed_group_ids)
+        allowed = "admin" in roles or (
+            action != "recall" and "methodist" in roles and offering.group_id in user.managed_group_ids
+        )
         allowed |= (
             bool(roles & {"program_head", "department_staff"}) and offering_id in user.managed_offering_ids
         )
