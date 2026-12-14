@@ -67,6 +67,8 @@ jobs:
         run: |
           node --check --input-type=module < tests/load/schedule.js
           node --check --input-type=module < tests/load/grades_bulk.js
+          node --check --input-type=module < tests/load/combined.js
+          node --test tests/load/schedule.test.cjs tests/load/grades_bulk.test.cjs
       - name: Test alert rules with synthetic series
         run: docker run --rm -v "$PWD/../infra/observability:/rules:ro" --entrypoint promtool prom/prometheus:v3.13.7 test rules /rules/alerts_test.yml
       - name: OpenAPI export and contract check

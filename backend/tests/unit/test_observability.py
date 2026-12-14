@@ -10,8 +10,33 @@ from sqlalchemy import create_engine, text
 
 from app import main
 from app.core import outbox_monitor
+from app.core.deps import get_current_user
 from app.core.errors import ApiError
+from app.core.http_metrics import registry
 from scripts import tandem_worker
+
+
+@pytest.mark.parametrize(
+    ("resource", "operation"),
+    [("grades:bulk", "grades_bulk"), ("attendance:bulk", "attendance_bulk")],
+)
+async def test_bulk_route_server_error_increments_red_counter(
+    client, monkeypatch, resource, operation
+) -> None:
+    """Учесть 500 на настоящем маршруте журнала без идентификатора в метках."""
+
+    async def fail() -> None:
+        raise RuntimeError("synthetic failure")
+
+    labels = {"operation": operation, "method": "POST", "status_class": "5xx"}
+    before = registry.get_sample_value("lks_http_requests_total", labels) or 0
+    monkeypatch.setitem(main.app.dependency_overrides, get_current_user, fail)
+    response = await client.post(
+        f"/api/v1/journal/offerings/00000000-0000-4000-8000-000000000001/{resource}",
+        json={},
+    )
+    assert response.status_code == 500
+    assert registry.get_sample_value("lks_http_requests_total", labels) == before + 1
 
 
 async def test_http_request_records_template_status(client: AsyncClient, monkeypatch) -> None:

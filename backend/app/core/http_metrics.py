@@ -58,7 +58,7 @@ breaker_open = Gauge("lks_schedule_circuit_open", "Circuit breaker открыт.
 
 def observe_http(path: str, method: str, status: int, elapsed: float, cache_status: str = "unknown") -> None:
     """Учесть только заранее определённые группы маршрутов."""
-    if path == "/api/v1/schedule":
+    if path == "/api/v1/schedule" or path.startswith("/api/v1/schedule/"):
         operation = "schedule"
     elif path.endswith("/summary"):
         operation = "summary"
@@ -66,6 +66,14 @@ def observe_http(path: str, method: str, status: int, elapsed: float, cache_stat
         operation = "statements"
     elif path.startswith("/api/v1/gradebook"):
         operation = "gradebook"
+    elif path.startswith("/api/v1/journal/") and path.endswith("/grades:bulk"):
+        operation = "grades_bulk"
+    elif path.startswith("/api/v1/journal/") and path.endswith("/attendance:bulk"):
+        operation = "attendance_bulk"
+    elif path.startswith("/api/v1/journal"):
+        operation = "journal"
+    elif path.startswith("/api/v1/"):
+        operation = "other_api"
     else:
         return
     safe_method = method if method in {"GET", "POST", "PUT", "PATCH", "DELETE"} else "OTHER"

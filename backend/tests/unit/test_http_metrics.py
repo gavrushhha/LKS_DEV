@@ -23,3 +23,11 @@ def test_dependency_metrics_include_transport_failure() -> None:
     output = generate_latest(registry).decode()
     assert 'status_class="error"' in output
     assert "lks_dependency_request_duration_seconds_bucket" in output
+
+
+def test_schedule_subroutes_are_classified_with_bounded_label() -> None:
+    """Учесть карточку расписания без сохранения параметра маршрута."""
+    labels = {"operation": "schedule", "method": "GET", "status_class": "5xx"}
+    before = registry.get_sample_value("lks_http_requests_total", labels) or 0
+    observe_http("/api/v1/schedule/{entry_id}", "GET", 500, 0.1)
+    assert registry.get_sample_value("lks_http_requests_total", labels) == before + 1
