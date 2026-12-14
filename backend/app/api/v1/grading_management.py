@@ -12,6 +12,8 @@ from app.core.grading_scale_deps import ResourceGradingScaleServiceDep
 from app.core.lks_db import LksSessionDep
 from app.schemas.dictionaries import GradingScale
 from app.schemas.grading_management import (
+    ControlElementCreate,
+    ControlElementPatch,
     GradingScaleReplace,
     GradingScaleVersionResponse,
     OfferingSchemeResponse,
@@ -141,6 +143,46 @@ async def edit_scheme(
 ) -> dict[str, UUID]:
     """Изменить свою draft-схему в разрешённой роли и области."""
     return {"revision_id": await service.edit(user, offering_id, data)}
+
+
+@router.delete(
+    "/journal/offerings/{offering_id}/grading-scheme/control-elements/{element_id}",
+    operation_id="archiveOfferingControlElement",
+    summary="Архивировать работу с сохранением оценок",
+)
+async def archive_control(
+    offering_id: UUID, element_id: UUID, user: CurrentUser, service: Schemes
+) -> dict[str, UUID]:
+    """Исключить работу из новой формулы без удаления её оценок и истории."""
+    revision, identifier = await service.control(user, offering_id, element_id, None)
+    return {"revision_id": revision, "element_id": identifier}
+
+
+@router.post(
+    "/journal/offerings/{offering_id}/grading-scheme/control-elements",
+    operation_id="createOfferingControlElement",
+    summary="Добавить пустую контрольную работу в draft",
+    status_code=201,
+)
+async def create_control(
+    offering_id: UUID, data: ControlElementCreate, user: CurrentUser, service: Schemes
+) -> dict[str, UUID]:
+    """Создать локальную работу без оценок; доставка настроек планируется после apply."""
+    revision, identifier = await service.control(user, offering_id, None, data)
+    return {"revision_id": revision, "element_id": identifier}
+
+
+@router.patch(
+    "/journal/offerings/{offering_id}/grading-scheme/control-elements/{element_id}",
+    operation_id="updateOfferingControlElement",
+    summary="Изменить название или вес работы в draft",
+)
+async def patch_control(
+    offering_id: UUID, element_id: UUID, data: ControlElementPatch, user: CurrentUser, service: Schemes
+) -> dict[str, UUID]:
+    """Изменить работу без переноса оценок или смены занятия."""
+    revision, identifier = await service.control(user, offering_id, element_id, data)
+    return {"revision_id": revision, "element_id": identifier}
 
 
 @router.delete(

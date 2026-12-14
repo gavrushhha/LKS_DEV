@@ -6,7 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.domain.brs import GradingRules
+from app.domain.brs import GradingRules, LocalControlElement
 from app.schemas.dictionaries import GradingScale, GradingScaleCreate
 
 Weight = Annotated[float, Field(ge=0, le=70, allow_inf_nan=False)]
@@ -50,6 +50,24 @@ class SchemeAction(BaseModel):
     reason: str | None = Field(default=None, max_length=2000, pattern=r"^[^\u0000]*$")
 
 
+class ControlElementCreate(BaseModel):
+    """Новая работа в существующем занятии своей дисциплины без начальных оценок."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    lesson_id: UUID
+    name: str = Field(min_length=1, max_length=200, pattern=r"^[^\u0000]*$")
+    module_id: str = Field(min_length=1, max_length=100)
+    weight: Weight | None = None
+
+
+class ControlElementPatch(BaseModel):
+    """Название и вес работы без переназначения занятия и идентичности."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    name: str | None = Field(default=None, min_length=1, max_length=200, pattern=r"^[^\u0000]*$")
+    weight: Weight | None = None
+
+
 class SchemeRevisionResponse(BaseModel):
     """Настройки разрешённого offering без контингента и чужих оценок."""
 
@@ -63,6 +81,9 @@ class SchemeRevisionResponse(BaseModel):
     weights: SchemeWeights | None
     script_hash: str
     created_at: datetime
+    local_controls: tuple[LocalControlElement, ...] = ()
+    archived_controls: tuple[UUID, ...] = ()
+    control_labels: dict[UUID, str] = Field(default_factory=dict)
 
 
 class OfferingSchemeResponse(BaseModel):

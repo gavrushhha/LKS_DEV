@@ -8,7 +8,7 @@ from uuid import UUID
 from app.core.config import settings
 from app.core.errors import ApiError
 from app.core.logging import get_logger
-from app.domain.brs import ALGORITHM_VERSION, Mark, current_rating
+from app.domain.brs import ALGORITHM_VERSION, Mark, active_events, current_rating
 from app.domain.risk import (
     RISK_POLICY_VERSION,
     AttendanceRecord,
@@ -73,13 +73,19 @@ class TandemSummaryCalculation:
             raise ApiError(
                 503, "brs_mapping_inconsistent", "Строка студента не связана с контингентом источника"
             )
-        events = {event.lesson_id: event for event in rules.events if event.lesson_id is not None}
+        events = {event.lesson_id: event for event in active_events(rules) if event.lesson_id is not None}
+        archived_lessons = {
+            e.lesson_id for e in rules.events if e.source_event_guid in rules.archived_controls
+        }
+        archived_lessons.update(e.lesson_id for e in rules.local_controls if e.archived)
         grades: dict[tuple[UUID, UUID], Grade] = {}
         attendance: dict[tuple[UUID, UUID], Attendance] = {}
         try:
             for grade in inputs.grades:
                 # Итоговая оценка ведомости не является текущей оценкой колонки журнала.
                 if grade.grade_type not in {"current", "control"}:
+                    continue
+                if grade.lesson_id in archived_lessons:
                     continue
                 if grade.lesson_id is None or grade.lesson_id not in events:
                     raise ValueError("Оценка не связана с колонкой источника")
@@ -108,7 +114,7 @@ class TandemSummaryCalculation:
                         lates += 1
                     marks.append(
                         Mark(
-                            event.source_event_id,
+                            event.event_id,
                             event.module_id,
                             event.kind,
                             float(current_grade.value) if current_grade is not None else None,

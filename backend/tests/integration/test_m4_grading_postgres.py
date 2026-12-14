@@ -1,12 +1,17 @@
 """Согласованные области руководителей, отзыв и работа с контрольными элементами."""
 
+from datetime import date
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import func, select
 from test_grading_management_postgres import action, assign_edit
 from test_grading_management_postgres import management as management
 from test_grading_management_postgres import prepared as prepared
 from test_grading_management_postgres import world as world
+
+from app.models.journal import Grade, Lesson
+from app.models.outbox import OutboxEvent
 
 pytestmark = pytest.mark.integration
 
@@ -53,3 +58,54 @@ async def test_recall_preserves_active_rules_and_requires_new_approval(client, m
     management.login("department_staff", identifier=uuid4())
     assert (await action(client, management, draft, "approve")).status_code == 200
     assert (await action(client, management, draft, "apply")).status_code == 200
+
+
+async def test_new_control_stays_empty_and_archive_keeps_grades(client, management):
+    """Создать пустую работу и сохранить оценки архивной при явном применении формулы."""
+    identifier, _ = await assign_edit(client, management)
+    new_lesson = uuid4()
+    async with management.sessions.begin() as session:
+        session.add(
+            Lesson(
+                id=new_lesson,
+                offering_id=management.offering.id,
+                date=date.today(),
+                pair_number=8,
+                lesson_type="control",
+                extra=True,
+            )
+        )
+        old_count = await session.scalar(select(func.count()).select_from(Grade))
+    data = (await client.get(management.path)).json()
+    module = data["rules"]["events"][0]["module_id"]
+    before = (await client.get(management.prepared.path)).json()["students"][0]["brs_points"]
+    path = management.path + "/control-elements"
+    response = await client.post(
+        path, json={"name": "Новая работа", "lesson_id": str(new_lesson), "module_id": module, "weight": 50}
+    )
+    assert response.status_code == 201, response.text
+    element = response.json()["element_id"]
+    async with management.sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(Grade)) == old_count
+    assert (await client.get(management.prepared.path)).json()["students"][0]["brs_points"] == before
+    foreign = await client.post(
+        path, json={"name": "Чужое занятие", "lesson_id": str(uuid4()), "module_id": module, "weight": 1}
+    )
+    assert foreign.status_code == 400
+    assert (await client.patch(path + "/" + element, json={"name": "Контрольная"})).status_code == 200
+    source_element = str(management.prepared.source.event_guids[0])
+    assert (await client.delete(path + "/" + source_element)).status_code == 200
+    assert (await action(client, management, identifier, "submit")).status_code == 200
+    management.login("methodist")
+    assert (await action(client, management, identifier, "approve")).status_code == 200
+    assert (await action(client, management, identifier, "apply")).status_code == 200
+    async with management.sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(Grade)) == old_count
+        event = await session.scalar(
+            select(OutboxEvent).where(OutboxEvent.event_type == "grading_scheme.applied")
+        )
+        assert event.data["revision_id"] == identifier
+    current = (await client.get(management.path)).json()
+    assert current["rules"]["archived_controls"] == [source_element]
+    assert current["rules"]["local_controls"][0]["name"] == "Контрольная"
+    assert (await client.get(management.prepared.path)).json()["students"][0]["brs_points"] != before

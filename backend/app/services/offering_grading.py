@@ -11,7 +11,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import User, grade_actor_id
 from app.core.errors import ApiError
-from app.domain.brs import WEIGHTED_SCRIPT, GradingRules
+from app.domain.brs import WEIGHTED_SCRIPT, GradingRules, LocalControlElement
+from app.events.outbox import publish
+from app.events.types import GRADING_SCHEME_APPLIED
 from app.integrations.access import AccessClient
 from app.models.grading_management import (
     AppliedGradingScaleHistory,
@@ -27,6 +29,8 @@ from app.repositories.journal_summary import JournalSummaryRepository
 from app.repositories.statement_state import read_statement_status, require_writable_statement
 from app.schemas.dictionaries import GradingScale as ScaleSchema
 from app.schemas.grading_management import (
+    ControlElementCreate,
+    ControlElementPatch,
     OfferingSchemeResponse,
     SchemeAction,
     SchemeAssign,
@@ -42,15 +46,20 @@ def _weights(rules: GradingRules) -> SchemeWeights | None:
         return None
     values = rules.coefficients.model_dump(exclude={"owners"})
     if any(value is None for value in values.values()) or any(
-        event.weight is None for event in rules.events if event.kind == "action"
+        event.weight is None
+        for event in rules.events
+        if event.kind == "action" and event.source_event_guid not in rules.archived_controls
     ):
         return None
     return SchemeWeights.model_validate(
         values
         | {
             "event_weights": {
-                event.source_event_guid: event.weight for event in rules.events if event.kind == "action"
+                event.source_event_guid: event.weight
+                for event in rules.events
+                if event.kind == "action" and event.source_event_guid not in rules.archived_controls
             }
+            | {event.id: event.weight for event in rules.local_controls if not event.archived}
         }
     )
 
@@ -104,6 +113,130 @@ class OfferingGradingService:
             .order_by(OfferingGradingRevision.version.desc())
             .limit(1)
         )
+
+    async def _draft(self, offering_id: UUID) -> tuple[OfferingGradingRevision, GradingRules]:
+        revision = await self._latest(offering_id)
+        if revision is None or revision.status != "draft":
+            raise ApiError(
+                409, "grading_revision_locked", "Для изменения нужен draft после отзыва согласования"
+            )
+        return revision, GradingRules.model_validate(revision.payload)
+
+    async def control(
+        self,
+        user: User,
+        offering_id: UUID,
+        element_id: UUID | None,
+        data: ControlElementCreate | ControlElementPatch | None,
+    ) -> tuple[UUID, UUID]:
+        """Создать, изменить или архивировать работу в draft с сохранением оценок и аудита."""
+        async with self._session.begin():
+            offering = await self._write(user, offering_id, "write", teacher=True)
+            revision, rules = await self._draft(offering_id)
+            before = revision.payload.copy()
+            controls = list(rules.local_controls)
+            source = next(
+                (e for e in rules.events if e.source_event_guid == element_id and e.kind == "action"), None
+            )
+            local = next((e for e in controls if e.id == element_id), None)
+            if element_id is None:
+                if not isinstance(data, ControlElementCreate):
+                    raise ApiError(400, "validation_error", "Нужны данные новой работы")
+                lesson = await self._session.get(Lesson, data.lesson_id)
+                if lesson is None or lesson.offering_id != offering_id:
+                    raise ApiError(400, "invalid_lesson", "Занятие не относится к дисциплине")
+                if await self._session.scalar(
+                    select(Grade.id).where(Grade.lesson_id == data.lesson_id).limit(1)
+                ):
+                    raise ApiError(
+                        409, "control_lesson_in_use", "Новая работа должна быть без прежних оценок"
+                    )
+                if any(e.lesson_id == data.lesson_id for e in rules.events) or any(
+                    e.lesson_id == data.lesson_id for e in controls
+                ):
+                    raise ApiError(409, "control_lesson_in_use", "У занятия уже есть элемент контроля")
+                if data.module_id not in {e.module_id for e in rules.events}:
+                    raise ApiError(400, "validation_error", "Модуль отсутствует в проверенных правилах")
+                if rules.script_hash == WEIGHTED_SCRIPT and data.weight is None:
+                    raise ApiError(400, "validation_error", "Для взвешенной формулы нужен вес")
+                if rules.script_hash != WEIGHTED_SCRIPT and data.weight is not None:
+                    raise ApiError(400, "validation_error", "Средний вариант не использует веса работ")
+                element_id = uuid4()
+                controls.append(LocalControlElement(id=element_id, **data.model_dump()))
+                rules = rules.model_copy(update={"local_controls": tuple(controls)})
+                action = "control_created"
+            else:
+                if source is None and local is None:
+                    raise ApiError(404, "control_not_found", "Работа не найдена")
+                if element_id in rules.archived_controls or (local is not None and local.archived):
+                    raise ApiError(409, "control_archived", "Архивная работа неизменяема")
+                if data is None:
+                    if local is not None:
+                        rules = rules.model_copy(
+                            update={
+                                "local_controls": tuple(
+                                    e.model_copy(update={"archived": True}) if e.id == element_id else e
+                                    for e in controls
+                                )
+                            }
+                        )
+                    else:
+                        rules = rules.model_copy(
+                            update={"archived_controls": (*rules.archived_controls, element_id)}
+                        )
+                    action = "control_archived"
+                else:
+                    if not isinstance(data, ControlElementPatch) or not data.model_fields_set:
+                        raise ApiError(400, "validation_error", "Нужны изменяемые поля работы")
+                    changes = data.model_dump(exclude_unset=True)
+                    if (
+                        "name" in changes
+                        and changes["name"] is None
+                        or "weight" in changes
+                        and changes["weight"] is None
+                    ):
+                        raise ApiError(400, "validation_error", "Переданное поле не может быть null")
+                    if "weight" in changes and rules.script_hash != WEIGHTED_SCRIPT:
+                        raise ApiError(400, "validation_error", "Средний вариант не использует веса работ")
+                    if local is not None:
+                        rules = rules.model_copy(
+                            update={
+                                "local_controls": tuple(
+                                    e.model_copy(update=changes) if e.id == element_id else e
+                                    for e in controls
+                                )
+                            }
+                        )
+                    else:
+                        labels = rules.control_labels | (
+                            {element_id: data.name} if data.name is not None else {}
+                        )
+                        rules = rules.model_copy(
+                            update={
+                                "control_labels": labels,
+                                "events": tuple(
+                                    e.model_copy(update={"weight": data.weight})
+                                    if e.source_event_guid == element_id and "weight" in changes
+                                    else e
+                                    for e in rules.events
+                                ),
+                            }
+                        )
+                    action = "control_updated"
+            rules = GradingRules.model_validate(
+                rules.model_dump() | {"origin": "local_draft", "local_revision_id": revision.id}
+            )
+            revision.payload, revision.edited_by = rules.model_dump(mode="json"), grade_actor_id(user)
+            self._audit(
+                user,
+                offering,
+                revision.id,
+                action,
+                {"element_id": str(element_id), "rules": revision.payload},
+                before={"rules": before},
+            )
+            await self._session.flush()
+            return revision.id, element_id
 
     def _audit(
         self,
@@ -203,6 +336,9 @@ class OfferingGradingService:
                     weights=_weights(rules),
                     script_hash=rules.script_hash,
                     created_at=row.created_at,
+                    local_controls=rules.local_controls,
+                    archived_controls=rules.archived_controls,
+                    control_labels=rules.control_labels,
                 )
             )
         effective = await GradingRuleRepository(self._session).read(offering)
@@ -319,7 +455,12 @@ class OfferingGradingService:
                 self._session.add(revision)
             rules = GradingRules.model_validate(revision.payload)
             before = revision.payload.copy()
-            actions = {event.source_event_guid for event in rules.events if event.kind == "action"}
+            actions = {
+                event.source_event_guid
+                for event in rules.events
+                if event.kind == "action" and event.source_event_guid not in rules.archived_controls
+            }
+            actions.update(event.id for event in rules.local_controls if not event.archived)
             if rules.script_hash != WEIGHTED_SCRIPT or set(data.event_weights) != actions:
                 raise ApiError(
                     400, "validation_error", "Вариант или полный состав ЭК не соответствует исходной схеме"
@@ -339,7 +480,7 @@ class OfferingGradingService:
                         "weight_owner_id": f"local:{revision.id}",
                     }
                 )
-                if event.kind == "action"
+                if event.kind == "action" and event.source_event_guid not in rules.archived_controls
                 else event
                 for event in rules.events
             )
@@ -349,6 +490,12 @@ class OfferingGradingService:
                     "events": events,
                     "origin": "local_draft",
                     "local_revision_id": revision.id,
+                    "local_controls": tuple(
+                        e.model_copy(update={"weight": data.event_weights[e.id], "archived": e.archived})
+                        if not e.archived
+                        else e
+                        for e in rules.local_controls
+                    ),
                 }
             )
             revision.payload, revision.edited_by = rules.model_dump(mode="json"), grade_actor_id(user)
@@ -374,6 +521,7 @@ class OfferingGradingService:
             if action not in expected or revision.status != expected[action]:
                 raise ApiError(409, "grading_revision_locked", "Переход из текущего состояния недопустим")
             rules = GradingRules.model_validate(revision.payload)
+            before = {"status": revision.status, "rules": revision.payload.copy()}
             actor = grade_actor_id(user)
             result_id = revision.id
             checked = await GradingRuleRepository(self._session).read_source(offering)
@@ -516,8 +664,28 @@ class OfferingGradingService:
                     revision.id,
                     "applied",
                 )
+                await publish(
+                    self._session,
+                    GRADING_SCHEME_APPLIED,
+                    str(offering_id),
+                    {
+                        "offering_id": str(offering_id),
+                        "revision_id": str(revision.id),
+                        "rules": rules.model_dump(mode="json"),
+                    },
+                )
             self._audit(
-                user, offering, revision.id, action, {"version": revision.version, "reason": data.reason}
+                user,
+                offering,
+                revision.id,
+                action,
+                {
+                    "version": revision.version,
+                    "reason": data.reason,
+                    "status": revision.status,
+                    "rules": revision.payload,
+                },
+                before=before,
             )
             await self._session.flush()
             return result_id

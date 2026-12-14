@@ -16,7 +16,12 @@ from app.models.journal import Offering
 
 def rule_revision(rules: GradingRules) -> str:
     """Связать отпечаток эффективных правил с версией вычислительного ядра."""
-    payload = {"algorithm": ALGORITHM_VERSION, "rules": rules.model_dump(mode="json")}
+    serialized = rules.model_dump(mode="json")
+    # Пустые расширения не меняют отпечатки уже импортированных исходных правил.
+    for name in ("local_controls", "archived_controls", "control_labels"):
+        if not serialized[name]:
+            serialized.pop(name)
+    payload = {"algorithm": ALGORITHM_VERSION, "rules": serialized}
     return sha256(
         json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
