@@ -8,10 +8,9 @@ from uuid import UUID
 from app.core.config import settings
 from app.core.errors import ApiError
 from app.core.logging import get_logger
-from app.domain.brs import ALGORITHM_VERSION, WEIGHTED_SCRIPT, Mark, current_rating
+from app.domain.brs import ALGORITHM_VERSION, Mark, current_rating
 from app.domain.risk import (
     RISK_POLICY_VERSION,
-    WEIGHTED_ADMISSION_MINIMUM,
     AttendanceRecord,
     BasisRecord,
     absence_risk,
@@ -137,28 +136,8 @@ class TandemSummaryCalculation:
                     frozenset(lesson.id for lesson in inputs.lessons if lesson.date > journal_today),
                     now,
                 )
-                below = (
-                    computed.rating < WEIGHTED_ADMISSION_MINIMUM
-                    if rules.script_hash == WEIGHTED_SCRIPT and computed.rating is not None
-                    else computed.below_admission
-                )
-                risk = (
-                    True
-                    if below is True or absence_result.value is True
-                    else (False if below is False and absence_result.value is False else None)
-                )
-                reasons: list[RiskReason] = []
-                if risk is None:
-                    if below is None:
-                        reasons.append("empty_average")
-                    if absence_result.value is None:
-                        reasons.append(
-                            "absence_basis_unavailable"
-                            if absence_result.unknown_lessons
-                            else "attendance_marks_missing"
-                            if absence_result.unmarked_lessons
-                            else "no_completed_lessons"
-                        )
+                # Формула рейтинга не задаёт согласованную политику риска дисциплины.
+                reasons: list[RiskReason] = ["risk_policy_unconfirmed"]
                 rows.append(
                     StudentSummary(
                         student=Ref(id=str(student.id), name=student.name),
@@ -167,10 +146,10 @@ class TandemSummaryCalculation:
                         grades_count=computed.marks_count,
                         absences=computed.absences,
                         lates=lates,
-                        risk=risk,
-                        risk_status="unknown" if risk is None else "known",
+                        risk=None,
+                        risk_status="unknown",
                         risk_reasons=reasons,
-                        calculation_status="partial" if risk is None else "calculated",
+                        calculation_status="partial",
                         source_allowed=computed.source_allowed,
                         script_hash=rules.script_hash,
                         rule_revision=checked.revision,
@@ -179,8 +158,8 @@ class TandemSummaryCalculation:
                         attendance_points=computed.attendance_points,
                         attendance_percent=computed.attendance_percent,
                         risk_policy_version=RISK_POLICY_VERSION,
-                        risk_below_admission=below,
-                        risk_absence_excess=absence_result.value,
+                        risk_below_admission=None,
+                        risk_absence_excess=None,
                         risk_basis=RiskAttendanceBasis(
                             numerator=absence_result.numerator,
                             confirmed_denominator=absence_result.denominator,

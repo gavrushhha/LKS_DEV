@@ -185,7 +185,7 @@ async def test_default_di_returns_calculated_200_for_both_variants(client, prepa
     assert row["avg"] == 5 and row["grades_count"] == 2
     assert row["risk"] is None and row["risk_status"] == "unknown"
     assert row["calculation_status"] == "partial"
-    assert "absence_basis_unavailable" in row["risk_reasons"]
+    assert row["risk_reasons"] == ["risk_policy_unconfirmed"]
     assert row["rule_revision"] == prepared.imported.revision
     assert set(prepared.source.calls) == {
         JOURNAL_SQL,
@@ -235,14 +235,14 @@ async def test_rule_refresh_changes_revision_and_calculation(client, prepared):
 
 
 @pytest.mark.parametrize("prepared", [AVERAGE_SCRIPT], indirect=True)
-async def test_proven_average_low_points_make_or_true_with_unknown_attendance(client, prepared):
-    """Сохранить true OR unknown, не заменяя источник поля risk допуском взвешенного скрипта."""
+async def test_low_average_does_not_invent_risk_policy(client, prepared):
+    """Сохранить низкий рейтинг без неподтверждённого бизнес-решения о риске."""
     async with prepared.world.sessions.begin() as session:
         await session.execute(
             update(Grade).where(Grade.student_id == prepared.world.students[0]).values(value="2")
         )
     row = (await client.get(prepared.path, headers=HEADERS)).json()["students"][0]
-    assert row["brs_points"] == 2 and row["risk"] is True and row["risk_status"] == "known"
+    assert row["brs_points"] == 2 and row["risk"] is None and row["risk_status"] == "unknown"
 
 
 async def test_context_rule_or_mapping_changes_fail_explicitly(client, prepared):
@@ -348,9 +348,8 @@ async def test_empty_current_journal_keeps_student_and_explicit_risk(client, pre
     assert response.status_code == 200 and len(response.json()["students"]) == 1
     row = response.json()["students"][0]
     assert row["brs_points"] == (0 if script == WEIGHTED_SCRIPT else None)
-    if script == WEIGHTED_SCRIPT:
-        assert row["risk"] is True and row["risk_status"] == "known"
-        assert row["risk_below_admission"] is True
-    else:
-        assert row["risk"] is None and row["risk_status"] == "unknown" and row["source_allowed"] is None
-        assert set(row["risk_reasons"]) == {"empty_average", "absence_basis_unavailable"}
+    assert row["risk"] is None and row["risk_status"] == "unknown"
+    assert row["risk_below_admission"] is None
+    assert row["risk_reasons"] == ["risk_policy_unconfirmed"]
+    if script == AVERAGE_SCRIPT:
+        assert row["source_allowed"] is None

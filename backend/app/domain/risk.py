@@ -1,4 +1,4 @@
-"""Локальные правила риска по делегированному решению владельца требований."""
+"""Факты посещаемости и прежний расчёт, не определяющий бизнес-риск без политики дисциплины."""
 
 from dataclasses import dataclass
 from datetime import datetime
@@ -7,8 +7,7 @@ from uuid import UUID
 
 from app.domain.brs import GradingRules
 
-RISK_POLICY_VERSION = "lks-risk-20261212-v1"
-WEIGHTED_ADMISSION_MINIMUM = 3.0
+RISK_POLICY_VERSION = "unconfirmed-20261214"
 
 
 class BasisRecord(Protocol):
