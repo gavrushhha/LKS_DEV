@@ -259,8 +259,8 @@ async def test_bulk_update_requires_comment_when_needed(
         session.add.assert_not_called()
 
 
-async def test_bulk_update_old_lesson_fails_closed() -> None:
-    """Не разрешать старую правку до подключения проверки роли методиста."""
+async def test_bulk_update_old_lesson_keeps_audit() -> None:
+    """Разрешить давнюю правку преподавателя с аудитом прежнего и нового значения."""
     offering, actor, key, scale_id, student, lesson_id = (uuid4() for _ in range(6))
     grade = Grade(
         student_id=student,
@@ -270,6 +270,7 @@ async def test_bulk_update_old_lesson_fails_closed() -> None:
         weight=Decimal("1"),
         comment=None,
         created_at=datetime.now(UTC) - timedelta(days=31),
+        updated_at=datetime.now(UTC) - timedelta(days=31),
     )
     lesson = Lesson(id=lesson_id, offering_id=offering, date=(datetime.now(UTC) - timedelta(days=31)).date())
     session = MagicMock()
@@ -298,8 +299,8 @@ async def test_bulk_update_old_lesson_fails_closed() -> None:
     result = await JournalRepository(session).bulk_create_grades(
         offering, actor, key, "hash", [(0, item)], [], actor_roles=("teacher",)
     )
-    assert result.errors[0].code == "edit_window_expired"
-    session.add.assert_not_called()
+    assert not result.errors and result.updated == 1
+    assert session.add.call_args.args[0].actor_id == actor
 
 
 async def test_bulk_weight_boundaries_preserve_partial_success() -> None:
@@ -329,11 +330,11 @@ async def test_bulk_weight_boundaries_preserve_partial_success() -> None:
     [
         (("methodist",), "Причина изменения", True, None),
         (("methodist",), "коротко", False, "comment_required"),
-        (("teacher",), "Причина изменения", False, "edit_window_expired"),
+        (("teacher",), "Причина изменения", True, None),
     ],
 )
-async def test_bulk_old_grade_methodist_exception(roles, comment, allowed, error_code) -> None:
-    """Применить исключение методиста при правке старого занятия."""
+async def test_bulk_old_grade_keeps_comment_rule(roles, comment, allowed, error_code) -> None:
+    """Сохранить требование комментария независимо от роли и давности занятия."""
     offering, actor, key, scale_id, student, lesson_id = (uuid4() for _ in range(6))
     grade = Grade(
         student_id=student,

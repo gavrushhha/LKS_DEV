@@ -6,7 +6,6 @@ from uuid import UUID, uuid4
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.attendance_rules import require_attendance_edit_window
 from app.core.errors import ApiError
 from app.events.outbox import publish
 from app.events.types import ATTENDANCE_MARKED
@@ -70,7 +69,6 @@ class AttendanceRepository:
             now = datetime.now(UTC)
             status = await read_statement_status(self._session, offering_id)
             require_writable_statement(status)
-            require_attendance_edit_window(lesson.date, now, roles, reason)
             reason = (reason or "").strip() or None
             record, reserved = await reserve_bulk_request(
                 self._session, key, actor_id, offering_id, "attendance:bulk", fingerprint, now

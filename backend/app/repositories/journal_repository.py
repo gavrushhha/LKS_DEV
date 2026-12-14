@@ -405,17 +405,10 @@ class JournalRepository:
         if not is_grade_in_scale(value, scale.values):
             raise ApiError(422, "business_rule_violation", "Оценка не входит в шкалу")
         now = datetime.now(UTC)
-        lesson_date = None
         if grade.lesson_id is not None:
             lesson = await self._session.get(Lesson, grade.lesson_id)
             if lesson is None or lesson.offering_id != offering_id:
                 raise ApiError(503, "lesson_unavailable", "Занятие оценки недоступно")
-            lesson_date = lesson.date
-        if not within_grade_edit_window(grade.created_at, now, lesson_date):
-            if not roles & {"methodist", "admin"}:
-                raise ApiError(403, "edit_window_expired", "Правка доступна только методисту")
-            if not (comment or "").strip():
-                raise ApiError(422, "business_rule_violation", "Для поздней правки нужен комментарий")
         try:
             lowering = is_grade_lower(grade.value, value, scale.values, scale.pass_value)
         except ValueError as exc:
@@ -638,27 +631,6 @@ class JournalRepository:
                     ):
                         result.skipped += 1
                         continue
-                    if not within_grade_edit_window(
-                        existing.created_at, now, lesson.date if lesson is not None else None
-                    ):
-                        if not set(actor_roles) & {"methodist", "admin"}:
-                            result.errors.append(
-                                BulkError(
-                                    index=index,
-                                    code="edit_window_expired",
-                                    message="Правка доступна только методисту",
-                                )
-                            )
-                            continue
-                        if not (item.comment or "").strip():
-                            result.errors.append(
-                                BulkError(
-                                    index=index,
-                                    code="comment_required",
-                                    message="Для поздней правки нужен комментарий",
-                                )
-                            )
-                            continue
                     try:
                         lowering = is_grade_lower(existing.value, item.value, scale.values, scale.pass_value)
                     except ValueError:

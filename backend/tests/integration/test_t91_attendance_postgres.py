@@ -330,29 +330,21 @@ async def test_duplicates_empty_batch_and_soft_deleted_history(stand):
         assert all(a.student_id != untouched for a in marks)
 
 
-async def test_existing_attendance_cannot_bypass_lesson_window(stand):
-    """Запретить позднее изменение существующей отметки без побочных записей."""
+async def test_existing_attendance_can_change_after_30_days_with_audit(stand):
+    """Изменить давнюю отметку без потери истории и без требования особой роли."""
     sessions, _, lesson, _, _, apply = stand
     student = uuid4()
     await apply([{"student_id": str(student)}])
     async with sessions.begin() as s:
         row = await s.get(Lesson, lesson)
-        row.date = date.today() - timedelta(days=31)
+        row.date = date.today() - timedelta(days=365)
+    result = await apply([{"student_id": str(student), "status": "excused"}])
+    assert result.updated == 1
     async with sessions() as s:
-        counts = [
-            await s.scalar(select(func.count()).select_from(model))
-            for model in [Attendance, AuditRecord, AttendanceBulkRequestRecord, TandemOutbox]
-        ]
-    with pytest.raises(ApiError) as error:
-        await apply([{"student_id": str(student), "status": "excused"}])
-    assert error.value.status_code == 403 and error.value.code == "edit_window_expired"
-    async with sessions() as s:
-        assert counts == [
-            await s.scalar(select(func.count()).select_from(model))
-            for model in [Attendance, AuditRecord, AttendanceBulkRequestRecord, TandemOutbox]
-        ]
         mark = await s.scalar(select(Attendance).where(Attendance.lesson_id == lesson))
-        assert mark.status == "absent"
+        assert mark.status == "excused"
+        audits = list(await s.scalars(select(AuditRecord).where(AuditRecord.entity_id == mark.id)))
+        assert len(audits) == 2
 
 
 async def test_api_retains_valid_row_with_invalid_unicode(stand):
@@ -750,10 +742,10 @@ async def _attendance_counts(ctx):
         (30, "teacher", None, 200),
         (30, "methodist", None, 200),
         (30, "admin", None, 200),
-        (31, "teacher", "Причина", 403),
-        (31, "methodist", None, 422),
-        (31, "methodist", "", 422),
-        (31, "admin", "  ", 422),
+        (31, "teacher", "Причина", 200),
+        (31, "methodist", None, 200),
+        (31, "methodist", "", 200),
+        (31, "admin", "  ", 200),
         (31, "methodist", " а ", 200),
         (31, "admin", "Основание", 200),
         (30, "student", "Основание", 403),
@@ -761,7 +753,7 @@ async def _attendance_counts(ctx):
         (30, "curator", None, 403),
     ],
 )
-async def test_attendance_window_covers_initial_and_existing_http(
+async def test_attendance_age_does_not_block_initial_or_existing_http(
     attendance_http, existing, age, role, reason, expected
 ):
     ctx = attendance_http
@@ -792,13 +784,13 @@ async def test_attendance_window_covers_initial_and_existing_http(
                 .where(AuditRecord.entity == "attendance")
                 .order_by(AuditRecord.created_at.desc())
             )
-            if reason is None:
+            if not (reason or "").strip():
                 assert "reason" not in audit.after
             else:
                 assert audit.after["reason"] == reason.strip()
 
 
-async def test_attendance_replay_uses_current_local_day_and_reason(attendance_http):
+async def test_attendance_replay_survives_local_day_change(attendance_http):
     ctx = attendance_http
     ctx.current["time"] = datetime(2026, 12, 13, 20, 59, tzinfo=UTC)
     async with ctx.sessions.begin() as session:
@@ -817,11 +809,11 @@ async def test_attendance_replay_uses_current_local_day_and_reason(attendance_ht
         assert record.request_hash == expected_hash
     before = await _attendance_counts(ctx)
     ctx.current["time"] = datetime(2026, 12, 13, 21, 1, tzinfo=UTC)
-    for request_key in [key, str(uuid4())]:
-        denied = await ctx.client.post(ctx.path, json=body, headers={"Idempotency-Key": request_key})
-        assert denied.status_code == 403 and denied.json()["code"] == "edit_window_expired"
+    replay = await ctx.client.post(ctx.path, json=body, headers={"Idempotency-Key": key})
+    assert replay.status_code == 200 and replay.json() == first.json()
+    assert await _attendance_counts(ctx) == before
     ctx.current["user"] = User(ctx.user.id, "test", ("methodist",))
-    assert (await ctx.client.post(ctx.path, json=body, headers={"Idempotency-Key": key})).status_code == 422
+    assert (await ctx.client.post(ctx.path, json=body, headers={"Idempotency-Key": key})).status_code == 200
     changed_body = body | {"reason": "Основание"}
     assert (
         await ctx.client.post(ctx.path, json=changed_body, headers={"Idempotency-Key": key})
