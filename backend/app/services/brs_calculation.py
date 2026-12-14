@@ -75,7 +75,9 @@ class TandemSummaryCalculation:
             )
         events = {event.lesson_id: event for event in active_events(rules) if event.lesson_id is not None}
         archived_lessons = {
-            e.lesson_id for e in rules.events if e.source_event_guid in rules.archived_controls
+            e.lesson_id
+            for e in rules.events
+            if e.lesson_id is not None and e.source_event_guid in rules.archived_controls
         }
         archived_lessons.update(e.lesson_id for e in rules.local_controls if e.archived)
         grades: dict[tuple[UUID, UUID], Grade] = {}

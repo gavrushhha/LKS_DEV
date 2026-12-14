@@ -13,11 +13,12 @@ from test_summary_scope_postgres import HEADERS
 from test_summary_scope_postgres import world as world
 
 from app.core.summary_deps import get_summary_calculation
-from app.domain.brs import AVERAGE_SCRIPT, WEIGHTED_SCRIPT
+from app.domain.brs import AVERAGE_SCRIPT, WEIGHTED_SCRIPT, RuleEvent
 from app.main import app
 from app.models.grading_rules import GradingStudentSource
 from app.models.grading_scale import GradingScale
 from app.models.journal import Attendance, Grade, JournalStudent, Lesson, Offering
+from app.repositories.grading_rules import GradingRuleRepository
 from app.services.brs_calculation import calculation_metrics
 from app.services.grading_rule_import import GradingRuleImporter
 from app.source.tandem.grading_rules import (
@@ -255,9 +256,26 @@ async def test_context_rule_or_mapping_changes_fail_explicitly(client, prepared)
     assert response.status_code == 503 and response.json()["code"] == "brs_mapping_inconsistent"
 
 
-async def test_unmapped_local_grade_is_not_silently_zero(client, prepared):
+@pytest.mark.parametrize("archived_source_without_lesson", [False, True])
+async def test_unmapped_local_grade_is_not_silently_zero(client, prepared, archived_source_without_lesson):
     """Явно отклонить незавершённую привязку текущей оценки, а не вернуть нулевой рейтинг."""
     async with prepared.world.sessions.begin() as session:
+        if archived_source_without_lesson:
+            offering = await session.get(Offering, prepared.world.offerings[0])
+            repository = GradingRuleRepository(session)
+            checked = await repository.read(offering)
+            archived = RuleEvent(
+                source_event_id="999", source_event_guid=uuid4(), module_id="3", kind="action"
+            )
+            await repository.save(
+                offering,
+                checked.rules.model_copy(
+                    update={
+                        "events": (*checked.rules.events, archived),
+                        "archived_controls": (archived.source_event_guid,),
+                    }
+                ),
+            )
         await session.execute(
             update(Grade).where(Grade.lesson_id == prepared.second_lesson).values(lesson_id=None)
         )
