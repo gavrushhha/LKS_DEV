@@ -364,11 +364,14 @@ class OfferingGradingService:
                 raise ApiError(409, "grading_revision_locked", "Сначала отзовите согласование редакции")
             now, actor = datetime.now(UTC), grade_actor_id(user)
             if latest is not None and latest.status == "draft":
-                latest.scale_id, latest.payload, latest.source_revision = (
-                    data.scale_id,
-                    checked.rules.model_dump(mode="json"),
-                    checked.revision,
-                )
+                if latest.source_revision == checked.revision:
+                    if latest.scale_id == data.scale_id:
+                        return latest.id
+                else:
+                    # При обновлении основы нужно заново сверить состав и веса работ.
+                    latest.payload = checked.rules.model_dump(mode="json")
+                    latest.source_revision = checked.revision
+                latest.scale_id = data.scale_id
                 latest.edited_by = actor
                 revision = latest
             else:

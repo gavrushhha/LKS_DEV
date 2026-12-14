@@ -95,6 +95,24 @@ async def test_new_control_stays_empty_and_archive_keeps_grades(client, manageme
     assert (await client.patch(path + "/" + element, json={"name": "Контрольная"})).status_code == 200
     source_element = str(management.prepared.source.event_guids[0])
     assert (await client.delete(path + "/" + source_element)).status_code == 200
+    new_scale = await client.patch(
+        f"/api/v1/grading-scales/{management.offering.grading_scale_id}",
+        json={"name": "Шкала с новым названием", "values": [str(value) for value in range(11)]},
+    )
+    assert new_scale.status_code == 201, new_scale.text
+    for scale_id in (
+        str(management.offering.grading_scale_id),
+        new_scale.json()["id"],
+        new_scale.json()["id"],
+    ):
+        response = await client.post(management.path, json={"scale_id": scale_id})
+        assert response.status_code == 200, response.text
+        assert response.json()["revision_id"] == identifier
+    draft = (await client.get(management.path)).json()["revisions"][-1]
+    assert draft["scale_id"] == new_scale.json()["id"]
+    assert draft["archived_controls"] == [source_element]
+    assert draft["local_controls"][0]["id"] == element
+    assert draft["weights"]["event_weights"] == {element: 50}
     assert (await action(client, management, identifier, "submit")).status_code == 200
     management.login("methodist")
     assert (await action(client, management, identifier, "approve")).status_code == 200
