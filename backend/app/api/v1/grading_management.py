@@ -202,6 +202,18 @@ async def return_scheme(
 
 
 @router.post(
+    "/journal/offerings/{offering_id}/grading-scheme/recall",
+    operation_id="recallOfferingGradingScheme",
+    summary="Отозвать согласование настроек",
+)
+async def recall_scheme(
+    offering_id: UUID, data: SchemeAction, user: CurrentUser, service: Schemes
+) -> dict[str, UUID]:
+    """Создать новый draft, сохранив историю и прежнюю применённую формулу."""
+    return {"revision_id": await service.recall(user, offering_id, data)}
+
+
+@router.post(
     "/journal/offerings/{offering_id}/grading-scheme/apply",
     operation_id="applyOfferingGradingScheme",
     summary="Явно применить approved-редакцию",

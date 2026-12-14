@@ -223,8 +223,9 @@ class OfferingGradingService:
                 raise ApiError(503, "brs_rules_unavailable", "Сначала нужны проверенные исходные правила")
             await self._scale(offering, data.scale_id, checked.rules)
             latest = await self._latest(offering_id)
-            if latest is not None and latest.status == "review":
-                raise ApiError(409, "grading_revision_locked", "Редакция уже направлена на согласование")
+            before = {"rules": latest.payload.copy(), "scale_id": str(latest.scale_id)} if latest else None
+            if latest is not None and latest.status in {"review", "approved", "applied"}:
+                raise ApiError(409, "grading_revision_locked", "Сначала отзовите согласование редакции")
             now, actor = datetime.now(UTC), grade_actor_id(user)
             if latest is not None and latest.status == "draft":
                 latest.scale_id, latest.payload, latest.source_revision = (
@@ -252,7 +253,14 @@ class OfferingGradingService:
                 self._session.add(revision)
             if await self._session.get(OfferingGradingBinding, offering_id) is None:
                 self._session.add(OfferingGradingBinding(offering_id=offering_id, active_revision_id=None))
-            self._audit(user, offering, revision.id, "assigned", {"scale_id": str(data.scale_id)})
+            self._audit(
+                user,
+                offering,
+                revision.id,
+                "assigned",
+                {"scale_id": str(data.scale_id), "rules": revision.payload},
+                before=before,
+            )
             await self._session.flush()
             return revision.id
 
@@ -283,7 +291,9 @@ class OfferingGradingService:
             if revision is None:
                 raise ApiError(409, "grading_scheme_unassigned", "Сначала назначьте схему")
             if revision.status != "draft":
-                if revision.status not in {"applied", "approved"}:
+                if revision.status in {"applied", "approved", "review"}:
+                    raise ApiError(409, "grading_revision_locked", "Сначала отзовите согласование редакции")
+                if revision.status not in {"returned", "recalled"}:
                     raise ApiError(409, "grading_revision_locked", "Редакция не является черновиком")
                 revision = OfferingGradingRevision(
                     id=uuid4(),
@@ -308,6 +318,7 @@ class OfferingGradingService:
                 )
                 self._session.add(revision)
             rules = GradingRules.model_validate(revision.payload)
+            before = revision.payload.copy()
             actions = {event.source_event_guid for event in rules.events if event.kind == "action"}
             if rules.script_hash != WEIGHTED_SCRIPT or set(data.event_weights) != actions:
                 raise ApiError(
@@ -341,7 +352,14 @@ class OfferingGradingService:
                 }
             )
             revision.payload, revision.edited_by = rules.model_dump(mode="json"), grade_actor_id(user)
-            self._audit(user, offering, revision.id, "edited", {"version": revision.version})
+            self._audit(
+                user,
+                offering,
+                revision.id,
+                "edited",
+                {"version": revision.version, "rules": revision.payload},
+                before={"rules": before},
+            )
             await self._session.flush()
             return revision.id
 
@@ -503,6 +521,46 @@ class OfferingGradingService:
             )
             await self._session.flush()
             return result_id
+
+    async def recall(self, user: User, offering_id: UUID, data: SchemeAction) -> UUID:
+        """Отозвать согласование с историей, сохранив применённую формулу до нового apply."""
+        async with self._session.begin():
+            offering = await self._write(user, offering_id, "recall", teacher=False)
+            revision = await self._latest(offering_id)
+            if revision is None or revision.id != data.revision_id:
+                raise ApiError(409, "grading_revision_stale", "Нужна текущая редакция")
+            if revision.status not in {"review", "approved", "applied"}:
+                raise ApiError(409, "grading_revision_locked", "Согласование этой редакции нельзя отозвать")
+            reason = (data.reason or "").strip()
+            if not reason:
+                raise ApiError(400, "validation_error", "Нужна причина отзыва согласования")
+            before = {"status": revision.status, "rules": revision.payload.copy()}
+            revision.status = "recalled"
+            draft = OfferingGradingRevision(
+                id=uuid4(),
+                offering_id=offering_id,
+                version=revision.version + 1,
+                scale_id=revision.scale_id,
+                status="draft",
+                payload=revision.payload.copy(),
+                source_revision=revision.source_revision,
+                created_by=grade_actor_id(user),
+                edited_by=grade_actor_id(user),
+                approved_by=None,
+                created_at=datetime.now(UTC),
+                reason=reason,
+            )
+            self._session.add(draft)
+            self._audit(
+                user,
+                offering,
+                revision.id,
+                "recalled",
+                {"reason": reason, "draft_id": str(draft.id), "status": revision.status},
+                before=before,
+            )
+            await self._session.flush()
+            return draft.id
 
     async def unlink(self, user: User, offering_id: UUID, *, delete: bool = False) -> None:
         """Отвязать или удалить только неиспользованный draft, сохраняя исторические редакции."""

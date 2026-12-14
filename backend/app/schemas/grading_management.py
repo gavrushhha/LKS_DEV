@@ -57,7 +57,7 @@ class SchemeRevisionResponse(BaseModel):
     offering_id: UUID
     version: int
     scale_id: UUID
-    status: Literal["draft", "review", "approved", "applied", "returned"]
+    status: Literal["draft", "review", "approved", "applied", "returned", "recalled"]
     source_revision: str
     active: bool
     weights: SchemeWeights | None
