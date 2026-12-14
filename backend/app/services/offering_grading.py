@@ -217,7 +217,12 @@ class OfferingGradingService:
                             update={
                                 "control_labels": labels,
                                 "events": tuple(
-                                    e.model_copy(update={"weight": data.weight})
+                                    e.model_copy(
+                                        update={
+                                            "weight": data.weight,
+                                            "weight_owner_id": f"local:{revision.id}",
+                                        }
+                                    )
                                     if e.source_event_guid == element_id and "weight" in changes
                                     else e
                                     for e in rules.events

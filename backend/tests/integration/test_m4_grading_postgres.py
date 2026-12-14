@@ -95,6 +95,7 @@ async def test_new_control_stays_empty_and_archive_keeps_grades(client, manageme
     assert foreign.status_code == 400
     assert (await client.patch(path + "/" + element, json={"name": "Контрольная"})).status_code == 200
     source_element = str(management.prepared.source.event_guids[0])
+    assert (await client.patch(path + "/" + source_element, json={"weight": 51})).status_code == 200
     assert (await client.delete(path + "/" + source_element)).status_code == 200
     new_scale = await client.patch(
         f"/api/v1/grading-scales/{management.offering.grading_scale_id}",
@@ -127,4 +128,8 @@ async def test_new_control_stays_empty_and_archive_keeps_grades(client, manageme
     current = (await client.get(management.path)).json()
     assert current["rules"]["archived_controls"] == [source_element]
     assert current["rules"]["local_controls"][0]["name"] == "Контрольная"
+    (archived,) = (
+        event for event in current["rules"]["events"] if event["source_event_guid"] == source_element
+    )
+    assert archived["weight"] == 51 and archived["weight_owner_id"] == f"local:{identifier}"
     assert (await client.get(management.prepared.path)).json()["students"][0]["brs_points"] != before
