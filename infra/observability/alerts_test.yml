@@ -1,0 +1,102 @@
+rule_files:
+  - alerts.yml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'lks_http_requests_total{operation="schedule",method="GET",status_class="2xx"}'
+        values: '0+100x6'
+      - series: 'lks_http_requests_total{operation="schedule",method="GET",status_class="5xx"}'
+        values: '0+0x6'
+      - series: 'lks_schedule_source_timestamp_seconds{instance="synthetic",job="api"}'
+        values: '0+0x20'
+      - series: 'lks_schedule_source_status_known{instance="synthetic",job="api"}'
+        values: '0+0x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LksHttpServerErrors
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: LksSourceLag
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'lks_http_requests_total{operation="schedule",method="GET",status_class="2xx"}'
+        values: '0+98x6'
+      - series: 'lks_http_requests_total{operation="schedule",method="GET",status_class="5xx"}'
+        values: '0+2x6'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LksHttpServerErrors
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Доля ответов 5xx превышает 1% за пять минут"
+  - interval: 1m
+    input_series:
+      - series: 'lks_schedule_source_timestamp_seconds{instance="synthetic",job="api"}'
+        values: '0+0x20'
+      - series: 'lks_schedule_source_status_known{instance="synthetic",job="api"}'
+        values: '1+0x20'
+      - series: 'lks_schedule_circuit_open{instance="synthetic",job="api"}'
+        values: '1+0x20'
+      - series: 'lks_schedule_read_attempts_total{outcome="success"}'
+        values: '0+97x20'
+      - series: 'lks_schedule_read_attempts_total{outcome="error"}'
+        values: '0+3x20'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: LksSourceLag
+        exp_alerts:
+          - exp_labels:
+              instance: synthetic
+              job: api
+              severity: warning
+            exp_annotations:
+              summary: "Данные источника расписания отстают более 15 минут"
+      - eval_time: 5m
+        alertname: LksScheduleCircuitOpen
+        exp_alerts:
+          - exp_labels:
+              instance: synthetic
+              job: api
+              severity: warning
+            exp_annotations:
+              summary: "Открыт circuit breaker чтения расписания"
+      - eval_time: 5m
+        alertname: LksScheduleReadErrors
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Доля ошибок чтения через circuit breaker превышает 2% за пять минут"
+  - interval: 1m
+    input_series:
+      - series: 'lks_schedule_http_request_duration_seconds_bucket{cache_status="hit",le="0.25"}'
+        values: '0+0x6'
+      - series: 'lks_schedule_http_request_duration_seconds_bucket{cache_status="hit",le="0.5"}'
+        values: '0+100x6'
+      - series: 'lks_schedule_http_request_duration_seconds_bucket{cache_status="hit",le="+Inf"}'
+        values: '0+100x6'
+      - series: 'lks_schedule_http_request_duration_seconds_bucket{cache_status="miss",le="0.8"}'
+        values: '0+0x6'
+      - series: 'lks_schedule_http_request_duration_seconds_bucket{cache_status="miss",le="1.5"}'
+        values: '0+100x6'
+      - series: 'lks_schedule_http_request_duration_seconds_bucket{cache_status="miss",le="+Inf"}'
+        values: '0+100x6'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LksScheduleCacheHitLatency
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "p95 расписания из кэша превышает 250 мс за пять минут"
+      - eval_time: 5m
+        alertname: LksScheduleCacheMissLatency
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "p95 расписания при промахе кэша превышает 800 мс за пять минут"

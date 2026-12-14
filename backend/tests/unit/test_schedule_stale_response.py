@@ -10,6 +10,7 @@ from httpx import AsyncClient
 from app.core.config import settings
 from app.core.deps import User, get_current_user
 from app.core.errors import ApiError
+from app.core.http_metrics import registry
 from app.core.schedule_cache import ScheduleCache
 from app.core.schedule_cache_keys import build_schedule_cache_key
 from app.core.schedule_deps import get_schedule_service
@@ -34,6 +35,13 @@ async def test_schedule_stale_response(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch, failure: Exception
 ) -> None:
     """Проверить кэш, резервную копию и изоляцию запросов при отказе источника."""
+    counts = {
+        kind: registry.get_sample_value(
+            "lks_schedule_http_request_duration_seconds_count", {"cache_status": kind}
+        )
+        or 0
+        for kind in ("hit", "miss", "stale")
+    }
     day = date(2027, 2, 1)
     user = User("test-user", "test-user", ("methodist",))
     schedule = ScheduleList(items=[ScheduleEntry(id="lesson-1", date=day, pair_number=2)])
@@ -94,6 +102,13 @@ async def test_schedule_stale_response(
     assert stale.status_code == 200
     assert stale.headers["X-Data-Stale"] == "true"
     assert stale.json() == fresh.json()
+    for kind in ("hit", "miss", "stale"):
+        assert (
+            registry.get_sample_value(
+                "lks_schedule_http_request_duration_seconds_count", {"cache_status": kind}
+            )
+            == counts[kind] + 1
+        )
     snapshots.load.assert_awaited_once_with(key)
 
     # Для другой группы нельзя возвращать чужую резервную копию.

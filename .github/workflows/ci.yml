@@ -11,11 +11,13 @@ on:
       - "backend/.dockerignore"
       - "backend/**/*.json"
       - "backend/**/*.mako"
+      - "backend/tests/load/**"
+      - "backend/tests/contract/schemathesis.toml"
+      - "infra/observability/**"
       - ".github/workflows/**"
       - ".github/scripts/**"
       - "!**/*.md"
-      - "!backend/openapi/openapi.yaml"
-      - "!docs/api/ЛКС_этап1_расписание_журнал.openapi.yaml"
+      - "docs/api/ЛКС_этап1_расписание_журнал.openapi.yaml"
 
 jobs:
   changes:
@@ -61,6 +63,12 @@ jobs:
         run: mypy app scripts
       - name: Tests
         run: pytest -q -m "not integration and not e2e"
+      - name: Validate load scenario syntax
+        run: |
+          node --check --input-type=module < tests/load/schedule.js
+          node --check --input-type=module < tests/load/grades_bulk.js
+      - name: Test alert rules with synthetic series
+        run: docker run --rm -v "$PWD/../infra/observability:/rules:ro" --entrypoint promtool prom/prometheus:v3.13.7 test rules /rules/alerts_test.yml
       - name: OpenAPI export and contract check
         run: python scripts/export_openapi.py --check
       - name: Upload OpenAPI

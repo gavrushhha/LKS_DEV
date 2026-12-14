@@ -9,6 +9,7 @@ from typing import Protocol, TypeVar
 import asyncpg  # type: ignore[import-untyped]
 
 from app.core.config import settings
+from app.core.http_metrics import breaker_open, source_reads
 from app.core.logging import get_logger
 from app.core.schedule_source_status_store import RedisScheduleSourceStatusStore
 
@@ -67,9 +68,11 @@ class ScheduleCircuitBreaker:
             async with asyncio.timeout(timeout_seconds):
                 schedule = await read_source()
         except SOURCE_UNAVAILABLE_ERRORS as exc:
+            source_reads.labels("error").inc()
             failed_at = datetime.now(UTC)
             if is_probe or self._retry_at is None:
                 self._retry_at = monotonic() + RECOVERY_DELAY_SECONDS
+                breaker_open.set(1)
                 logger.warning("schedule_circuit_breaker_opened", error_type=type(exc).__name__)
 
             if self._status_store is not None:
@@ -80,8 +83,10 @@ class ScheduleCircuitBreaker:
 
             raise
         else:
+            source_reads.labels("success").inc()
             if is_probe:
                 self._retry_at = None
+                breaker_open.set(0)
             if self._status_store is not None:
                 await self._status_store.record_success(datetime.now(UTC), data_as_of=schedule.data_as_of)
             return schedule

@@ -145,11 +145,28 @@ async def test_event_queue_failure_does_not_hide_other_queue(monkeypatch) -> Non
     result = MagicMock()
     result.one.return_value = (0, None)
     session = AsyncMock()
-    session.execute.side_effect = [ConnectionError("synthetic secret"), result]
+    session.execute.side_effect = [ConnectionError("synthetic secret"), result, result]
     context = MagicMock()
     context.__aenter__ = AsyncMock(return_value=session)
     context.__aexit__ = AsyncMock(return_value=None)
     await outbox_monitor.sample_outboxes(lambda: context)
     assert logger.warning.call_args.kwargs == {"queue": "events", "error_type": "ConnectionError"}
-    assert logger.info.call_args.kwargs["queue"] == "statements"
+    assert [call.kwargs["queue"] for call in logger.info.call_args_list] == ["statements", "tandem"]
     assert "synthetic secret" not in str(logger.mock_calls)
+
+
+async def test_source_age_unknown_and_known_are_distinct(monkeypatch) -> None:
+    """Не выдавать отсутствие данных источника за нулевую задержку."""
+    monkeypatch.setattr(outbox_monitor.settings, "tandem_mode", "replica")
+    store = AsyncMock()
+    store.load.return_value = None
+    await outbox_monitor.sample_source_status(store, MagicMock())
+    assert outbox_monitor.source_known._value.get() == 0
+    now = datetime.now(UTC)
+    store.load.return_value = {
+        "last_success_at": now.isoformat(),
+        "data_as_of": (now - timedelta(seconds=120)).isoformat(),
+    }
+    await outbox_monitor.sample_source_status(store, MagicMock())
+    assert outbox_monitor.source_known._value.get() == 1
+    assert 115 <= now.timestamp() - outbox_monitor.source_timestamp._value.get() <= 125

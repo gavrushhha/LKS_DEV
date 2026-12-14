@@ -1,0 +1,6 @@
+# Только синтетическая учётная запись из изолированного dev-контура.
+headers = { Authorization = "Bearer ${LKS_SCHEMATHESIS_TOKEN}" }
+continue-on-failure = true
+
+[generation]
+max-examples = 10

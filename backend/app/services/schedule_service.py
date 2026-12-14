@@ -329,7 +329,7 @@ class ScheduleService:
         revision = await self._cache.get_revision()
         cached = await self._cache.get(key, revision) if revision is not None else None
         if cached is not None:
-            return ScheduleReadResult(schedule=cached, is_stale=False)
+            return ScheduleReadResult(schedule=cached, is_stale=False, cache_status="hit")
 
         async def read_source() -> ScheduleList:
             """Передать сбой подключения механизму резервирования Т3.3."""
@@ -360,4 +360,9 @@ class ScheduleService:
                 revision=revision,
             )
 
-        return result
+        return ScheduleReadResult(
+            schedule=result.schedule,
+            is_stale=result.is_stale,
+            from_parent_scope=result.from_parent_scope,
+            cache_status="stale" if result.is_stale else "miss",
+        )

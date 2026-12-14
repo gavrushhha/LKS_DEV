@@ -66,3 +66,84 @@ JSON-лог. Ошибка измерения учитывается отдель
 - `backend/tests/load/grades_bulk.js` — нагрузка API массовой записи 500 оценок.
 - `backend/tests/load/README.md` — требования к тестовым данным, параметры и границы измерений.
 - `docs/acceptance/stage-demo.md` — матрица подготовки девяти сценариев демонстрации и статус stage.
+
+## HTTP RED-показатели
+
+- `backend/app/core/http_metrics.py` — ограниченные метки, счётчик ответов и гистограмма
+  длительности; сбор из middleware в `backend/app/main.py`.
+- `backend/app/main.py` — вызов регистрации наблюдения рядом с существующим логом.
+- `backend/pyproject.toml` — зависимость Prometheus client для хранения показателей.
+- `backend/tests/unit/test_http_metrics.py` — проверка меток и гистограммы.
+
+Реестр пока процессный и не подключён к защищённому сборщику. Он не подтверждает
+видимость метрик на стенде и не агрегирует несколько процессов.
+
+Уточнение от 14.12.2026: `backend/app/api/v1/metrics.py` выдаёт реестр по
+`GET /metrics` только после проверки роли `monitoring` через общую identity-зависимость;
+`backend/app/main.py` подключает router. Правило зафиксировано в
+`docs/permissions_matrix.md`; `backend/tests/unit/test_metrics_access.py` проверяет
+разрешение и отказы. Реальный identity и конфигурацию сборщика требуется проверить
+в соответствующей среде. Прежняя запись сохранена как история.
+
+## Распределённая трассировка
+
+- `backend/app/core/tracing.py` — создаёт провайдер и OTLP HTTP-экспортёр при явно заданном адресе.
+- `backend/app/core/config.py` — параметр `OTEL_TRACES_ENDPOINT`, пустой по умолчанию.
+- `backend/app/main.py` — жизненный цикл провайдера, серверный span и связь логов через `otel_trace_id`.
+- `backend/app/integrations/http.py` — передаёт `traceparent` во внешние HTTP-запросы при активном span.
+- `backend/pyproject.toml` — зависимости OpenTelemetry SDK и OTLP HTTP.
+- `backend/tests/unit/test_tracing.py` — проверяет входящий и исходящий контекст и состав атрибутов.
+
+Экспорт выключен без адреса коллектора. `trace_id` в ответах и логах остаётся
+идентификатором `X-Request-ID`; идентификатор трассы хранится отдельно как
+`otel_trace_id`. URL, тела и тексты ошибок в новых spans не добавляются.
+
+Каждая исходящая HTTP-попытка дополнительно учитывается в
+`backend/app/core/http_metrics.py`; сетевые ошибки имеют класс `error`.
+`backend/tests/unit/test_http_metrics.py` проверяет безопасные метки.
+
+## Метрики источника и очередей
+
+- `backend/app/core/http_metrics.py` — счётчики внешних запросов и чтений
+  расписания, показатели circuit breaker, актуальности источника и трёх очередей.
+- `backend/app/core/outbox_monitor.py` — периодически читает агрегаты очередей и
+  проверенный статус источника через `schedule_source_status_store` и репозиторий.
+- `backend/app/services/schedule_circuit_breaker.py` — отмечает результат чтения
+  и состояние автоматического прерывателя.
+- `backend/app/services/schedule_fallback.py` и `backend/app/services/schedule_service.py`
+  передают внутреннее состояние кэша; `backend/app/api/v1/schedule.py` связывает
+  его с запросом для гистограммы, не добавляя поля в публичный контракт.
+- `backend/tests/unit/test_observability.py` — проверяет независимость ошибок очередей.
+- `backend/tests/unit/test_schedule_stale_response.py` — проверяет классификацию
+  HTTP-гистограммы при попадании, промахе и использовании устаревшего снимка.
+
+При неизвестной актуальности источника индикатор `lks_schedule_source_status_known`
+равен нулю. Значения очереди и статуса относятся к конкретному процессу API;
+они не должны суммироваться между экземплярами как независимые данные.
+Счётчик `lks_schedule_read_attempts_total` относится к чтениям через circuit breaker
+API. В режиме snapshot это чтения ЛКС, а не обращения фонового процесса к Тандему;
+для последних требуется отдельный сбор из процесса синхронизации.
+
+- `infra/observability/dashboard.json` — импортируемая конфигурация Grafana для
+  существующих имён метрик; источник Prometheus выбирается при использовании.
+  Импорт и наличие данных на стенде ещё не проверены.
+- `infra/observability/README.md` — условия безопасного сбора, экспорт трасс,
+  проверка правил, ограничение режимов процессов и запуск контрактного прогона.
+- `infra/observability/alerts.yml` — пороги из ТЗ, для долей ошибок согласовано
+  скользящее окно пять минут.
+- `infra/observability/alerts_test.yml` — синтетические сценарии promtool для
+  долей ошибок, лага, circuit breaker и p95 попадания/промаха кэша.
+- `.github/workflows/ci.yml` — синтаксическая проверка k6 и синтетический тест
+  правил в существующей задаче backend; `.github/scripts/ci_changes.py` учитывает
+  файлы контракта, нагрузочных сценариев и наблюдаемости при выборе проверок.
+- `backend/tests/unit/test_ci_changes.py` — проверяет выбор CI для контрактов и
+  конфигураций, включая сохранение пропуска изменений только Markdown.
+- `backend/scripts/run_schemathesis.py` — ограниченный запуск полной локальной
+  OpenAPI-схемы; `backend/tests/contract/schemathesis.toml` задаёт тестовый токен
+  из окружения и объём генерации. Само ограничение localhost не доказывает,
+  что сервер не проксирует запросы во внешние системы.
+- `backend/tests/unit/test_schemathesis_runner.py` — тесты ограничения назначения
+  и отсутствия токена в аргументах процесса; выполняются существующим pytest CI.
+- `.gitignore` — исключает локальный кэш `.schemathesis/` из Git.
+- `docs/permissions_matrix.md` — нормативное условие доступа служебной роли
+  `monitoring` к `/metrics`, согласованное 14.12.2026.

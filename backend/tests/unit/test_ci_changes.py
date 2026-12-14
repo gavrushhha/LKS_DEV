@@ -1,0 +1,33 @@
+"""Проверки выбора CI для контрактов и наблюдаемости."""
+
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+_path = Path(__file__).resolve().parents[3] / ".github" / "scripts" / "ci_changes.py"
+_spec = importlib.util.spec_from_file_location("ci_changes", _path)
+assert _spec is not None and _spec.loader is not None
+ci_changes = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(ci_changes)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "infra/observability/alerts.yml",
+        "infra/observability/dashboard.json",
+        "backend/tests/load/schedule.js",
+        "backend/tests/contract/schemathesis.toml",
+        "backend/openapi/openapi.yaml",
+        "docs/api/ЛКС_этап1_расписание_журнал.openapi.yaml",
+    ],
+)
+def test_backend_configuration_changes_run_checks(path: str) -> None:
+    """Включить проверки при изменении исполняемых сценариев и контракта."""
+    assert ci_changes.relevant(path, "backend")
+
+
+def test_documentation_does_not_trigger_backend() -> None:
+    """Сохранить пропуск проверок для изменений только Markdown."""
+    assert not ci_changes.relevant("infra/observability/README.md", "backend")
