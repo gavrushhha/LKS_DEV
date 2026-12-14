@@ -289,9 +289,18 @@ def basis_body(student, lesson, *, is_class=True):
 
 async def confirm_basis(client, management, extra=None):
     """Подтвердить базовые события и необязательное локальное extra через защищённый HTTP."""
-    async with management.sessions() as session:
+    async with management.sessions.begin() as session:
         first = await session.scalar(
             select(Lesson.id).where(Lesson.offering_id == management.offering.id).order_by(Lesson.pair_number)
+        )
+        # Дата занятия должна предшествовать подтверждению в часовом поясе журнала.
+        lessons = [first, management.prepared.second_lesson]
+        if extra is not None:
+            lessons.append(extra)
+        await session.execute(
+            update(Lesson)
+            .where(Lesson.id.in_(lessons))
+            .values(date=datetime.now(UTC).date() - timedelta(days=2))
         )
     student = management.prepared.world.students[0]
     items = [
