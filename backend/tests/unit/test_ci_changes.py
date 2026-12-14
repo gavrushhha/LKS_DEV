@@ -17,6 +17,7 @@ _spec.loader.exec_module(ci_changes)
     [
         "infra/observability/alerts.yml",
         "infra/observability/dashboard.json",
+        "docker-compose.t14-test.yml",
         "backend/tests/load/schedule.js",
         "backend/tests/contract/schemathesis.toml",
         "backend/openapi/openapi.yaml",

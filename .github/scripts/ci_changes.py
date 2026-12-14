@@ -31,6 +31,7 @@ def relevant(path: str, area: str) -> bool:
     if area == "backend":
         return (
             path in SPEC_FILES
+            or path == "docker-compose.t14-test.yml"
             or path.startswith("infra/observability/")
             or path.startswith("backend/")
             and (
