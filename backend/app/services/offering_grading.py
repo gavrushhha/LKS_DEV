@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from math import isfinite
 from uuid import UUID, uuid4
 
+from pydantic import ValidationError
 from sqlalchemy import or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -45,23 +46,48 @@ def _weights(rules: GradingRules) -> SchemeWeights | None:
     if rules.script_hash != WEIGHTED_SCRIPT:
         return None
     values = rules.coefficients.model_dump(exclude={"owners"})
-    if any(value is None for value in values.values()) or any(
-        event.weight is None
+    event_weights = {
+        event.source_event_guid: event.weight
         for event in rules.events
         if event.kind == "action" and event.source_event_guid not in rules.archived_controls
-    ):
+    } | {event.id: event.weight for event in rules.local_controls if not event.archived}
+    if any(value is None for value in (*values.values(), *event_weights.values())):
         return None
-    return SchemeWeights.model_validate(
-        values
-        | {
-            "event_weights": {
-                event.source_event_guid: event.weight
-                for event in rules.events
-                if event.kind == "action" and event.source_event_guid not in rules.archived_controls
-            }
-            | {event.id: event.weight for event in rules.local_controls if not event.archived}
-        }
+    return SchemeWeights.model_validate(values | {"event_weights": event_weights})
+
+
+def _rebase_draft(revision: OfferingGradingRevision, source: GradingRules) -> GradingRules:
+    previous = GradingRules.model_validate(revision.payload)
+    source_ids = {event.source_event_guid for event in source.events}
+    # Сохранить привязки архивных оценок, даже если источник исключил эти работы.
+    events = (
+        *source.events,
+        *(
+            event
+            for event in previous.events
+            if event.source_event_guid in previous.archived_controls
+            and event.source_event_guid not in source_ids
+        ),
     )
+    action_ids = {event.source_event_guid for event in events if event.kind == "action"}
+    try:
+        return GradingRules.model_validate(
+            source.model_dump()
+            | {
+                "events": events,
+                "origin": "local_draft",
+                "local_revision_id": revision.id,
+                "local_controls": previous.local_controls,
+                "archived_controls": previous.archived_controls,
+                "control_labels": {
+                    key: name for key, name in previous.control_labels.items() if key in action_ids
+                },
+            }
+        )
+    except ValidationError as exc:
+        raise ApiError(
+            409, "grading_source_changed", "Новые исходные правила конфликтуют с сохранёнными работами"
+        ) from exc
 
 
 class OfferingGradingService:
@@ -376,7 +402,7 @@ class OfferingGradingService:
                         return latest.id
                 else:
                     # При обновлении основы нужно заново сверить состав и веса работ.
-                    latest.payload = checked.rules.model_dump(mode="json")
+                    latest.payload = _rebase_draft(latest, checked.rules).model_dump(mode="json")
                     latest.source_revision = checked.revision
                 latest.scale_id = data.scale_id
                 latest.edited_by = actor

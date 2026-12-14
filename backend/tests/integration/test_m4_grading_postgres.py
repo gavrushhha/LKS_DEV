@@ -12,6 +12,8 @@ from test_grading_management_postgres import world as world
 
 from app.models.journal import Grade, Lesson
 from app.models.outbox import OutboxEvent
+from app.services.grading_rule_import import GradingRuleImporter
+from app.source.tandem.grading_rules import EVENTS_SQL, GradingRuleSource
 
 pytestmark = pytest.mark.integration
 
@@ -133,3 +135,46 @@ async def test_new_control_stays_empty_and_archive_keeps_grades(client, manageme
     )
     assert archived["weight"] == 51 and archived["weight_owner_id"] == f"local:{identifier}"
     assert (await client.get(management.prepared.path)).json()["students"][0]["brs_points"] != before
+
+    management.login("teacher")
+    student = management.prepared.world.students[0]
+    added = await client.post(
+        management.path.removesuffix("/grading-scheme") + "/grades:bulk",
+        headers={"Idempotency-Key": str(uuid4())},
+        json={
+            "items": [
+                {
+                    "student_id": str(student),
+                    "lesson_id": str(new_lesson),
+                    "grade_type": "control",
+                    "value": "4",
+                }
+            ]
+        },
+    )
+    assert added.status_code == 200 and added.json()["applied"] == 1, added.text
+    rated = (await client.get(management.prepared.path)).json()["students"][0]["brs_points"]
+    source = management.prepared.source
+    source.rows[EVENTS_SQL][0]["raw_weight"] = 250000
+    async with management.sessions.begin() as session:
+        await GradingRuleImporter(session, GradingRuleSource(source)).import_rules(
+            management.offering.id, source.guid, source.links
+        )
+    management.login("program_head")
+    recalled = await action(client, management, identifier, "recall", "Новые параметры источника")
+    assert recalled.status_code == 200, recalled.text
+    draft_id = recalled.json()["revision_id"]
+    management.login("teacher")
+    rebased = await client.post(management.path, json={"scale_id": new_scale.json()["id"]})
+    assert rebased.status_code == 200 and rebased.json()["revision_id"] == draft_id, rebased.text
+    rebased_draft = (await client.get(management.path)).json()["revisions"][-1]
+    assert rebased_draft["local_controls"][0]["id"] == element
+    assert rebased_draft["archived_controls"] == [source_element]
+    weights = draft["weights"]
+    assert (await client.patch(management.path, json=weights)).status_code == 200
+    assert (await action(client, management, draft_id, "submit")).status_code == 200
+    management.login("department_staff", identifier=uuid4())
+    assert (await action(client, management, draft_id, "approve")).status_code == 200
+    assert (await action(client, management, draft_id, "apply")).status_code == 200
+    management.login("teacher")
+    assert (await client.get(management.prepared.path)).json()["students"][0]["brs_points"] == rated
