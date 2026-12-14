@@ -1,11 +1,12 @@
 """Авторизованный workflow схем offerings и явное применение согласованной версии."""
 
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
 from math import isfinite
 from uuid import UUID, uuid4
 
-from sqlalchemy import select, text
+from sqlalchemy import or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import User, grade_actor_id
@@ -63,7 +64,7 @@ class OfferingGradingService:
 
     async def _write(self, user: User, offering_id: UUID, action: str, *, teacher: bool) -> Offering:
         roles = set(user.roles)
-        if not roles & {"teacher", "methodist", "admin"}:
+        if not roles & {"teacher", "methodist", "admin", "program_head", "department_staff"}:
             raise ApiError(403, "insufficient_scope", "Нет права управления схемой")
         grade_actor_id(user)
         offering = await self._session.scalar(
@@ -75,6 +76,9 @@ class OfferingGradingService:
         if offering is None:
             raise ApiError(404, "not_found", "Дисциплина не найдена")
         allowed = "admin" in roles or ("methodist" in roles and offering.group_id in user.managed_group_ids)
+        allowed |= (
+            bool(roles & {"program_head", "department_staff"}) and offering_id in user.managed_offering_ids
+        )
         allowed |= teacher and "teacher" in roles and str(offering.teacher_id) == user.id
         if not allowed:
             raise ApiError(403, "insufficient_scope", "Нет доверенной зоны управления")
@@ -102,7 +106,14 @@ class OfferingGradingService:
         )
 
     def _audit(
-        self, user: User, offering: Offering, revision_id: UUID, action: str, after: dict[str, object]
+        self,
+        user: User,
+        offering: Offering,
+        revision_id: UUID,
+        action: str,
+        after: dict[str, object],
+        *,
+        before: Mapping[str, object] | None = None,
     ) -> None:
         self._session.add(
             AuditRecord(
@@ -111,7 +122,7 @@ class OfferingGradingService:
                 entity_id=revision_id,
                 action=action,
                 actor_id=grade_actor_id(user),
-                before=None,
+                before=dict(before) if before is not None else None,
                 after=after | {"offering_id": str(offering.id), "group_id": offering.group_id},
                 created_at=datetime.now(UTC),
             )
@@ -141,7 +152,24 @@ class OfferingGradingService:
 
     async def read(self, user: User, offering_id: UUID) -> OfferingSchemeResponse:
         """Показать применимую схему в J14/D09 области и только разрешённую историю настроек."""
-        scope = await JournalReadAccess(self._session, self._access).authorize(user, offering_id)
+        manager = (
+            bool(set(user.roles) & {"program_head", "department_staff"})
+            and offering_id in user.managed_offering_ids
+        )
+        if manager:
+            target = await self._session.get(Offering, offering_id)
+            if target is None:
+                raise ApiError(403, "insufficient_scope", "Нет доступа к схеме")
+            for kind, identifier in (("offering", str(offering_id)), ("group", target.group_id)):
+                if not await self._access.has_access(user.id, kind, identifier, "read"):
+                    raise ApiError(403, "insufficient_scope", "Нет ресурсного права чтения схемы")
+            scope = JournalReadScope(
+                unrestricted=True,
+                offering_ids=frozenset({offering_id}),
+                offering_groups=frozenset({(offering_id, target.group_id)}),
+            )
+        else:
+            scope = await JournalReadAccess(self._session, self._access).authorize(user, offering_id)
         offering = await self._session.scalar(
             select(Offering).where(Offering.id == offering_id, scope.offering_predicate())
         )
@@ -150,8 +178,10 @@ class OfferingGradingService:
         checked = await GradingRuleRepository(self._session).read_source(offering)
         binding = await self._session.get(OfferingGradingBinding, offering_id)
         query = select(OfferingGradingRevision).where(OfferingGradingRevision.offering_id == offering_id)
-        can_manage_read = bool(set(user.roles) & {"methodist", "admin"}) or (
-            "teacher" in user.roles and user.id == str(offering.teacher_id)
+        can_manage_read = (
+            manager
+            or bool(set(user.roles) & {"methodist", "admin"})
+            or ("teacher" in user.roles and user.id == str(offering.teacher_id))
         )
         if not can_manage_read:
             query = query.where(
@@ -187,7 +217,7 @@ class OfferingGradingService:
     async def assign(self, user: User, offering_id: UUID, data: SchemeAssign) -> UUID:
         """Выбрать шаблон в draft без неявного применения и изменения существующих привязок."""
         async with self._session.begin():
-            offering = await self._write(user, offering_id, "assign", teacher=False)
+            offering = await self._write(user, offering_id, "assign", teacher=True)
             checked = await GradingRuleRepository(self._session).read_source(offering)
             if checked is None:
                 raise ApiError(503, "brs_rules_unavailable", "Сначала нужны проверенные исходные правила")
@@ -225,6 +255,25 @@ class OfferingGradingService:
             self._audit(user, offering, revision.id, "assigned", {"scale_id": str(data.scale_id)})
             await self._session.flush()
             return revision.id
+
+    async def templates(self, user: User, offering_id: UUID) -> list[ScaleSchema]:
+        """Получить доступные шаблоны после проверки дисциплины и каждого права scale:read."""
+        await self.read(user, offering_id)
+        candidates = await self._session.scalars(
+            select(GradingScale.id)
+            .outerjoin(GradingScaleVersion, GradingScaleVersion.scale_id == GradingScale.id)
+            .where(or_(GradingScaleVersion.archived.is_(None), GradingScaleVersion.archived.is_(False)))
+        )
+        allowed = []
+        for identifier in candidates:
+            if await self._access.has_access(user.id, "grading_scale", str(identifier), "read"):
+                allowed.append(identifier)
+        return [
+            ScaleSchema.model_validate(scale)
+            for scale in await self._session.scalars(
+                select(GradingScale).where(GradingScale.id.in_(allowed)).order_by(GradingScale.id)
+            )
+        ]
 
     async def edit(self, user: User, offering_id: UUID, data: SchemeWeights) -> UUID:
         """Изменить только draft веса/ЭК без подмены source identity или скрипта."""

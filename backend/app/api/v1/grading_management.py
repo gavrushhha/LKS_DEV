@@ -10,6 +10,7 @@ from app.core.deps import CurrentUser
 from app.core.errors import PROBLEM_CONTENT_TYPE
 from app.core.grading_scale_deps import ResourceGradingScaleServiceDep
 from app.core.lks_db import LksSessionDep
+from app.schemas.dictionaries import GradingScale
 from app.schemas.grading_management import (
     GradingScaleReplace,
     GradingScaleVersionResponse,
@@ -108,6 +109,16 @@ async def read_scheme(offering_id: UUID, user: CurrentUser, service: Schemes) ->
     return await service.read(user, offering_id)
 
 
+@router.get(
+    "/journal/offerings/{offering_id}/grading-scheme/templates",
+    operation_id="listOfferingGradingTemplates",
+    summary="Доступные шаблоны для дисциплины",
+)
+async def list_templates(offering_id: UUID, user: CurrentUser, service: Schemes) -> list[GradingScale]:
+    """Прочитать варианты выбора без глобального доступа к чужим дисциплинам."""
+    return await service.templates(user, offering_id)
+
+
 @router.post(
     "/journal/offerings/{offering_id}/grading-scheme",
     operation_id="assignOfferingGradingScheme",
@@ -116,7 +127,7 @@ async def read_scheme(offering_id: UUID, user: CurrentUser, service: Schemes) ->
 async def assign_scheme(
     offering_id: UUID, data: SchemeAssign, user: CurrentUser, service: Schemes
 ) -> dict[str, UUID]:
-    """Выбрать шаблон отдельным действием methodist в зоне либо admin."""
+    """Выбрать шаблон своего offering либо управляемой зоны с отдельным assign."""
     return {"revision_id": await service.assign(user, offering_id, data)}
 
 
