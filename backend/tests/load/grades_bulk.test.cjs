@@ -7,7 +7,7 @@ const vm = require('node:vm');
 
 function prepare(duplicate = false, responseOverride = null) {
   const fixtures = Array.from({ length: 100 }, (_, set) => ({
-    items: Array.from({ length: 500 }, (_, item) => ({ student_id: `${duplicate ? 0 : set}-${item}`, grade_type: 'test', value: '3' })),
+    items: Array.from({ length: 500 }, (_, item) => ({ student_id: `${duplicate ? 0 : set}-${item}`, grade_type: 'test', value: '3', comment: 'Синтетический комментарий' })),
     alternate_values: Array(500).fill('4'),
   }));
   const requests = [];
@@ -55,4 +55,17 @@ test('пропущенные оценки не считаются успешно
   const { context, checks } = prepare(false, { applied: 0, updated: 0, created: 0, skipped: 500, errors: [] });
   context.runDefault();
   assert.deepEqual(checks, [false]);
+});
+
+test('разные VU используют независимые оценки и сохраняют комментарии', () => {
+  const { context, requests, checks } = prepare();
+  context.runDefault();
+  context.exec.vu.idInTest = 2;
+  context.runDefault();
+  assert.notEqual(requests[0].body.items[0].student_id, requests[1].body.items[0].student_id);
+  for (const request of requests) {
+    assert.equal(request.body.items.length, 500);
+    assert.ok(request.body.items.every((item) => item.comment === 'Синтетический комментарий'));
+  }
+  assert.deepEqual(checks, [true, true]);
 });
