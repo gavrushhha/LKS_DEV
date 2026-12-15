@@ -11,6 +11,7 @@ from app.api.v1 import (
     journal,
     schedule,
     statements,
+    student_requests,
 )
 
 api_router = APIRouter()
@@ -23,3 +24,4 @@ api_router.include_router(statements.router)
 api_router.include_router(dictionaries.router)
 api_router.include_router(grading_scales.router)
 api_router.include_router(grading_management.router)
+api_router.include_router(student_requests.router)
