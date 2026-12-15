@@ -19,7 +19,16 @@ class StubPrincipal(BaseModel):
     login: str
     roles: tuple[
         Literal[
-            "student", "teacher", "parent", "curator", "methodist", "admin", "operator", "developer", "tester"
+            "student",
+            "teacher",
+            "reviewer",
+            "parent",
+            "curator",
+            "methodist",
+            "admin",
+            "operator",
+            "developer",
+            "tester",
         ],
         ...,
     ]
@@ -36,10 +45,11 @@ class StubGrant(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
     user_id: UUID
-    resource: Literal["offering", "group", "grading_scale", "gradebook"]
+    resource: Literal["offering", "group", "grading_scale", "gradebook", "student", "thesis_work"]
     resource_id: str
     actions: tuple[
         Literal[
+            "thesis_create",
             "read",
             "write",
             "assign",

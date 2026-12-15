@@ -11,6 +11,7 @@ from app.api.v1 import (
     journal,
     schedule,
     statements,
+    theses,
 )
 
 api_router = APIRouter()
@@ -20,6 +21,7 @@ api_router.include_router(journal.router)
 api_router.include_router(gradebook.router)
 api_router.include_router(attendance_basis.router)
 api_router.include_router(statements.router)
+api_router.include_router(theses.router)
 api_router.include_router(dictionaries.router)
 api_router.include_router(grading_scales.router)
 api_router.include_router(grading_management.router)

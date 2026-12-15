@@ -3956,6 +3956,387 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
           description: Срок ссылки истёк
+  /api/v1/theses:
+    post:
+      tags:
+      - Theses
+      summary: Create Work
+      description: Создать работу при подтверждённой принадлежности студента.
+      operationId: create_work_api_v1_theses_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkCreate'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkResult'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Работа или версия не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или версия уже загружена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Некорректные данные или недопустимое состояние
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
+  /api/v1/theses/{work_id}/versions:
+    post:
+      tags:
+      - Theses
+      summary: Create Version
+      description: Зарезервировать новую версию и выдать ссылку для загрузки без перезаписи.
+      operationId: create_version_api_v1_theses__work_id__versions_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: work_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Work Id
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadResult'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Работа или версия не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или версия уже загружена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Некорректные данные или недопустимое состояние
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    get:
+      tags:
+      - Theses
+      summary: List Versions
+      description: Получить историю версий доступной работы.
+      operationId: list_versions_api_v1_theses__work_id__versions_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: work_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Work Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/VersionResult'
+                title: Response List Versions Api V1 Theses  Work Id  Versions Get
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Работа или версия не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или версия уже загружена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Некорректные данные или недопустимое состояние
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/theses/{work_id}/versions/{version_id}/upload-url:
+    post:
+      tags:
+      - Theses
+      summary: Refresh Upload Url
+      description: Повторно выдать ссылку на незавершённую загрузку владельцу работы.
+      operationId: refresh_upload_url_api_v1_theses__work_id__versions__version_id__upload_url_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: work_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Work Id
+      - name: version_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Version Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadResult'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Работа или версия не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или версия уже загружена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Некорректные данные или недопустимое состояние
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/theses/{work_id}/versions/{version_id}/confirm:
+    post:
+      tags:
+      - Theses
+      summary: Confirm Version
+      description: Подтвердить версию только после проверки наличия объекта в S3.
+      operationId: confirm_version_api_v1_theses__work_id__versions__version_id__confirm_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: work_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Work Id
+      - name: version_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Version Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VersionResult'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Работа или версия не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или версия уже загружена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Некорректные данные или недопустимое состояние
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/theses/{work_id}/versions/{version_id}/download:
+    get:
+      tags:
+      - Theses
+      summary: Download Version
+      description: Выдать ссылку на скачивание после проверки доступа к работе.
+      operationId: download_version_api_v1_theses__work_id__versions__version_id__download_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: work_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Work Id
+      - name: version_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Version Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DownloadResult'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Работа или версия не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или версия уже загружена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Некорректные данные или недопустимое состояние
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
 components:
   securitySchemes:
     statementFileToken:
@@ -6609,3 +6990,129 @@ components:
       - msg
       - type
       title: ValidationError
+    WorkCreate:
+      properties:
+        type:
+          type: string
+          enum:
+          - course
+          - vkr
+          title: Type
+        student_id:
+          type: string
+          format: uuid
+          title: Student Id
+        supervisor_id:
+          type: string
+          format: uuid
+          title: Supervisor Id
+      additionalProperties: false
+      type: object
+      required:
+      - type
+      - student_id
+      - supervisor_id
+      title: WorkCreate
+      description: Данные для создания работы студента.
+    WorkResult:
+      properties:
+        type:
+          type: string
+          enum:
+          - course
+          - vkr
+          title: Type
+        student_id:
+          type: string
+          format: uuid
+          title: Student Id
+        supervisor_id:
+          type: string
+          format: uuid
+          title: Supervisor Id
+        id:
+          type: string
+          format: uuid
+          title: Id
+        status:
+          type: string
+          title: Status
+      additionalProperties: false
+      type: object
+      required:
+      - type
+      - student_id
+      - supervisor_id
+      - id
+      - status
+      title: WorkResult
+      description: Созданная работа.
+    VersionResult:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        work_id:
+          type: string
+          format: uuid
+          title: Work Id
+        n:
+          type: integer
+          title: N
+        file_id:
+          type: string
+          format: uuid
+          title: File Id
+        uploaded_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Uploaded At
+      type: object
+      required:
+      - id
+      - work_id
+      - n
+      - file_id
+      - uploaded_at
+      title: VersionResult
+      description: Запись о версии работы.
+    UploadResult:
+      properties:
+        version:
+          $ref: '#/components/schemas/VersionResult'
+        upload_url:
+          type: string
+          title: Upload Url
+        headers:
+          additionalProperties:
+            type: string
+          type: object
+          title: Headers
+        expires_in:
+          type: integer
+          title: Expires In
+      type: object
+      required:
+      - version
+      - upload_url
+      - headers
+      - expires_in
+      title: UploadResult
+      description: Версия и параметры загрузки с защитой от перезаписи.
+    DownloadResult:
+      properties:
+        download_url:
+          type: string
+          title: Download Url
+        expires_in:
+          type: integer
+          title: Expires In
+      type: object
+      required:
+      - download_url
+      - expires_in
+      title: DownloadResult
+      description: Временная ссылка на скачивание файла.

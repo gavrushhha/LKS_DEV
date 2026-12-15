@@ -64,6 +64,11 @@ class Settings(BaseSettings):
     statement_bindings_file: str | None = None
     statement_rating_bindings_file: str | None = None
     statement_pdf_font_path: str = ""
+    thesis_s3_bucket: str = ""
+    thesis_s3_endpoint_url: str = ""
+    thesis_s3_region: str = "us-east-1"
+    thesis_s3_access_key: SecretStr = Field(default=SecretStr(""), repr=False)
+    thesis_s3_secret_key: SecretStr = Field(default=SecretStr(""), repr=False)
     statement_s3_bucket: str = ""
     statement_files_directory: str = ""
     statement_events_exchange: str = "lks.statements.v1"

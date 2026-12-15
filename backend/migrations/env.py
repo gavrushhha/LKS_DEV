@@ -19,6 +19,7 @@ from app.models import (  # noqa: F401
     schedule_snapshot,
     statement_support,
     tandem_outbox,
+    thesis,
 )
 from app.models.base import Base
 
@@ -43,8 +44,12 @@ def run_migrations_offline() -> None:
 
 
 def include_name(name, type_, parent_names):  # type: ignore[no-untyped-def]
-    """Сравнивать только схему, которой управляют миграции ЛКС."""
-    return type_ != "schema" or name == Base.metadata.schema
+    """Сравнивать схему ЛКС и только принадлежащие ей таблицы в app."""
+    if type_ == "schema":
+        return name in {Base.metadata.schema, "app"}
+    if type_ == "table" and parent_names.get("schema_name") == "app":
+        return name in {"thesis_work", "thesis_version", "thesis_review"}
+    return True
 
 
 def do_run_migrations(connection) -> None:  # type: ignore[no-untyped-def]
