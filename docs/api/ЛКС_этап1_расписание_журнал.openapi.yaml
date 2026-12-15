@@ -313,6 +313,185 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/student-requests/{request_id}/transition:
+    post:
+      tags:
+      - Student requests
+      summary: Transition
+      description: Перевести заявку в следующее состояние обработки.
+      operationId: transition_api_v1_student_requests__request_id__transition_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransitionRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestResponse'
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/student-requests/{request_id}/attachments:
+    post:
+      tags:
+      - Student requests
+      summary: Upload Result
+      description: Сохранить PDF результата в закрытом хранилище для обработки заявки.
+      operationId: upload_result_api_v1_student_requests__request_id__attachments_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                title: Response Upload Result Api V1 Student Requests  Request Id  Attachments Post
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      requestBody:
+        required: true
+        content:
+          application/pdf:
+            schema:
+              type: string
+              format: binary
+    get:
+      tags:
+      - Student requests
+      summary: List Results
+      description: Перечислить готовые документы доступной заявки.
+      operationId: list_results_api_v1_student_requests__request_id__attachments_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties:
+                    type: string
+                title: Response List Results Api V1 Student Requests  Request Id  Attachments Get
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/student-requests/{request_id}/attachments/{attachment_id}:
+    get:
+      tags:
+      - Student requests
+      summary: Download Result
+      description: Выдать сохранённый результат после актуальной проверки прав.
+      operationId: download_result_api_v1_student_requests__request_id__attachments__attachment_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      - name: attachment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Attachment Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/student-requests/{request_id}/edo:
+    post:
+      tags:
+      - Student requests
+      summary: Edo Stub
+      description: Проверить доступ к заглушке ЭДО без реальной отправки.
+      operationId: edo_stub_api_v1_student_requests__request_id__edo_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                title: Response Edo Stub Api V1 Student Requests  Request Id  Edo Post
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/grading-scales:
     get:
       tags:
@@ -4275,6 +4454,76 @@ components:
           schema: {$ref: "#/components/schemas/Problem"}
 
   schemas:
+    RequestCreate:
+      properties:
+        template_id:
+          type: string
+          format: uuid
+          title: Template Id
+        answers:
+          additionalProperties: true
+          type: object
+          title: Answers
+      additionalProperties: false
+      type: object
+      required:
+      - template_id
+      title: RequestCreate
+      description: Исходные поля черновика без клиентской области или владельца.
+    RequestResponse:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        template_id:
+          type: string
+          format: uuid
+          title: Template Id
+        student_id:
+          type: string
+          format: uuid
+          title: Student Id
+        status:
+          $ref: '#/components/schemas/RequestStatus'
+        template_snapshot:
+          additionalProperties: true
+          type: object
+          title: Template Snapshot
+        answers:
+          additionalProperties: true
+          type: object
+          title: Answers
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        updated_at:
+          type: string
+          format: date-time
+          title: Updated At
+      type: object
+      required:
+      - id
+      - template_id
+      - student_id
+      - status
+      - template_snapshot
+      - answers
+      - created_at
+      - updated_at
+      title: RequestResponse
+      description: Доступная пользователю заявка.
+    RequestStatus:
+      type: string
+      enum:
+      - draft
+      - accepted
+      - in_progress
+      - ready
+      - issued
+      title: RequestStatus
+      description: Состояния заявки от черновика до выдачи результата.
     RetakeState:
       type: string
       enum:
