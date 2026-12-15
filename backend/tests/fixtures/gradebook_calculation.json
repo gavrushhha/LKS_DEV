@@ -1,0 +1,320 @@
+{
+  "rules": {
+    "weighted": {
+      "script_hash": "62edfa800049d9a42cc5b6ca9d32938b",
+      "source_journal_id": "1",
+      "source_journal_guid": "00000000-0000-0000-0000-000000000001",
+      "source_period_id": "2",
+      "source_period_guid": "00000000-0000-0000-0000-000000000002",
+      "source_registry_part_guid": "00000000-0000-0000-0000-000000000003",
+      "source_registry_guid": "00000000-0000-0000-0000-000000000004",
+      "source_orgunit_id": "3",
+      "source_settings_id": "4",
+      "orgunit_path": [
+        "3"
+      ],
+      "grade_scale": "SCALE_5",
+      "coefficients": {
+        "answer_weight": 15,
+        "attendance_weight": 10,
+        "control_action_weight": 60
+      },
+      "events": []
+    },
+    "weighted_pass": {
+      "script_hash": "62edfa800049d9a42cc5b6ca9d32938b",
+      "source_journal_id": "1",
+      "source_journal_guid": "00000000-0000-0000-0000-000000000001",
+      "source_period_id": "2",
+      "source_period_guid": "00000000-0000-0000-0000-000000000002",
+      "source_registry_part_guid": "00000000-0000-0000-0000-000000000003",
+      "source_registry_guid": "00000000-0000-0000-0000-000000000004",
+      "source_orgunit_id": "3",
+      "source_settings_id": "4",
+      "orgunit_path": [
+        "3"
+      ],
+      "grade_scale": "SCALE_2",
+      "coefficients": {
+        "answer_weight": 15,
+        "attendance_weight": 10,
+        "control_action_weight": 60
+      },
+      "events": []
+    },
+    "weighted_zero": {
+      "script_hash": "62edfa800049d9a42cc5b6ca9d32938b",
+      "source_journal_id": "1",
+      "source_journal_guid": "00000000-0000-0000-0000-000000000001",
+      "source_period_id": "2",
+      "source_period_guid": "00000000-0000-0000-0000-000000000002",
+      "source_registry_part_guid": "00000000-0000-0000-0000-000000000003",
+      "source_registry_guid": "00000000-0000-0000-0000-000000000004",
+      "source_orgunit_id": "3",
+      "source_settings_id": "4",
+      "orgunit_path": [
+        "3"
+      ],
+      "grade_scale": "SCALE_5",
+      "coefficients": {
+        "answer_weight": 0,
+        "attendance_weight": 0,
+        "control_action_weight": 0
+      },
+      "events": []
+    },
+    "average": {
+      "script_hash": "6efba394dae624a91f4c61c02400f5d0",
+      "source_journal_id": "1",
+      "source_journal_guid": "00000000-0000-0000-0000-000000000001",
+      "source_period_id": "2",
+      "source_period_guid": "00000000-0000-0000-0000-000000000002",
+      "source_registry_part_guid": "00000000-0000-0000-0000-000000000003",
+      "source_registry_guid": "00000000-0000-0000-0000-000000000004",
+      "source_orgunit_id": "3",
+      "source_settings_id": "4",
+      "orgunit_path": [
+        "3"
+      ],
+      "grade_scale": "SCALE_5",
+      "coefficients": {
+        "answer_weight": 15,
+        "attendance_weight": 10,
+        "control_action_weight": 60
+      },
+      "events": []
+    },
+    "average_pass": {
+      "script_hash": "6efba394dae624a91f4c61c02400f5d0",
+      "source_journal_id": "1",
+      "source_journal_guid": "00000000-0000-0000-0000-000000000001",
+      "source_period_id": "2",
+      "source_period_guid": "00000000-0000-0000-0000-000000000002",
+      "source_registry_part_guid": "00000000-0000-0000-0000-000000000003",
+      "source_registry_guid": "00000000-0000-0000-0000-000000000004",
+      "source_orgunit_id": "3",
+      "source_settings_id": "4",
+      "orgunit_path": [
+        "3"
+      ],
+      "grade_scale": "SCALE_2",
+      "coefficients": {
+        "answer_weight": 15,
+        "attendance_weight": 10,
+        "control_action_weight": 60
+      },
+      "events": []
+    }
+  },
+  "cases": [
+    {
+      "id": "weighted_ordinary",
+      "rules": "weighted",
+      "statement_kind": "ordinary",
+      "marks": [{"event_id": "1", "module_id": "m", "kind": "action", "grade": 8, "weight": 15, "absent": false}, {"event_id": "2", "module_id": "m", "kind": "load", "grade": 10, "absent": false}],
+      "final_points": 10,
+      "expected_current": 3.7,
+      "expected_rating": 10,
+      "publication_state": "published",
+      "source_result": {"value": "5", "positive": true, "date": "2026-12-12"}
+    },
+    {
+      "id": "weighted_individual",
+      "rules": "weighted",
+      "statement_kind": "individual",
+      "marks": [{"event_id": "1", "module_id": "m", "kind": "action", "grade": 8, "weight": 15, "absent": false}, {"event_id": "2", "module_id": "m", "kind": "load", "grade": 10, "absent": false}],
+      "final_points": 8,
+      "expected_current": 3.7,
+      "expected_rating": 9,
+      "publication_state": "published",
+      "source_result": {"value": "5", "positive": true, "date": "2026-12-12"}
+    },
+    {
+      "id": "weighted_exam_sheet",
+      "rules": "weighted",
+      "statement_kind": "exam_sheet",
+      "marks": [{"event_id": "1", "module_id": "m", "kind": "action", "grade": 8, "weight": 15, "absent": false}, {"event_id": "2", "module_id": "m", "kind": "load", "grade": 10, "absent": false}],
+      "final_points": 0,
+      "expected_current": 3.7,
+      "expected_rating": 4,
+      "publication_state": "published",
+      "source_result": {"value": "3", "positive": true, "date": "2026-12-12"}
+    },
+    {
+      "id": "weighted_ppa1",
+      "rules": "weighted",
+      "statement_kind": "ppa1",
+      "marks": [{"event_id": "1", "module_id": "m", "kind": "action", "grade": 8, "weight": 15, "absent": false}, {"event_id": "2", "module_id": "m", "kind": "load", "grade": 10, "absent": false}],
+      "final_points": 2,
+      "expected_current": 3.7,
+      "expected_rating": 5,
+      "publication_state": "published",
+      "source_result": {"value": "3", "positive": true, "date": "2026-12-12"}
+    },
+    {
+      "id": "weighted_ppa2",
+      "rules": "weighted",
+      "statement_kind": "ppa2",
+      "marks": [{"event_id": "1", "module_id": "m", "kind": "action", "grade": 8, "weight": 15, "absent": false}, {"event_id": "2", "module_id": "m", "kind": "load", "grade": 10, "absent": false}],
+      "final_points": 6,
+      "expected_current": 3.7,
+      "expected_rating": 4,
+      "publication_state": "published",
+      "source_result": {"value": "3", "positive": true, "date": "2026-12-12"}
+    },
+    {
+      "id": "weighted_academic_difference",
+      "rules": "weighted",
+      "statement_kind": "academic_difference",
+      "marks": [{"event_id": "1", "module_id": "m", "kind": "action", "grade": 8, "weight": 15, "absent": false}, {"event_id": "2", "module_id": "m", "kind": "load", "grade": 10, "absent": false}],
+      "final_points": 4,
+      "expected_current": 3.7,
+      "expected_rating": 2,
+      "publication_state": "published",
+      "source_result": {"value": "2", "positive": false, "date": "2026-12-12"}
+    },
+    {
+      "id": "weighted_pass_threshold",
+      "rules": "weighted_pass",
+      "statement_kind": "ordinary",
+      "marks": [{"event_id": "1", "module_id": "m", "kind": "action", "grade": 8, "weight": 15, "absent": false}, {"event_id": "2", "module_id": "m", "kind": "load", "grade": 10, "absent": false}],
+      "final_points": 2,
+      "expected_current": 3.7,
+      "expected_rating": 5,
+      "publication_state": "published",
+      "source_result": {"value": "Зачтено", "positive": true, "date": "2026-12-12"}
+    },
+    {
+      "id": "weighted_fail_threshold",
+      "rules": "weighted_pass",
+      "statement_kind": "ordinary",
+      "marks": [{"event_id": "1", "module_id": "m", "kind": "action", "grade": 8, "weight": 15, "absent": false}, {"event_id": "2", "module_id": "m", "kind": "load", "grade": 10, "absent": false}],
+      "final_points": 0,
+      "expected_current": 3.7,
+      "expected_rating": 4,
+      "publication_state": "published",
+      "source_result": {"value": "Не зачтено", "positive": false, "date": "2026-12-12"}
+    },
+    {
+      "id": "weighted_zero",
+      "rules": "weighted_zero",
+      "statement_kind": "ordinary",
+      "marks": [{"event_id": "1", "module_id": "m", "kind": "action", "grade": 10, "weight": 0}, {"event_id": "2", "module_id": "m", "kind": "load", "grade": 10, "absent": false}],
+      "final_points": 10,
+      "expected_current": 0,
+      "expected_rating": 0,
+      "publication_state": "published",
+      "source_result": {"value": "2", "positive": false, "date": "2026-12-12"}
+    },
+    {
+      "id": "weighted_rounding",
+      "rules": "weighted",
+      "statement_kind": "ordinary",
+      "marks": [{"event_id": "1", "module_id": "m", "kind": "action", "grade": 2.01, "weight": 50}],
+      "final_points": 5,
+      "expected_current": 1,
+      "expected_rating": 4,
+      "publication_state": "published",
+      "source_result": {"value": "3", "positive": true, "date": "2026-12-12"}
+    },
+    {
+      "id": "weighted_cap",
+      "rules": "weighted",
+      "statement_kind": "ordinary",
+      "marks": [{"event_id": "1", "module_id": "m", "kind": "action", "grade": 10, "weight": 150}],
+      "final_points": 10,
+      "expected_current": 10,
+      "expected_rating": 10,
+      "publication_state": "published",
+      "source_result": {"value": "5", "positive": true, "date": "2026-12-12"}
+    },
+    {
+      "id": "average_final",
+      "rules": "average",
+      "statement_kind": "ordinary",
+      "marks": [{"event_id": "1", "module_id": "m", "kind": "load", "grade": 2}, {"event_id": "2", "module_id": "m", "kind": "load", "grade": 4}, {"event_id": "3", "module_id": "m", "kind": "load", "grade": 5}],
+      "final_points": 4.5,
+      "expected_current": 3.6666666666666665,
+      "expected_rating": 4.5,
+      "publication_state": "published",
+      "source_result": {"value": "5", "positive": true, "date": "2026-12-12"}
+    },
+    {
+      "id": "average_fallback",
+      "rules": "average",
+      "statement_kind": "ordinary",
+      "marks": [{"event_id": "1", "module_id": "m", "kind": "load", "grade": 3}, {"event_id": "2", "module_id": "m", "kind": "load", "grade": 4}],
+      "final_points": null,
+      "expected_current": 3.5,
+      "expected_rating": 3.5,
+      "publication_state": "published",
+      "source_result": {"value": "4", "positive": true, "date": "2026-12-12"}
+    },
+    {
+      "id": "average_negative",
+      "rules": "average",
+      "statement_kind": "individual",
+      "marks": [{"event_id": "1", "module_id": "m", "kind": "load", "grade": 4}],
+      "final_points": 2.5,
+      "expected_current": 4,
+      "expected_rating": 2.5,
+      "publication_state": "published",
+      "source_result": {"value": "2", "positive": false, "date": "2026-12-12"}
+    },
+    {
+      "id": "average_pass",
+      "rules": "average_pass",
+      "statement_kind": "ordinary",
+      "marks": [{"event_id": "1", "module_id": "m", "kind": "load", "grade": 3}],
+      "final_points": null,
+      "expected_current": 3,
+      "expected_rating": 3,
+      "publication_state": "published",
+      "source_result": {"value": "Зачтено", "positive": true, "date": "2026-12-12"}
+    },
+    {
+      "id": "average_fail",
+      "rules": "average_pass",
+      "statement_kind": "ordinary",
+      "marks": [{"event_id": "1", "module_id": "m", "kind": "load", "grade": 2.5}],
+      "final_points": null,
+      "expected_current": 2.5,
+      "expected_rating": 2.5,
+      "publication_state": "published",
+      "source_result": {"value": "Не зачтено", "positive": false, "date": "2026-12-12"}
+    },
+    {
+      "id": "average_excluded_empty",
+      "rules": "average",
+      "statement_kind": "ppa2",
+      "marks": [{"event_id": "1", "module_id": "m", "kind": "load", "grade": 4}],
+      "final_points": null,
+      "expected_current": 4,
+      "expected_rating": null,
+      "publication_state": "pending",
+      "source_result": null
+    },
+    {
+      "id": "weighted_missing_final",
+      "rules": "weighted",
+      "statement_kind": "ordinary",
+      "marks": [{"event_id": "1", "module_id": "m", "kind": "action", "grade": 8, "weight": 15, "absent": false}, {"event_id": "2", "module_id": "m", "kind": "load", "grade": 10, "absent": false}],
+      "final_points": null,
+      "expected_current": 3.7,
+      "expected_rating": null,
+      "publication_state": "pending",
+      "source_result": null
+    },
+    {
+      "id": "weighted_correction",
+      "rules": "weighted",
+      "statement_kind": "ordinary",
+      "marks": [{"event_id": "1", "module_id": "m", "kind": "action", "grade": 8, "weight": 15, "absent": false}, {"event_id": "2", "module_id": "m", "kind": "load", "grade": 10, "absent": false}],
+      "final_points": 8,
+      "expected_current": 3.7,
+      "expected_rating": 9,
+      "publication_state": "correcting",
+      "source_result": null
+    }
+  ]
+}

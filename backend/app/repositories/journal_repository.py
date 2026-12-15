@@ -22,6 +22,7 @@ from app.domain.rules import (
     statement_is_locked,
     within_grade_edit_window,
 )
+from app.events.gradebook import mark_gradebook_updated
 from app.events.outbox import publish
 from app.events.types import GRADE_CREATED, GRADE_UPDATED, LESSON_CREATED
 from app.integrations.access import AccessClient
@@ -450,6 +451,7 @@ class JournalRepository:
                 "actor_id": str(actor_id),
             },
         )
+        await mark_gradebook_updated(self._session, (grade.student_id,), "journal_grade")
         await self._session.flush()
         return grade
 
@@ -518,6 +520,7 @@ class JournalRepository:
                 "actor_id": str(actor_id),
             },
         )
+        await mark_gradebook_updated(self._session, (grade.student_id,), "journal_grade")
         await self._session.flush()
 
     async def bulk_create_grades(
@@ -599,6 +602,7 @@ class JournalRepository:
             )
             grades = {(g.student_id, g.lesson_id, g.grade_type): g for g in existing_rows}
             result = BulkResult(errors=errors)
+            changed_students: set[UUID] = set()
             for index, item in items:
                 if item.student_id not in enrolled:
                     result.errors.append(
@@ -713,6 +717,7 @@ class JournalRepository:
                     )
                     result.applied += 1
                     result.updated += 1
+                    changed_students.add(item.student_id)
                     continue
                 grade_id = uuid4()
                 grade = Grade(
@@ -752,8 +757,10 @@ class JournalRepository:
                 grades[grade_key] = grade
                 result.applied += 1
                 result.created += 1
+                changed_students.add(item.student_id)
             result.errors.sort(key=lambda error: error.index)
             if record is not None:
                 record.result = result.model_dump(mode="json")
+            await mark_gradebook_updated(self._session, changed_students, "journal_grade")
             await self._session.flush()
             return result

@@ -27,6 +27,8 @@ class StubPrincipal(BaseModel):
     child_ids: tuple[UUID, ...] = ()
     child_group_ids: tuple[str, ...] = ()
     managed_group_ids: tuple[str, ...] = ()
+    gradebook_group_ids: tuple[str, ...] = ()
+    gradebook_offering_ids: tuple[UUID, ...] = ()
 
 
 class StubGrant(BaseModel):
@@ -34,7 +36,7 @@ class StubGrant(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
     user_id: UUID
-    resource: Literal["offering", "group", "grading_scale"]
+    resource: Literal["offering", "group", "grading_scale", "gradebook"]
     resource_id: str
     actions: tuple[
         Literal[
@@ -50,6 +52,7 @@ class StubGrant(BaseModel):
             "statement_submit",
             "statement_sign",
             "statement_close",
+            "retake_transition",
             "statement_return",
             "statement_annul",
             "statement_reopen",
@@ -106,6 +109,8 @@ class StubAccessProvider:
             schedule_child_ids=tuple(map(str, principal.child_ids)),
             journal_child_group_ids=principal.child_group_ids,
             managed_group_ids=principal.managed_group_ids,
+            gradebook_group_ids=principal.gradebook_group_ids,
+            gradebook_offering_ids=principal.gradebook_offering_ids,
         )
 
     async def has_access(self, user_id: str, resource: str, resource_id: str, action: str) -> bool:
