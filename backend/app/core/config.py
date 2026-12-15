@@ -61,6 +61,7 @@ class Settings(BaseSettings):
     access_base_url: str = ""
     access_stub_policy_file: str = ""
     files_base_url: str = ""
+    request_edo_enabled: bool = False
     statement_bindings_file: str | None = None
     statement_rating_bindings_file: str | None = None
     statement_pdf_font_path: str = ""
