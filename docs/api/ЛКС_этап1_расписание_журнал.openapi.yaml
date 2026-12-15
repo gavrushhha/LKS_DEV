@@ -68,6 +68,251 @@ security:
   - bearerAuth: []
 
 paths:
+  /api/v1/request-templates:
+    get:
+      tags:
+      - Student requests
+      summary: Templates
+      description: Получить активные шаблоны, доступные студенту.
+      operationId: templates_api_v1_request_templates_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/TemplateResponse'
+                type: array
+                title: Response Templates Api V1 Request Templates Get
+      security:
+      - bearerAuth: []
+  /api/v1/student-requests:
+    get:
+      tags:
+      - Student requests
+      summary: Own Requests
+      description: Получить собственные заявки с повторной проверкой доступа.
+      operationId: own_requests_api_v1_student_requests_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/RequestResponse'
+                type: array
+                title: Response Own Requests Api V1 Student Requests Get
+      security:
+      - bearerAuth: []
+    post:
+      tags:
+      - Student requests
+      summary: Create
+      description: Создать личный черновик по разрешённому шаблону.
+      operationId: create_api_v1_student_requests_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RequestCreate'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestResponse'
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
+  /api/v1/certificates/study:
+    post:
+      tags:
+      - Student requests
+      summary: Create Study
+      description: Создать черновик справки на общем движке заявок.
+      operationId: create_study_api_v1_certificates_study_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StudyCertificateCreate'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestResponse'
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
+  /api/v1/student-requests/queue:
+    get:
+      tags:
+      - Student requests
+      summary: Queue
+      description: Получить очередь только после серверной проверки указанной области.
+      operationId: queue_api_v1_student_requests_queue_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: scope_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Scope Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RequestResponse'
+                title: Response Queue Api V1 Student Requests Queue Get
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/student-requests/{request_id}:
+    get:
+      tags:
+      - Student requests
+      summary: Get Request
+      description: Получить заявку после проверки владельца или области сотрудника.
+      operationId: get_request_api_v1_student_requests__request_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestResponse'
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    patch:
+      tags:
+      - Student requests
+      summary: Update
+      description: Заменить ответы собственного черновика.
+      operationId: update_api_v1_student_requests__request_id__patch
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RequestUpdate'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestResponse'
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    delete:
+      tags:
+      - Student requests
+      summary: Delete
+      description: Удалить только собственный черновик.
+      operationId: delete_api_v1_student_requests__request_id__delete
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      responses:
+        '204':
+          description: Successful Response
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/student-requests/{request_id}/submit:
+    post:
+      tags:
+      - Student requests
+      summary: Submit
+      description: Отправить заполненную заявку на обработку.
+      operationId: submit_api_v1_student_requests__request_id__submit_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestResponse'
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/grading-scales:
     get:
       tags:
