@@ -299,6 +299,13 @@ async def _request_id_middleware(request: Request, call_next: RequestResponseEnd
         response.headers["X-Request-ID"] = request_id
         route = request.scope.get("route")
         path = getattr(route, "path", "")
+        # Новые версии FastAPI могут возвращать исходный маршрут без префикса включающего router.
+        if (
+            path.startswith("/")
+            and not path.startswith("/api/v1/")
+            and request.url.path.startswith("/api/v1/")
+        ):
+            path = "/api/v1" + path
         observe_http(
             path,
             request.method,
