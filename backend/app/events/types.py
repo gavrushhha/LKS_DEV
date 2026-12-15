@@ -9,6 +9,8 @@ STATEMENT_FORMED = "statement.formed"
 STATEMENT_CLOSED = "statement.closed"
 SCHEDULE_SYNC_COMPLETED = "schedule.sync.completed"
 SCHEDULE_SOURCE_DEGRADED = "schedule.source.degraded"
+REQUEST_SUBMITTED = "request.submitted"
+REQUEST_STATUS_CHANGED = "request.status_changed"
 
 ALL_EVENTS = (
     LESSON_CREATED,
@@ -20,4 +22,6 @@ ALL_EVENTS = (
     STATEMENT_CLOSED,
     SCHEDULE_SYNC_COMPLETED,
     SCHEDULE_SOURCE_DEGRADED,
+    REQUEST_SUBMITTED,
+    REQUEST_STATUS_CHANGED,
 )
