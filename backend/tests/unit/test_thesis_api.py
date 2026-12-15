@@ -249,7 +249,10 @@ async def test_review_rework_approval_and_admission(monkeypatch):
         assert (await client.post(f"{base}/admission:revoke")).status_code == 403
         current[0] = User(id=str(uuid4()), login="admin", roles=("admin",))
         revoked = await client.post(f"{base}/admission:revoke")
-        assert revoked.status_code == 200 and revoked.json()["status"] == "approved"
+        assert revoked.status_code == 200 and revoked.json()["status"] == "rework"
+        current[0] = User(id=str(student), login="student", roles=("student",))
+        assert (await client.post(f"{base}/submit")).status_code == 422
+        assert (await client.post(f"{base}/versions")).status_code == 201
     session.close()
     engine.dispose()
 
@@ -353,7 +356,57 @@ async def test_unsubmitted_version_cannot_be_reviewed(monkeypatch):
         assert (await client.post(f"{base}/versions/{second}/reviews", json=payload)).status_code == 422
         current[0] = User(id=str(student), login="student", roles=("student",))
         assert (await client.post(f"{base}/submit")).status_code == 200
-        current[0] = User(id=str(teacher), login="teacher", roles=("teacher",))
+        current[0] = User(id=str(teacher), login="admin", roles=("admin",))
         assert (await client.post(f"{base}/versions/{second}/reviews", json=payload)).status_code == 201
+    session.close()
+    engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_list_skips_inaccessible_batches_and_filters_student():
+    """Найти свои записи за пределами первой сотни, не раскрывая чужие."""
+    engine = create_engine(
+        "sqlite://",
+        poolclass=StaticPool,
+        execution_options={"schema_translate_map": {"app": None, "education": None}},
+    )
+    ThesisWork.__table__.create(engine)
+    session = Session(engine, expire_on_commit=False)
+    student, other, teacher = uuid4(), uuid4(), uuid4()
+    for number in range(1, 106):
+        session.add(
+            ThesisWork(
+                id=UUID(int=number),
+                type="course",
+                student_id=student if number in {102, 104} else other,
+                supervisor_id=teacher,
+                status="draft" if number != 104 else "approved",
+            )
+        )
+    session.commit()
+
+    class StudentAccess:
+        async def has_access(self, user_id, resource, resource_id, action):
+            return resource == "student" and resource_id == str(student) and action == "thesis_create"
+
+    app = FastAPI()
+    register_exception_handlers(app)
+    app.include_router(theses.router, prefix="/api/v1")
+    app.dependency_overrides[get_current_user] = lambda: User(
+        id=str(student), login="student", roles=("student",)
+    )
+    app.dependency_overrides[get_access_client] = lambda: StudentAccess()
+    app.dependency_overrides[get_lks_session] = lambda: AsyncSessionAdapter(session)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        first = await client.get("/api/v1/theses", params={"role": "student", "limit": 1})
+        assert [x["id"] for x in first.json()["items"]] == [str(UUID(int=102))]
+        assert first.json()["next_cursor"] == str(UUID(int=102))
+        second = await client.get(
+            "/api/v1/theses", params={"role": "student", "limit": 1, "cursor": first.json()["next_cursor"]}
+        )
+        assert [x["id"] for x in second.json()["items"]] == [str(UUID(int=104))]
+        assert second.json()["next_cursor"] is None
+        approved = await client.get("/api/v1/theses", params={"role": "student", "status": "approved"})
+        assert [x["id"] for x in approved.json()["items"]] == [str(UUID(int=104))]
     session.close()
     engine.dispose()

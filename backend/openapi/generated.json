@@ -6192,7 +6192,7 @@
           "Theses"
         ],
         "summary": "Create Review",
-        "description": "Сохранить рецензию назначенного руководителя или рецензента.",
+        "description": "Сохранить рецензию уполномоченного руководителя, рецензента или администратора.",
         "operationId": "create_review_api_v1_theses__work_id__versions__version_id__reviews_post",
         "security": [
           {

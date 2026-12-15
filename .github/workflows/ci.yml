@@ -123,6 +123,13 @@ jobs:
       LKS_T91_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_journal_test
       LKS_M3_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_journal_test
       LKS_STATEMENTS_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_statements_test
+      LKS_T21_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_t21_test
+      LKS_OUTBOX_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_outbox_test
+      LKS_T21_RABBITMQ_TEST_DSN: amqp://lks:lks@localhost:5672/lks_t21_test
+      LKS_T21_S3_TEST_ENDPOINT: http://127.0.0.1:9000
+      LKS_T21_S3_TEST_BUCKET: lks-thesis-test
+      LKS_T21_S3_TEST_ACCESS_KEY: lksminio
+      LKS_T21_S3_TEST_SECRET_KEY: lksminio-test-pass
     defaults:
       run:
         working-directory: backend
@@ -153,6 +160,8 @@ jobs:
                   await connection.execute("CREATE DATABASE lks_t8_test")
                   await connection.execute("CREATE DATABASE lks_journal_test")
                   await connection.execute("CREATE DATABASE lks_statements_test")
+                  await connection.execute("CREATE DATABASE lks_t21_test")
+                  await connection.execute("CREATE DATABASE lks_outbox_test")
               finally:
                   await connection.close()
 
@@ -164,6 +173,55 @@ jobs:
         run: LKS_DB_DSN="$LKS_T91_TEST_DSN" python -m alembic upgrade head
       - name: Migrate dedicated statements test database
         run: LKS_DB_DSN="$LKS_STATEMENTS_TEST_DSN" python -m alembic upgrade head
+      - name: Prepare thesis integration services
+        run: |
+          LKS_DB_DSN="$LKS_OUTBOX_TEST_DSN" python -m alembic upgrade head
+          docker exec "${{ job.services.rabbitmq.id }}" rabbitmqctl add_vhost lks_t21_test
+          docker exec "${{ job.services.rabbitmq.id }}" rabbitmqctl set_permissions -p lks_t21_test lks '.*' '.*' '.*'
+          docker run -d --name lks-t21-minio -p 9000:9000 \
+            -e MINIO_ROOT_USER="$LKS_T21_S3_TEST_ACCESS_KEY" \
+            -e MINIO_ROOT_PASSWORD="$LKS_T21_S3_TEST_SECRET_KEY" \
+            minio/minio:RELEASE.2025-04-22T22-12-26Z server /data
+          python - <<'PY'
+          import os
+          import time
+          import boto3
+          from botocore.config import Config
+
+          client = boto3.client(
+              "s3", endpoint_url=os.environ["LKS_T21_S3_TEST_ENDPOINT"],
+              aws_access_key_id=os.environ["LKS_T21_S3_TEST_ACCESS_KEY"],
+              aws_secret_access_key=os.environ["LKS_T21_S3_TEST_SECRET_KEY"],
+              config=Config(connect_timeout=1, read_timeout=1, retries={"max_attempts": 0}),
+          )
+          for attempt in range(60):
+              try:
+                  client.create_bucket(Bucket=os.environ["LKS_T21_S3_TEST_BUCKET"])
+                  break
+              except Exception:
+                  if attempt == 59:
+                      raise
+                  time.sleep(1)
+          client.close()
+          PY
+      - name: Thesis integration scenarios without skips
+        run: |
+          python -m pytest -o addopts='' -q \
+            tests/integration/test_thesis_migration_postgres.py \
+            tests/integration/test_thesis_concurrency_postgres.py \
+            tests/integration/test_thesis_rabbitmq.py \
+            tests/integration/test_thesis_s3_integration.py --junitxml=thesis-integration.xml
+          python - <<'PY'
+          from xml.etree import ElementTree
+
+          report = ElementTree.parse("thesis-integration.xml").getroot()
+          suites = [report] if report.tag == "testsuite" else list(report.findall("testsuite"))
+          tests = sum(int(suite.attrib.get("tests", "0")) for suite in suites)
+          skipped = sum(int(suite.attrib.get("skipped", "0")) for suite in suites)
+          if tests != 4 or skipped:
+              raise SystemExit("Интеграционные проверки работ должны пройти без пропусков")
+          print(f"Интеграционные проверки работ: {tests}, пропущено: {skipped}")
+          PY
       - name: Statements PostgreSQL scenarios without skips
         run: |
           python -m pytest -o addopts='' -q tests/integration/test_statements_postgres.py tests/integration/test_statement_t11_postgres.py tests/integration/test_statement_workflow_postgres.py --junitxml=statement-postgres.xml

@@ -453,8 +453,8 @@ async def create_review(
     access: AccessClientDep,
     session: LksSessionDep,
 ) -> ReviewResult:
-    """Сохранить рецензию назначенного руководителя или рецензента."""
-    if not set(user.roles) & {"teacher", "reviewer"}:
+    """Сохранить рецензию уполномоченного руководителя, рецензента или администратора."""
+    if not set(user.roles) & {"teacher", "reviewer", "admin"}:
         raise ApiError(403, "insufficient_scope", "Недостаточно прав")
     work = await _locked_work(work_id, session)
     await _check(user, access, "thesis_work", work_id, "thesis_review")
@@ -560,7 +560,7 @@ async def revoke_admission(
     if work.status != "admitted":
         raise ApiError(422, "thesis_invalid_status", "У работы нет действующего допуска")
     old = work.status
-    work.status = "approved"
+    work.status = "rework"
     work.admitted_at = None
     _audit(session, work, user, "revoke_admission", old)
     await session.commit()
