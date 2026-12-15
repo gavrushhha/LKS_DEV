@@ -8,8 +8,8 @@ from uuid import UUID, uuid4
 import boto3  # type: ignore[import-untyped]
 from botocore.config import Config  # type: ignore[import-untyped]
 from botocore.exceptions import BotoCoreError, ClientError  # type: ignore[import-untyped]
-from fastapi import APIRouter
-from pydantic import BaseModel, ConfigDict
+from fastapi import APIRouter, Query
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
 from app.core.access_deps import AccessClientDep
@@ -17,7 +17,10 @@ from app.core.config import settings
 from app.core.deps import CurrentUser
 from app.core.errors import PROBLEM_CONTENT_TYPE, ApiError
 from app.core.lks_db import LksSessionDep
-from app.models.thesis import ThesisVersion, ThesisWork
+from app.events.outbox import publish
+from app.events.types import THESIS_ADMITTED, THESIS_REVIEWED, THESIS_SUBMITTED
+from app.models.journal import AuditRecord
+from app.models.thesis import ThesisReview, ThesisVersion, ThesisWork
 
 _ERRORS: dict[int | str, dict[str, Any]] = {
     code: {
@@ -49,6 +52,26 @@ class WorkResult(WorkCreate):
     """Созданная работа."""
 
     id: UUID
+    status: str
+    admitted_at: datetime | None = None
+
+
+class ReviewCreate(BaseModel):
+    """Решение по загруженной версии."""
+
+    model_config = ConfigDict(extra="forbid")
+    body: str = Field(min_length=1, max_length=10000)
+    decision: Literal["approve", "rework", "reject"]
+
+
+class ReviewResult(BaseModel):
+    """Сохранённая рецензия и новое состояние работы."""
+
+    id: UUID
+    version_id: UUID
+    author_id: UUID
+    body: str
+    decision: str
     status: str
 
 
@@ -278,4 +301,274 @@ async def download_version(
         raise ApiError(404, "thesis_version_not_found", "Версия не найдена")
     return DownloadResult(
         download_url=await asyncio.to_thread(_sign, "get_object", version.file_id), expires_in=900
+    )
+
+
+class ThesisList(BaseModel):
+    """Страница доступных работ."""
+
+    items: list[WorkResult]
+    next_cursor: UUID | None
+
+
+@router.get("", response_model=ThesisList)
+async def list_works(
+    user: CurrentUser,
+    access: AccessClientDep,
+    session: LksSessionDep,
+    role: Literal["student", "supervisor"],
+    status: Literal[
+        "draft", "submitted", "in_review", "rework", "approved", "admitted", "defended", "rejected"
+    ]
+    | None = None,
+    limit: int = Query(default=20, ge=1, le=100),
+    cursor: UUID | None = None,
+) -> ThesisList:
+    """Получить страницу работ только в подтверждённой области доступа."""
+    if role == "student" and "student" not in user.roles:
+        raise ApiError(403, "insufficient_scope", "Недостаточно прав")
+    if role == "supervisor" and "teacher" not in user.roles and "admin" not in user.roles:
+        raise ApiError(403, "insufficient_scope", "Недостаточно прав")
+    found: list[ThesisWork] = []
+    scan = cursor
+    while len(found) <= limit:
+        query = select(ThesisWork).order_by(ThesisWork.id).limit(100)
+        if scan is not None:
+            query = query.where(ThesisWork.id > scan)
+        if status is not None:
+            query = query.where(ThesisWork.status == status)
+        batch = list((await session.scalars(query)).all())
+        if not batch:
+            break
+        for work in batch:
+            if role == "student":
+                allowed = await access.has_access(user.id, "student", str(work.student_id), "thesis_create")
+            else:
+                allowed = await access.has_access(user.id, "thesis_work", str(work.id), "read")
+            if allowed:
+                found.append(work)
+                if len(found) > limit:
+                    break
+        if len(found) > limit or len(batch) < 100:
+            break
+        scan = batch[-1].id
+    page = found[:limit]
+    items = [
+        WorkResult(
+            id=w.id,
+            type=w.type,
+            student_id=w.student_id,
+            supervisor_id=w.supervisor_id,
+            status=w.status,
+            admitted_at=w.admitted_at,
+        )
+        for w in page
+    ]
+    return ThesisList(items=items, next_cursor=page[-1].id if len(found) > limit else None)
+
+
+async def _locked_work(work_id: UUID, session: LksSessionDep) -> ThesisWork:
+    work = await session.scalar(select(ThesisWork).where(ThesisWork.id == work_id).with_for_update())
+    if work is None:
+        raise ApiError(404, "thesis_not_found", "Работа не найдена")
+    return work
+
+
+def _actor(user: CurrentUser) -> UUID:
+    try:
+        return UUID(user.id)
+    except ValueError as exc:
+        raise ApiError(
+            503, "authentication_unavailable", "Идентификатор пользователя не подтверждён"
+        ) from exc
+
+
+def _audit(session: LksSessionDep, work: ThesisWork, user: CurrentUser, action: str, old: str) -> None:
+    session.add(
+        AuditRecord(
+            id=uuid4(),
+            entity="thesis_work",
+            entity_id=work.id,
+            action=action,
+            actor_id=_actor(user),
+            before={"status": old},
+            after={"status": work.status},
+            created_at=datetime.now(UTC),
+        )
+    )
+
+
+@router.post("/{work_id}/submit", response_model=WorkResult)
+async def submit_work(
+    work_id: UUID, user: CurrentUser, access: AccessClientDep, session: LksSessionDep
+) -> WorkResult:
+    """Отправить последнюю загруженную версию на проверку."""
+    work = await _work(work_id, user, access, session, write=True)
+    if work.status not in {"draft", "rework", "approved", "submitted"}:
+        raise ApiError(422, "thesis_invalid_status", "Работу нельзя отправить в текущем статусе")
+    version = await session.scalar(
+        select(ThesisVersion)
+        .where(ThesisVersion.work_id == work_id, ThesisVersion.uploaded_at.is_not(None))
+        .order_by(ThesisVersion.n.desc())
+        .limit(1)
+    )
+    if version is None:
+        raise ApiError(422, "thesis_no_version", "Сначала загрузите версию работы")
+    if work.status == "submitted" and version.id == work.submitted_version_id:
+        raise ApiError(422, "thesis_new_version_required", "Для повторной отправки загрузите новую версию")
+    if work.status in {"rework", "approved"}:
+        last_reviewed = await session.scalar(
+            select(func.max(ThesisVersion.n))
+            .join(ThesisReview, ThesisReview.version_id == ThesisVersion.id)
+            .where(ThesisVersion.work_id == work_id)
+        )
+        if last_reviewed is None or version.n <= last_reviewed:
+            raise ApiError(
+                422, "thesis_new_version_required", "Для повторной отправки загрузите новую версию"
+            )
+    old = work.status
+    work.status = "submitted"
+    work.submitted_version_id = version.id
+    _audit(session, work, user, "submit", old)
+    await publish(
+        session, THESIS_SUBMITTED, str(work.id), {"work_id": str(work.id), "version_id": str(version.id)}
+    )
+    await session.commit()
+    return WorkResult(
+        id=work.id,
+        type=work.type,
+        student_id=work.student_id,
+        supervisor_id=work.supervisor_id,
+        status=work.status,
+        admitted_at=work.admitted_at,
+    )
+
+
+@router.post("/{work_id}/versions/{version_id}/reviews", response_model=ReviewResult, status_code=201)
+async def create_review(
+    work_id: UUID,
+    version_id: UUID,
+    payload: ReviewCreate,
+    user: CurrentUser,
+    access: AccessClientDep,
+    session: LksSessionDep,
+) -> ReviewResult:
+    """Сохранить рецензию назначенного руководителя или рецензента."""
+    if not set(user.roles) & {"teacher", "reviewer"}:
+        raise ApiError(403, "insufficient_scope", "Недостаточно прав")
+    work = await _locked_work(work_id, session)
+    await _check(user, access, "thesis_work", work_id, "thesis_review")
+    if work.status not in {"submitted", "in_review"}:
+        raise ApiError(422, "thesis_invalid_status", "Работа не находится на проверке")
+    version = await session.scalar(
+        select(ThesisVersion)
+        .where(ThesisVersion.work_id == work_id, ThesisVersion.uploaded_at.is_not(None))
+        .order_by(ThesisVersion.n.desc())
+        .limit(1)
+    )
+    if version is None or version.id != version_id or version.id != work.submitted_version_id:
+        raise ApiError(
+            422, "thesis_invalid_version", "Можно рецензировать только последнюю отправленную версию"
+        )
+    author = _actor(user)
+    review = ThesisReview(
+        id=uuid4(), version_id=version_id, author_id=author, body=payload.body, decision=payload.decision
+    )
+    old = work.status
+    work.status = {"approve": "approved", "rework": "rework", "reject": "rejected"}[payload.decision]
+    session.add(review)
+    _audit(session, work, user, "review", old)
+    await publish(
+        session,
+        THESIS_REVIEWED,
+        str(work.id),
+        {
+            "work_id": str(work.id),
+            "version_id": str(version.id),
+            "review_id": str(review.id),
+            "decision": payload.decision,
+        },
+    )
+    result = ReviewResult(
+        id=review.id,
+        version_id=version_id,
+        author_id=author,
+        body=payload.body,
+        decision=payload.decision,
+        status=work.status,
+    )
+    await session.commit()
+    return result
+
+
+@router.post("/{work_id}/admit", response_model=WorkResult)
+async def admit_work(
+    work_id: UUID, user: CurrentUser, access: AccessClientDep, session: LksSessionDep
+) -> WorkResult:
+    """Допустить согласованную работу и атомарно записать событие."""
+    if not set(user.roles) & {"teacher", "admin"}:
+        raise ApiError(403, "insufficient_scope", "Недостаточно прав")
+    work = await _locked_work(work_id, session)
+    await _check(user, access, "thesis_work", work_id, "thesis_admit")
+    if work.status != "approved":
+        raise ApiError(422, "thesis_invalid_status", "Допустить можно только согласованную работу")
+    latest = await session.scalar(
+        select(ThesisVersion)
+        .where(ThesisVersion.work_id == work_id, ThesisVersion.uploaded_at.is_not(None))
+        .order_by(ThesisVersion.n.desc())
+        .limit(1)
+    )
+    reviewed = await session.scalar(
+        select(ThesisReview)
+        .join(ThesisVersion, ThesisReview.version_id == ThesisVersion.id)
+        .where(ThesisVersion.work_id == work_id, ThesisReview.decision == "approve")
+        .order_by(ThesisVersion.n.desc())
+        .limit(1)
+    )
+    if latest is None or reviewed is None or reviewed.version_id != latest.id:
+        raise ApiError(422, "thesis_invalid_version", "Последняя версия работы не согласована")
+    old = work.status
+    work.status = "admitted"
+    work.admitted_at = datetime.now(UTC)
+    _audit(session, work, user, "admit", old)
+    await publish(
+        session,
+        THESIS_ADMITTED,
+        str(work.id),
+        {"work_id": str(work.id), "admitted_at": work.admitted_at.isoformat()},
+    )
+    await session.commit()
+    return WorkResult(
+        id=work.id,
+        type=work.type,
+        student_id=work.student_id,
+        supervisor_id=work.supervisor_id,
+        status=work.status,
+        admitted_at=work.admitted_at,
+    )
+
+
+@router.post("/{work_id}/admission:revoke", response_model=WorkResult)
+async def revoke_admission(
+    work_id: UUID, user: CurrentUser, access: AccessClientDep, session: LksSessionDep
+) -> WorkResult:
+    """Отменить допуск администратором с сохранением аудита."""
+    if "admin" not in user.roles:
+        raise ApiError(403, "insufficient_scope", "Недостаточно прав")
+    work = await _locked_work(work_id, session)
+    await _check(user, access, "thesis_work", work_id, "thesis_revoke_admission")
+    if work.status != "admitted":
+        raise ApiError(422, "thesis_invalid_status", "У работы нет действующего допуска")
+    old = work.status
+    work.status = "approved"
+    work.admitted_at = None
+    _audit(session, work, user, "revoke_admission", old)
+    await session.commit()
+    return WorkResult(
+        id=work.id,
+        type=work.type,
+        student_id=work.student_id,
+        supervisor_id=work.supervisor_id,
+        status=work.status,
+        admitted_at=work.admitted_at,
     )

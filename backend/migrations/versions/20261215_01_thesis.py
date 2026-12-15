@@ -20,6 +20,8 @@ def upgrade() -> None:
         sa.Column("student_id", sa.Uuid(), nullable=False),
         sa.Column("supervisor_id", sa.Uuid(), nullable=False),
         sa.Column("status", sa.String(16), nullable=False, server_default="draft"),
+        sa.Column("admitted_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("submitted_version_id", sa.Uuid(), nullable=True),
         sa.CheckConstraint("type IN ('course', 'vkr')", name="ck_thesis_work_type"),
         sa.CheckConstraint(
             "status IN ('draft', 'submitted', 'in_review', 'rework', 'approved', "
@@ -27,6 +29,10 @@ def upgrade() -> None:
             name="ck_thesis_work_status",
         ),
         schema="app",
+    )
+    op.create_index("ix_thesis_work_student_status", "thesis_work", ["student_id", "status"], schema="app")
+    op.create_index(
+        "ix_thesis_work_supervisor_status", "thesis_work", ["supervisor_id", "status"], schema="app"
     )
     op.create_table(
         "thesis_version",

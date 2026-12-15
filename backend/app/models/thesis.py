@@ -7,6 +7,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -23,6 +24,8 @@ class ThesisWork(Base):
 
     __tablename__ = "thesis_work"
     __table_args__ = (
+        Index("ix_thesis_work_student_status", "student_id", "status"),
+        Index("ix_thesis_work_supervisor_status", "supervisor_id", "status"),
         CheckConstraint("type IN ('course', 'vkr')", name="ck_thesis_work_type"),
         CheckConstraint(
             "status IN ('draft', 'submitted', 'in_review', 'rework', 'approved', "
@@ -37,6 +40,8 @@ class ThesisWork(Base):
     student_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     supervisor_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     status: Mapped[str] = mapped_column(String(16), default="draft", server_default="draft")
+    admitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    submitted_version_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
 
 
 class ThesisVersion(Base):

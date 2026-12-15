@@ -14,6 +14,8 @@ from app.core.access_deps import get_access_client
 from app.core.deps import User, get_current_user
 from app.core.errors import ApiError, register_exception_handlers
 from app.core.lks_db import get_lks_session
+from app.models.journal import AuditRecord
+from app.models.outbox import OutboxEvent
 from app.models.thesis import ThesisReview, ThesisVersion, ThesisWork
 
 
@@ -25,6 +27,9 @@ class AsyncSessionAdapter:
 
     def add(self, obj):
         self.session.add(obj)
+
+    def add_all(self, objects):
+        self.session.add_all(objects)
 
     async def scalar(self, query):
         return self.session.scalar(query)
@@ -53,10 +58,18 @@ class Access:
 async def test_thesis_flow_and_access(monkeypatch):
     """Проверить создание, историю, блокировку допуска и чужой доступ."""
     engine = create_engine(
-        "sqlite://", poolclass=StaticPool, execution_options={"schema_translate_map": {"app": None}}
+        "sqlite://",
+        poolclass=StaticPool,
+        execution_options={"schema_translate_map": {"app": None, "education": None}},
     )
     event.listen(engine, "connect", lambda conn, _: conn.execute("PRAGMA foreign_keys=ON"))
-    for table in (ThesisWork.__table__, ThesisVersion.__table__, ThesisReview.__table__):
+    for table in (
+        ThesisWork.__table__,
+        ThesisVersion.__table__,
+        ThesisReview.__table__,
+        AuditRecord.__table__,
+        OutboxEvent.__table__,
+    ):
         table.create(engine)
     session = Session(engine, expire_on_commit=False)
     owner, student, supervisor = uuid4(), uuid4(), uuid4()
@@ -140,3 +153,207 @@ def test_upload_signature_requires_conditional_header(monkeypatch):
     signed_url = theses._sign("put_object", uuid4())
     signed_headers = parse_qs(urlparse(signed_url).query)["X-Amz-SignedHeaders"][0]
     assert "if-none-match" in signed_headers.split(";")
+
+
+@pytest.mark.asyncio
+async def test_review_rework_approval_and_admission(monkeypatch):
+    """Проверить отказ без допуска, доработку, рецензию, аудит и событие."""
+    from sqlalchemy import select
+
+    engine = create_engine(
+        "sqlite://",
+        poolclass=StaticPool,
+        execution_options={"schema_translate_map": {"app": None, "education": None}},
+    )
+    for table in (
+        ThesisWork.__table__,
+        ThesisVersion.__table__,
+        ThesisReview.__table__,
+        AuditRecord.__table__,
+        OutboxEvent.__table__,
+    ):
+        table.create(engine)
+    session = Session(engine, expire_on_commit=False)
+    student, teacher = uuid4(), uuid4()
+    current = [User(id=str(student), login="student", roles=("student",))]
+    app = FastAPI()
+    register_exception_handlers(app)
+    app.include_router(theses.router, prefix="/api/v1")
+    app.dependency_overrides[get_current_user] = lambda: current[0]
+    app.dependency_overrides[get_access_client] = lambda: Access(UUID(current[0].id))
+    app.dependency_overrides[get_lks_session] = lambda: AsyncSessionAdapter(session)
+    monkeypatch.setattr(theses, "_sign", lambda method, file_id: "https://example.test")
+    monkeypatch.setattr(theses, "_confirm_object", lambda _: None)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        created = await client.post(
+            "/api/v1/theses",
+            json={"type": "course", "student_id": str(student), "supervisor_id": str(teacher)},
+        )
+        work_id = created.json()["id"]
+        base = f"/api/v1/theses/{work_id}"
+        first = (await client.post(f"{base}/versions")).json()["version"]["id"]
+        assert (await client.post(f"{base}/versions/{first}/confirm")).status_code == 200
+        assert (await client.post(f"{base}/submit")).status_code == 200
+        current[0] = User(id=str(teacher), login="teacher", roles=("teacher",))
+        assert (await client.post(f"{base}/admit")).status_code == 422
+        review = await client.post(
+            f"{base}/versions/{first}/reviews", json={"body": "Доработать", "decision": "rework"}
+        )
+        assert review.status_code == 201 and review.json()["status"] == "rework"
+        current[0] = User(id=str(student), login="student", roles=("student",))
+        assert (await client.post(f"{base}/submit")).status_code == 422
+        second = (await client.post(f"{base}/versions")).json()["version"]["id"]
+        assert (await client.post(f"{base}/versions/{second}/confirm")).status_code == 200
+        assert (await client.post(f"{base}/submit")).status_code == 200
+        current[0] = User(id=str(teacher), login="teacher", roles=("teacher",))
+        assert (
+            await client.post(f"{base}/versions/{first}/reviews", json={"body": "OK", "decision": "approve"})
+        ).status_code == 422
+        assert (
+            await client.post(f"{base}/versions/{second}/reviews", json={"body": "OK", "decision": "approve"})
+        ).status_code == 201
+        current[0] = User(id=str(student), login="student", roles=("student",))
+        assert (await client.post(f"{base}/submit")).status_code == 422
+        third = (await client.post(f"{base}/versions")).json()["version"]["id"]
+        assert (await client.post(f"{base}/versions/{third}/confirm")).status_code == 200
+        current[0] = User(id=str(teacher), login="teacher", roles=("teacher",))
+        assert (await client.post(f"{base}/admit")).status_code == 422
+        current[0] = User(id=str(student), login="student", roles=("student",))
+        assert (await client.post(f"{base}/submit")).status_code == 200
+        current[0] = User(id=str(teacher), login="teacher", roles=("teacher",))
+        assert (
+            await client.post(f"{base}/versions/{third}/reviews", json={"body": "OK", "decision": "approve"})
+        ).status_code == 201
+        result = await client.post(f"{base}/admit")
+        assert result.status_code == 200 and result.json()["admitted_at"] is not None
+        assert (await client.post(f"{base}/admit")).status_code == 422
+        events = session.scalars(select(OutboxEvent)).all()
+        assert [event.event_type for event in events] == [
+            "thesis.submitted",
+            "thesis.reviewed",
+            "thesis.submitted",
+            "thesis.reviewed",
+            "thesis.submitted",
+            "thesis.reviewed",
+            "thesis.admitted",
+        ]
+        import json
+
+        from app.events.relay import cloud_event
+
+        received = json.loads(cloud_event(events[0]))
+        assert received["type"] == "thesis.submitted"
+        assert received["data"]["work_id"] == work_id
+        assert received["data"]["version_id"] == first
+        assert len(session.scalars(select(AuditRecord)).all()) == 7
+        assert (await client.post(f"{base}/admission:revoke")).status_code == 403
+        current[0] = User(id=str(uuid4()), login="admin", roles=("admin",))
+        revoked = await client.post(f"{base}/admission:revoke")
+        assert revoked.status_code == 200 and revoked.json()["status"] == "approved"
+    session.close()
+    engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_list_scoped_and_paginated():
+    """Не выдавать чужие работы и не пропускать записи между страницами."""
+    engine = create_engine(
+        "sqlite://",
+        poolclass=StaticPool,
+        execution_options={"schema_translate_map": {"app": None, "education": None}},
+    )
+    for table in (ThesisWork.__table__, ThesisVersion.__table__, ThesisReview.__table__):
+        table.create(engine)
+    session = Session(engine, expire_on_commit=False)
+    teacher, owner, other = uuid4(), uuid4(), uuid4()
+    work_ids = [uuid4() for _ in range(4)]
+    for index, work_id in enumerate(work_ids):
+        session.add(
+            ThesisWork(
+                id=work_id,
+                type="course",
+                student_id=owner if index < 3 else other,
+                supervisor_id=teacher if index < 3 else uuid4(),
+                status="draft",
+            )
+        )
+    session.commit()
+
+    class ScopedAccess:
+        async def has_access(self, user_id, resource, resource_id, action):
+            return resource == "thesis_work" and resource_id in {str(x) for x in work_ids[:3]}
+
+    app = FastAPI()
+    register_exception_handlers(app)
+    app.include_router(theses.router, prefix="/api/v1")
+    app.dependency_overrides[get_current_user] = lambda: User(
+        id=str(teacher), login="teacher", roles=("teacher",)
+    )
+    app.dependency_overrides[get_access_client] = lambda: ScopedAccess()
+    app.dependency_overrides[get_lks_session] = lambda: AsyncSessionAdapter(session)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        first = await client.get("/api/v1/theses", params={"role": "supervisor", "limit": 2})
+        assert first.status_code == 200 and len(first.json()["items"]) == 2
+        cursor = first.json()["next_cursor"]
+        second = await client.get(
+            "/api/v1/theses", params={"role": "supervisor", "limit": 2, "cursor": cursor}
+        )
+        ids = {w["id"] for w in first.json()["items"] + second.json()["items"]}
+        assert ids == {str(w) for w in work_ids[:3]}
+        assert second.json()["next_cursor"] is None
+        assert (await client.get("/api/v1/theses", params={"role": "student"})).status_code == 403
+        assert (
+            await client.get("/api/v1/theses", params={"role": "supervisor", "status": "approved"})
+        ).json()["items"] == []
+    session.close()
+    engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_unsubmitted_version_cannot_be_reviewed(monkeypatch):
+    """Новая версия после отправки не становится отправленной автоматически."""
+    engine = create_engine(
+        "sqlite://",
+        poolclass=StaticPool,
+        execution_options={"schema_translate_map": {"app": None, "education": None}},
+    )
+    for table in (
+        ThesisWork.__table__,
+        ThesisVersion.__table__,
+        ThesisReview.__table__,
+        AuditRecord.__table__,
+        OutboxEvent.__table__,
+    ):
+        table.create(engine)
+    session = Session(engine, expire_on_commit=False)
+    student, teacher = uuid4(), uuid4()
+    current = [User(id=str(student), login="student", roles=("student",))]
+    app = FastAPI()
+    register_exception_handlers(app)
+    app.include_router(theses.router, prefix="/api/v1")
+    app.dependency_overrides[get_current_user] = lambda: current[0]
+    app.dependency_overrides[get_access_client] = lambda: Access(UUID(current[0].id))
+    app.dependency_overrides[get_lks_session] = lambda: AsyncSessionAdapter(session)
+    monkeypatch.setattr(theses, "_sign", lambda method, file_id: "https://example.test")
+    monkeypatch.setattr(theses, "_confirm_object", lambda _: None)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        created = await client.post(
+            "/api/v1/theses",
+            json={"type": "course", "student_id": str(student), "supervisor_id": str(teacher)},
+        )
+        base = f"/api/v1/theses/{created.json()['id']}"
+        first = (await client.post(f"{base}/versions")).json()["version"]["id"]
+        assert (await client.post(f"{base}/versions/{first}/confirm")).status_code == 200
+        assert (await client.post(f"{base}/submit")).status_code == 200
+        assert (await client.post(f"{base}/submit")).status_code == 422
+        second = (await client.post(f"{base}/versions")).json()["version"]["id"]
+        assert (await client.post(f"{base}/versions/{second}/confirm")).status_code == 200
+        current[0] = User(id=str(teacher), login="teacher", roles=("teacher",))
+        payload = {"body": "OK", "decision": "approve"}
+        assert (await client.post(f"{base}/versions/{second}/reviews", json=payload)).status_code == 422
+        current[0] = User(id=str(student), login="student", roles=("student",))
+        assert (await client.post(f"{base}/submit")).status_code == 200
+        current[0] = User(id=str(teacher), login="teacher", roles=("teacher",))
+        assert (await client.post(f"{base}/versions/{second}/reviews", json=payload)).status_code == 201
+    session.close()
+    engine.dispose()

@@ -50,6 +50,9 @@ class StubGrant(BaseModel):
     actions: tuple[
         Literal[
             "thesis_create",
+            "thesis_review",
+            "thesis_admit",
+            "thesis_revoke_admission",
             "read",
             "write",
             "assign",

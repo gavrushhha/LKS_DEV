@@ -3963,12 +3963,14 @@ paths:
       summary: Create Work
       description: Создать работу при подтверждённой принадлежности студента.
       operationId: create_work_api_v1_theses_post
+      security:
+      - bearerAuth: []
       requestBody:
+        required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/WorkCreate'
-        required: true
       responses:
         '201':
           description: Successful Response
@@ -4012,8 +4014,102 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+    get:
+      tags:
+      - Theses
+      summary: List Works
+      description: Получить страницу работ только в подтверждённой области доступа.
+      operationId: list_works_api_v1_theses_get
       security:
       - bearerAuth: []
+      parameters:
+      - name: role
+        in: query
+        required: true
+        schema:
+          enum:
+          - student
+          - supervisor
+          type: string
+          title: Role
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - draft
+            - submitted
+            - in_review
+            - rework
+            - approved
+            - admitted
+            - defended
+            - rejected
+            type: string
+          - type: 'null'
+          title: Status
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 20
+          title: Limit
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Cursor
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ThesisList'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Работа или версия не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или версия уже загружена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Некорректные данные или недопустимое состояние
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/theses/{work_id}/versions:
     post:
       tags:
@@ -4301,6 +4397,259 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DownloadResult'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Работа или версия не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или версия уже загружена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Некорректные данные или недопустимое состояние
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/theses/{work_id}/submit:
+    post:
+      tags:
+      - Theses
+      summary: Submit Work
+      description: Отправить последнюю загруженную версию на проверку.
+      operationId: submit_work_api_v1_theses__work_id__submit_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: work_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Work Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkResult'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Работа или версия не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или версия уже загружена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Некорректные данные или недопустимое состояние
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/theses/{work_id}/versions/{version_id}/reviews:
+    post:
+      tags:
+      - Theses
+      summary: Create Review
+      description: Сохранить рецензию назначенного руководителя или рецензента.
+      operationId: create_review_api_v1_theses__work_id__versions__version_id__reviews_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: work_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Work Id
+      - name: version_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Version Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewCreate'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewResult'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Работа или версия не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или версия уже загружена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Некорректные данные или недопустимое состояние
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/theses/{work_id}/admit:
+    post:
+      tags:
+      - Theses
+      summary: Admit Work
+      description: Допустить согласованную работу и атомарно записать событие.
+      operationId: admit_work_api_v1_theses__work_id__admit_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: work_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Work Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkResult'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Работа или версия не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или версия уже загружена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Некорректные данные или недопустимое состояние
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/theses/{work_id}/admission:revoke:
+    post:
+      tags:
+      - Theses
+      summary: Revoke Admission
+      description: Отменить допуск администратором с сохранением аудита.
+      operationId: revoke_admission_api_v1_theses__work_id__admission_revoke_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: work_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Work Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkResult'
         '401':
           description: Требуется аутентификация
           content:
@@ -7037,6 +7386,12 @@ components:
         status:
           type: string
           title: Status
+        admitted_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Admitted At
       additionalProperties: false
       type: object
       required:
@@ -7116,3 +7471,76 @@ components:
       - expires_in
       title: DownloadResult
       description: Временная ссылка на скачивание файла.
+    ReviewCreate:
+      properties:
+        body:
+          type: string
+          maxLength: 10000
+          minLength: 1
+          title: Body
+        decision:
+          type: string
+          enum:
+          - approve
+          - rework
+          - reject
+          title: Decision
+      additionalProperties: false
+      type: object
+      required:
+      - body
+      - decision
+      title: ReviewCreate
+      description: Решение по загруженной версии.
+    ReviewResult:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        version_id:
+          type: string
+          format: uuid
+          title: Version Id
+        author_id:
+          type: string
+          format: uuid
+          title: Author Id
+        body:
+          type: string
+          title: Body
+        decision:
+          type: string
+          title: Decision
+        status:
+          type: string
+          title: Status
+      type: object
+      required:
+      - id
+      - version_id
+      - author_id
+      - body
+      - decision
+      - status
+      title: ReviewResult
+      description: Сохранённая рецензия и новое состояние работы.
+    ThesisList:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/WorkResult'
+          type: array
+          title: Items
+        next_cursor:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Next Cursor
+      type: object
+      required:
+      - items
+      - next_cursor
+      title: ThesisList
+      description: Страница доступных работ.
