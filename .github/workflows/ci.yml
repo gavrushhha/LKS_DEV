@@ -181,7 +181,7 @@ jobs:
           docker run -d --name lks-t21-minio -p 9000:9000 \
             -e MINIO_ROOT_USER="$LKS_T21_S3_TEST_ACCESS_KEY" \
             -e MINIO_ROOT_PASSWORD="$LKS_T21_S3_TEST_SECRET_KEY" \
-            minio/minio:RELEASE.2025-04-22T22-12-26Z server /data
+            pgsty/silo:RELEASE.2026-11-12T00-00-00Z server /data
           python - <<'PY'
           import os
           import time
@@ -246,6 +246,7 @@ jobs:
       - name: Integration tests
         run: pytest -q -m integration -k "not test_bulk_500_p95" --ignore=tests/integration/test_statements_postgres.py --ignore=tests/integration/test_statement_t11_postgres.py --ignore=tests/integration/test_statement_workflow_postgres.py --ignore=tests/integration/test_gradebook_reconciliation_postgres.py
       - name: Gradebook API e2e without skips
+        id: gradebook_e2e
         run: |
           python -m pytest -o addopts='' -q -m e2e tests/integration/test_gradebook_api_e2e.py --junitxml=gradebook-e2e.xml
           python - <<'PY'
@@ -260,7 +261,7 @@ jobs:
           print(f"HTTP зачётки: {tests} сценариев, {skipped} пропусков")
           PY
       - name: Upload gradebook API acceptance
-        if: ${{ always() }}
+        if: ${{ always() && steps.gradebook_e2e.outcome != 'skipped' && steps.gradebook_e2e.outcome != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: gradebook-api-e2e

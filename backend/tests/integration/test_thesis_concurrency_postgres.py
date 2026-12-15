@@ -64,6 +64,8 @@ async def test_concurrent_admission_is_atomic():
                     submitted_version_id=version_id,
                 )
             )
+            # Без связи ORM порядок INSERT не гарантирован: работа должна существовать до версии.
+            await session.flush()
             session.add(
                 ThesisVersion(
                     id=version_id, work_id=work_id, n=1, file_id=uuid4(), uploaded_at=datetime.now(UTC)
