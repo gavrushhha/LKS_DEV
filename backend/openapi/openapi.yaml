@@ -4524,6 +4524,91 @@ components:
       - issued
       title: RequestStatus
       description: Состояния заявки от черновика до выдачи результата.
+    RequestUpdate:
+      properties:
+        answers:
+          additionalProperties: true
+          type: object
+          title: Answers
+      additionalProperties: false
+      type: object
+      required:
+      - answers
+      title: RequestUpdate
+      description: Новый набор ответов редактируемого черновика.
+    StudyCertificateCreate:
+      properties:
+        template_id:
+          type: string
+          format: uuid
+          title: Template Id
+        delivery:
+          type: string
+          enum:
+          - electronic
+          - paper
+          title: Delivery
+        pickup_location:
+          anyOf:
+          - type: string
+            maxLength: 255
+            minLength: 1
+          - type: 'null'
+          title: Pickup Location
+      additionalProperties: false
+      type: object
+      required:
+      - template_id
+      - delivery
+      title: StudyCertificateCreate
+      description: Параметры заявки на справку об обучении.
+    TemplateResponse:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        code:
+          type: string
+          title: Code
+        version:
+          type: integer
+          title: Version
+        title:
+          type: string
+          title: Title
+        kind:
+          type: string
+          title: Kind
+        fields:
+          additionalProperties: true
+          type: object
+          title: Fields
+      type: object
+      required:
+      - id
+      - code
+      - version
+      - title
+      - kind
+      - fields
+      title: TemplateResponse
+      description: Опубликованная версия шаблона.
+    TransitionRequest:
+      properties:
+        status:
+          type: string
+          enum:
+          - in_progress
+          - ready
+          - issued
+          title: Status
+      additionalProperties: false
+      type: object
+      required:
+      - status
+      title: TransitionRequest
+      description: Целевое состояние обработки.
     RetakeState:
       type: string
       enum:
