@@ -1,8 +1,11 @@
 """Проверки доступа и жизненный цикл студенческих заявок."""
 
 from datetime import UTC, datetime
+from io import BytesIO
 from typing import Any
 from uuid import UUID, uuid4
+
+from pypdf import PdfReader
 
 from app.core.deps import User
 from app.core.errors import ApiError
@@ -14,6 +17,16 @@ from app.models.student_requests import RequestTemplate, StudentRequest
 from app.repositories.student_requests import StudentRequestRepository
 
 STAFF = {"methodist", "deanery", "admin"}
+
+
+def validate_pdf(content: bytes) -> None:
+    """Проверить структуру PDF без сохранения содержимого в журнале."""
+    if not content.startswith(b"%PDF-"):
+        raise ApiError(422, "invalid_file", "Некорректный PDF")
+    try:
+        PdfReader(BytesIO(content), strict=True)
+    except Exception as exc:
+        raise ApiError(422, "invalid_file", "Некорректный PDF") from exc
 
 
 def student_id(user: User) -> UUID:
@@ -81,10 +94,10 @@ class StudentRequestService:
 
     async def create(self, user: User, template_id: UUID, answers: dict[str, Any]) -> StudentRequest:
         owner = student_id(user)
+        await self.authorize(user, "request_template", str(template_id), "read")
         template = await self.repo.template(template_id)
         if template is None:
             raise ApiError(404, "template_not_found", "Шаблон не найден")
-        await self.authorize(user, "request_template", str(template.id), "read")
         # Область не принимается от клиента: нужна единственная подтверждённая группа.
         groups = set(user.schedule_group_ids)
         if len(groups) != 1:
@@ -113,7 +126,7 @@ class StudentRequestService:
         item = await self.repo.request(request_id, lock=lock)
         if item is None:
             raise ApiError(404, "request_not_found", "Заявка не найдена")
-        owner = "student" in user.roles and user.id == str(item.student_id)
+        owner = "student" in user.roles and student_id(user) == item.student_id
         if not owner and not (set(user.roles) & STAFF and item.status != RequestStatus.DRAFT):
             raise ApiError(403, "insufficient_scope", "Недостаточно прав")
         await self.authorize(user, "student_request", str(item.id) if owner else item.scope_id, "read")

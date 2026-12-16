@@ -1,10 +1,12 @@
 """HTTP-операции с шаблонами и студенческими заявками."""
 
+import asyncio
 from datetime import UTC, datetime
-from typing import cast
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Request, Response
+from sqlalchemy.exc import IntegrityError
 
 from app.core.config import settings
 from app.core.deps import CurrentUser
@@ -23,9 +25,33 @@ from app.schemas.student_requests import (
     TemplateResponse,
     TransitionRequest,
 )
-from app.services.student_requests import STAFF, student_id
+from app.services.student_requests import STAFF, student_id, validate_pdf
 
-router = APIRouter(tags=["Student requests"])
+_ERROR_DESCRIPTIONS = {
+    400: "Некорректные параметры запроса",
+    401: "Требуется аутентификация",
+    403: "Нет доступа",
+    404: "Ресурс не найден",
+    409: "Конфликт состояния",
+    413: "Файл превышает допустимый размер",
+    415: "Неподдерживаемый тип файла",
+    422: "Некорректные данные или файл",
+    503: "Обязательная зависимость недоступна",
+}
+
+
+def _errors(*codes: int) -> dict[int | str, dict[str, Any]]:
+    """Описать фактические ответы RFC 9457 для маршрута."""
+    return {
+        code: {
+            "description": _ERROR_DESCRIPTIONS[code],
+            "content": {"application/problem+json": {"schema": {"$ref": "#/components/schemas/Problem"}}},
+        }
+        for code in codes
+    }
+
+
+router = APIRouter(tags=["Student requests"], responses=_errors(400, 401, 403, 503))
 MAX_FILE_BYTES = 10 * 1024 * 1024
 logger = get_logger(__name__)
 
@@ -36,17 +62,21 @@ async def templates(user: CurrentUser, service: StudentRequestServiceDep) -> obj
     return await service.templates(user)
 
 
-@router.post("/student-requests", status_code=201, response_model=RequestResponse)
+@router.post("/student-requests", status_code=201, response_model=RequestResponse, responses=_errors(404))
 async def create(data: RequestCreate, user: CurrentUser, service: StudentRequestServiceDep) -> object:
     """Создать личный черновик по разрешённому шаблону."""
     return await service.create(user, data.template_id, data.answers)
 
 
-@router.post("/certificates/study", status_code=201, response_model=RequestResponse)
+@router.post(
+    "/certificates/study", status_code=201, response_model=RequestResponse, responses=_errors(404, 422)
+)
 async def create_study(
     data: StudyCertificateCreate, user: CurrentUser, service: StudentRequestServiceDep
 ) -> object:
     """Создать черновик справки на общем движке заявок."""
+    student_id(user)
+    await service.authorize(user, "request_template", str(data.template_id), "read")
     template = await service.repo.template(data.template_id)
     if template is None or template.kind != "study_certificate":
         raise ApiError(404, "template_not_found", "Шаблон справки не найден")
@@ -78,13 +108,13 @@ async def queue(scope_id: str, user: CurrentUser, service: StudentRequestService
     return await service.repo.scoped_requests(scope_id)
 
 
-@router.get("/student-requests/{request_id}", response_model=RequestResponse)
+@router.get("/student-requests/{request_id}", response_model=RequestResponse, responses=_errors(404))
 async def get_request(request_id: UUID, user: CurrentUser, service: StudentRequestServiceDep) -> object:
     """Получить заявку после проверки владельца или области сотрудника."""
     return await service.get(user, request_id)
 
 
-@router.patch("/student-requests/{request_id}", response_model=RequestResponse)
+@router.patch("/student-requests/{request_id}", response_model=RequestResponse, responses=_errors(404, 409))
 async def update(
     request_id: UUID, data: RequestUpdate, user: CurrentUser, service: StudentRequestServiceDep
 ) -> object:
@@ -101,7 +131,7 @@ async def update(
     return item
 
 
-@router.delete("/student-requests/{request_id}", status_code=204)
+@router.delete("/student-requests/{request_id}", status_code=204, responses=_errors(404, 409))
 async def delete(request_id: UUID, user: CurrentUser, service: StudentRequestServiceDep) -> Response:
     """Удалить только собственный черновик."""
     item = await service.get(user, request_id, lock=True)
@@ -115,13 +145,17 @@ async def delete(request_id: UUID, user: CurrentUser, service: StudentRequestSer
     return Response(status_code=204)
 
 
-@router.post("/student-requests/{request_id}/submit", response_model=RequestResponse)
+@router.post(
+    "/student-requests/{request_id}/submit", response_model=RequestResponse, responses=_errors(404, 409, 422)
+)
 async def submit(request_id: UUID, user: CurrentUser, service: StudentRequestServiceDep) -> object:
     """Отправить заполненную заявку на обработку."""
     return await service.change(user, await service.get(user, request_id, lock=True), RequestStatus.ACCEPTED)
 
 
-@router.post("/student-requests/{request_id}/transition", response_model=RequestResponse)
+@router.post(
+    "/student-requests/{request_id}/transition", response_model=RequestResponse, responses=_errors(404, 409)
+)
 async def transition(
     request_id: UUID, data: TransitionRequest, user: CurrentUser, service: StudentRequestServiceDep
 ) -> object:
@@ -132,6 +166,7 @@ async def transition(
 @router.post(
     "/student-requests/{request_id}/attachments",
     status_code=201,
+    responses=_errors(404, 409, 413, 415, 422),
     openapi_extra={
         "requestBody": {
             "required": True,
@@ -153,41 +188,61 @@ async def upload_result(
         raise ApiError(415, "unsupported_media_type", "Допускается только PDF")
     content = bytearray()
     async for chunk in request.stream():
-        content.extend(chunk)
-        if len(content) > MAX_FILE_BYTES:
+        if len(content) + len(chunk) > MAX_FILE_BYTES:
             raise ApiError(413, "file_too_large", "Файл превышает допустимый размер")
-    if not content.startswith(b"%PDF-"):
-        raise ApiError(422, "invalid_file", "Некорректный PDF")
+        content.extend(chunk)
+    await asyncio.to_thread(validate_pdf, bytes(content))
     storage = cast(StatementFiles | None, getattr(request.app.state, "statement_files", None))
     if storage is None:
         raise ApiError(503, "request_files_unavailable", "Хранилище файлов не настроено")
+    remove = getattr(storage, "delete", None)
+    if not callable(remove):
+        raise ApiError(503, "request_files_unavailable", "Очистка файлов не настроена")
     attachment_id = uuid4()
     key = f"student-requests/{request_id}/{attachment_id}.pdf"
-    await storage.put(key, bytes(content), "application/pdf")
-    service.repo.session.add(
-        RequestAttachment(
-            id=attachment_id,
-            request_id=request_id,
-            object_key=key,
-            filename="document.pdf",
-            media_type="application/pdf",
-            size=len(content),
-        )
-    )
+    commit_started = False
+    put_task = asyncio.create_task(storage.put(key, bytes(content), "application/pdf"))
     try:
+        await asyncio.shield(put_task)
+        service.repo.session.add(
+            RequestAttachment(
+                id=attachment_id,
+                request_id=request_id,
+                object_key=key,
+                filename="document.pdf",
+                media_type="application/pdf",
+                size=len(content),
+            )
+        )
+        commit_started = True
         await service.repo.session.commit()
-    except Exception:
-        remove = getattr(storage, "delete", None)
-        if callable(remove):
+    except (Exception, asyncio.CancelledError) as error:
+        if not put_task.done():
             try:
-                await remove(key)
+                await asyncio.shield(put_task)
+            except Exception as exc:
+                logger.warning("request_file_store_incomplete", error_type=type(exc).__name__)
+        cleanup_safe = not commit_started
+        if commit_started:
+            try:
+                await service.repo.session.rollback()
+                # Ошибка целостности подтверждает откат. При потере ответа commit
+                # результат может быть неизвестен даже после повторного чтения.
+                cleanup_safe = isinstance(error, IntegrityError) and not error.connection_invalidated
+            except Exception as exc:
+                logger.warning("request_file_rollback_failed", error_type=type(exc).__name__)
+            if not cleanup_safe:
+                logger.warning("request_file_commit_unknown", error_type=type(error).__name__)
+        if cleanup_safe:
+            try:
+                await asyncio.shield(remove(key))
             except Exception as exc:
                 logger.warning("request_file_cleanup_failed", error_type=type(exc).__name__)
         raise
     return {"id": str(attachment_id)}
 
 
-@router.get("/student-requests/{request_id}/attachments/{attachment_id}")
+@router.get("/student-requests/{request_id}/attachments/{attachment_id}", responses=_errors(404, 409))
 async def download_result(
     request_id: UUID,
     attachment_id: UUID,
@@ -215,7 +270,7 @@ async def download_result(
     )
 
 
-@router.get("/student-requests/{request_id}/attachments")
+@router.get("/student-requests/{request_id}/attachments", responses=_errors(404, 409))
 async def list_results(
     request_id: UUID,
     user: CurrentUser,
@@ -230,7 +285,7 @@ async def list_results(
     ]
 
 
-@router.post("/student-requests/{request_id}/edo")
+@router.post("/student-requests/{request_id}/edo", responses=_errors(404))
 async def edo_stub(
     request_id: UUID,
     user: CurrentUser,
