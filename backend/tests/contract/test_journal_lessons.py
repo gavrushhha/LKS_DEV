@@ -40,7 +40,9 @@ pytestmark = [pytest.mark.contract, pytest.mark.usefixtures("trusted_resource_ac
 
 @pytest.fixture
 def session():
-    engine = create_engine("sqlite://").execution_options(schema_translate_map={"education": None})
+    engine = create_engine("sqlite://").execution_options(
+        schema_translate_map={"education": None, "app": None}
+    )
     try:
         Base.metadata.create_all(engine)
         with Session(engine) as db:
