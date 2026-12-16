@@ -5,7 +5,7 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-function prepare(mode, urls = [], itemCount = 200, metricsStatus = 200) {
+function prepare(mode, urls = [], itemCount = 200, metricsStatus = 200, headers = { 'X-Data-Stale': 'false' }) {
   const checks = [];
   let samples = { hit: 10, miss: 0, fastHit: 10, fastMiss: 0, stale: 0 };
   const http = { get(url) {
@@ -20,7 +20,7 @@ function prepare(mode, urls = [], itemCount = 200, metricsStatus = 200) {
       ].map(line => prefix + line).join('\n');
       return { status: metricsStatus, body };
     }
-    return { status: 200, json: () => Array(itemCount).fill({}) };
+    return { status: 200, headers, json: () => Array(itemCount).fill({}) };
   } };
   const source = fs.readFileSync(path.join(__dirname, 'schedule.js'), 'utf8')
     .replace(/^import .*;\s*$/gm, '')
@@ -103,3 +103,15 @@ test('в режиме промаха требуется отсутствие п�
   context.teardown(data);
   assert.deepEqual(checks.slice(4), [false, false, true, true]);
 });
+
+for (const headers of [{ 'X-Data-Stale': 'true' }, {}, { 'X-Data-Stale': false }]) {
+  test('попадание без подтверждения свежести отклоняется при корректных счётчиках ' + JSON.stringify(headers), () => {
+    const { context, checks, setSamples } = prepare('hit', [], 200, 200, headers);
+    const data = context.setup();
+    context.runDefault();
+    setSamples({ hit: 179971, miss: 29, fastHit: 179971, fastMiss: 28 });
+    context.teardown(data);
+    assert.deepEqual(checks, [false, true, true, true, true]);
+    assert.equal(vm.runInContext('options.thresholds.checks[0]', context), 'rate==1');
+  });
+}

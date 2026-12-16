@@ -65,8 +65,8 @@ export default function () {
   const url = mode === 'hit' ? hitUrl : missUrls[index];
   if (!url) throw new Error('Недостаточно адресов для промахов');
   const response = http.get(url, { headers: { Authorization: `Bearer ${token}` }, redirects: 0, tags: { name: 'schedule' } });
-  check(response, { 'получено 200 занятий': (r) => {
-    if (r.status !== 200) return false;
+  check(response, { 'получено 200 занятий со свежими данными': (r) => {
+    if (r.status !== 200 || r.headers?.['X-Data-Stale'] !== 'false') return false;
     try { const items = r.json('items'); return Array.isArray(items) && items.length === 200; } catch (_) { return false; }
   } });
 }
