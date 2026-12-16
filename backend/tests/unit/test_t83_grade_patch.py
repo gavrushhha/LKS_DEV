@@ -222,23 +222,24 @@ async def test_patch_closed_statement_rejected() -> None:
     session.add.assert_not_called()
 
 
-async def test_old_lesson_rejected_until_role_is_verified() -> None:
-    """Блокировать старую правку до подключения доверенной роли методиста."""
+@pytest.mark.parametrize("age", [31, 365])
+async def test_teacher_can_edit_old_lesson_with_audit(age) -> None:
+    """Разрешить преподавателю давнюю правку своей оценки с прежним аудитом."""
     repo, session, grade, actor = setup_repository()
     grade.lesson_id = uuid4()
     scale = GradingScale(id=uuid4(), name="Тест", values=["4", "5"])
     lesson = Lesson(
         id=grade.lesson_id,
         offering_id=grade.offering_id,
-        date=(datetime.now(UTC) - timedelta(days=31)).date(),
+        date=(datetime.now(UTC) - timedelta(days=age)).date(),
     )
     session.get = AsyncMock(side_effect=[scale, lesson])
-    with pytest.raises(ApiError) as error:
-        await repo.patch_grade(
-            grade.id, actor, "4", "Причина изменения", grade_etag(grade.id, grade.updated_at), ("teacher",)
-        )
-    assert error.value.code == "edit_window_expired"
-    session.add.assert_not_called()
+    result = await repo.patch_grade(
+        grade.id, actor, "4", "Причина изменения", grade_etag(grade.id, grade.updated_at), ("teacher",)
+    )
+    assert result.value == "4"
+    audit = session.add.call_args.args[0]
+    assert audit.actor_id == actor and audit.before["value"] == "5" and audit.after["value"] == "4"
 
 
 async def test_other_teacher_cannot_patch_grade() -> None:

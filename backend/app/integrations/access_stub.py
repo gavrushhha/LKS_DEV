@@ -29,6 +29,8 @@ class StubPrincipal(BaseModel):
             "operator",
             "developer",
             "tester",
+            "program_head",
+            "department_staff",
         ],
         ...,
     ]
@@ -38,6 +40,7 @@ class StubPrincipal(BaseModel):
     managed_group_ids: tuple[str, ...] = ()
     gradebook_group_ids: tuple[str, ...] = ()
     gradebook_offering_ids: tuple[UUID, ...] = ()
+    managed_offering_ids: tuple[UUID, ...] = ()
 
 
 class StubGrant(BaseModel):
@@ -62,6 +65,7 @@ class StubGrant(BaseModel):
             "approve",
             "return",
             "apply",
+            "recall",
             "statement_submit",
             "statement_sign",
             "statement_close",
@@ -126,6 +130,7 @@ class StubAccessProvider:
             managed_group_ids=principal.managed_group_ids,
             gradebook_group_ids=principal.gradebook_group_ids,
             gradebook_offering_ids=principal.gradebook_offering_ids,
+            managed_offering_ids=principal.managed_offering_ids,
         )
 
     async def has_access(self, user_id: str, resource: str, resource_id: str, action: str) -> bool:

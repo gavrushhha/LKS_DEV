@@ -24,7 +24,7 @@ class AttendanceBulkRequest(BaseModel):
     reason: str | None = Field(
         default=None,
         max_length=2000,
-        description="Причина обязательна при записи позже 30 календарных дней от занятия",
+        description="Необязательная причина изменения, сохраняемая в аудите независимо от даты занятия",
     )
 
     @field_validator("reason")

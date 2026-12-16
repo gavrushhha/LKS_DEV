@@ -22,7 +22,7 @@ from app.integrations.tandem.bindings import SOURCE_MODELS
 from app.integrations.tandem.client import TandemBusClient
 from app.integrations.tandem.worker import deliver_one
 from app.main import app
-from app.models.journal import Attendance, Lesson, Offering
+from app.models.journal import Attendance, JournalStudent, Lesson, Offering
 from app.models.schedule_dictionary import ScheduleGroup
 from app.models.tandem_outbox import TandemOutbox
 
@@ -311,6 +311,7 @@ async def test_attendance_api_replay_and_soft_delete_preserve_remote_grade(db, c
             )
         )
         await s.flush()
+        s.add(JournalStudent(id=student, group_id=group, name="Студент"))
         s.add(Lesson(id=lesson, offering_id=offering, date=date.today(), pair_number=1, lesson_type="lab"))
         await s.flush()
         await s.execute(text("SET LOCAL lks.tandem_capture = 'on'"))

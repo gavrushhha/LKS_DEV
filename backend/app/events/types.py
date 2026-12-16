@@ -8,6 +8,7 @@ LESSON_CREATED = "lesson.created"
 GRADE_CREATED = "grade.created"
 GRADE_UPDATED = "grade.updated"
 GRADEBOOK_UPDATED = "gradebook.updated"
+GRADING_SCHEME_APPLIED = "grading_scheme.applied"
 ATTENDANCE_MARKED = "attendance.marked"
 STATEMENT_FORMED = "statement.formed"
 STATEMENT_CLOSED = "statement.closed"
@@ -22,6 +23,7 @@ ALL_EVENTS = (
     GRADE_CREATED,
     GRADE_UPDATED,
     GRADEBOOK_UPDATED,
+    GRADING_SCHEME_APPLIED,
     ATTENDANCE_MARKED,
     STATEMENT_FORMED,
     STATEMENT_CLOSED,

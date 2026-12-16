@@ -1621,7 +1621,7 @@
           "Journal"
         ],
         "summary": "Массовая отметка посещаемости",
-        "description": "До 200 записей за вызов, идемпотентно по Idempotency-Key. Требуются право записи в дисциплину через access и занятие этой дисциплины. Преподаватель ведёт только свою дисциплину. Отказ в доступе — 403, недоступная проверка прав — 503. До 30 календарных дней включительно действует обычная запись; позже только methodist/admin с непустой причиной reason. Срок проверяется и при replay.",
+        "description": "До 200 записей за вызов, идемпотентно по Idempotency-Key. Требуются право записи в дисциплину через access и занятие этой дисциплины. Преподаватель ведёт только свою дисциплину. Отказ в доступе — 403, недоступная проверка прав — 503. Давность занятия не ограничивает запись; состояние ведомости и актуальные права проверяются также при replay. Все изменения аудируются.",
         "operationId": "bulkUpsertAttendance",
         "security": [
           {
@@ -1722,7 +1722,7 @@
             }
           },
           "422": {
-            "description": "Для поздней записи отсутствует причина",
+            "description": "Нарушение бизнес-правил",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1750,7 +1750,7 @@
           "Journal"
         ],
         "summary": "Сводка и БРС",
-        "description": "Рассчитать текущие показатели по проверенным правилам Тандема и текущим локальным оценкам/посещаемости после серверного ограничения области. Неизвестный risk возвращается как null с явными risk_status/risk_reasons и происхождением основания. Применяется локальная политика владельца требований: weighted минимум 3.0, average минимум 3, пропуски строго >25%. GET не обновляет сохранённый рейтинг ведомости. Неполные данные не превращаются в false; отсутствующие или несовместимые правила дают отдельную ошибку 503.",
+        "description": "Рассчитать текущие показатели по проверенным правилам Тандема и текущим локальным оценкам/посещаемости после серверного ограничения области. Неизвестный risk возвращается как null с risk_status=unknown и причиной risk_policy_unconfirmed: правила риска для конкретных дисциплин ещё не согласованы. GET не обновляет сохранённый рейтинг ведомости. Неполные данные не превращаются в false; отсутствующие или несовместимые правила дают отдельную ошибку 503.",
         "operationId": "getJournalSummary",
         "security": [
           {
@@ -7898,7 +7898,7 @@
           "Grading scales"
         ],
         "summary": "Назначить draft-схему",
-        "description": "Выбрать шаблон отдельным действием methodist в зоне либо admin.",
+        "description": "Выбрать шаблон своего offering либо управляемой зоны с отдельным assign.",
         "operationId": "assignOfferingGradingScheme",
         "security": [
           {
@@ -8144,6 +8144,459 @@
         "responses": {
           "204": {
             "description": "Successful Response"
+          },
+          "400": {
+            "description": "Некорректный запрос",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Требуется аутентификация",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Недостаточно прав",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Ресурс не найден",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Состояние или версия несовместимы",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Зависимость недоступна",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/journal/offerings/{offering_id}/grading-scheme/templates": {
+      "get": {
+        "tags": [
+          "Grading scales"
+        ],
+        "summary": "Доступные шаблоны для дисциплины",
+        "description": "Прочитать варианты выбора без глобального доступа к чужим дисциплинам.",
+        "operationId": "listOfferingGradingTemplates",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "offering_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Offering Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/GradingScale"
+                  },
+                  "title": "Response Listofferinggradingtemplates"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Некорректный запрос",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Требуется аутентификация",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Недостаточно прав",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Ресурс не найден",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Состояние или версия несовместимы",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Зависимость недоступна",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/journal/offerings/{offering_id}/grading-scheme/control-elements/{element_id}": {
+      "delete": {
+        "tags": [
+          "Grading scales"
+        ],
+        "summary": "Архивировать работу с сохранением оценок",
+        "description": "Исключить работу из новой формулы без удаления её оценок и истории.",
+        "operationId": "archiveOfferingControlElement",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "offering_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Offering Id"
+            }
+          },
+          {
+            "name": "element_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Element Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "title": "Response Archiveofferingcontrolelement"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Некорректный запрос",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Требуется аутентификация",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Недостаточно прав",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Ресурс не найден",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Состояние или версия несовместимы",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Зависимость недоступна",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "Grading scales"
+        ],
+        "summary": "Изменить название или вес работы в draft",
+        "description": "Изменить работу без переноса оценок или смены занятия.",
+        "operationId": "updateOfferingControlElement",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "offering_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Offering Id"
+            }
+          },
+          {
+            "name": "element_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Element Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ControlElementPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "title": "Response Updateofferingcontrolelement"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Некорректный запрос",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Требуется аутентификация",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Недостаточно прав",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Ресурс не найден",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Состояние или версия несовместимы",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Зависимость недоступна",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/journal/offerings/{offering_id}/grading-scheme/control-elements": {
+      "post": {
+        "tags": [
+          "Grading scales"
+        ],
+        "summary": "Добавить пустую контрольную работу в draft",
+        "description": "Создать локальную работу без оценок; доставка настроек планируется после apply.",
+        "operationId": "createOfferingControlElement",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "offering_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Offering Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ControlElementCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "title": "Response Createofferingcontrolelement"
+                }
+              }
+            }
           },
           "400": {
             "description": "Некорректный запрос",
@@ -8575,6 +9028,120 @@
                     "format": "uuid"
                   },
                   "title": "Response Returnofferinggradingscheme"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Некорректный запрос",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Требуется аутентификация",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Недостаточно прав",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Ресурс не найден",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Состояние или версия несовместимы",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Зависимость недоступна",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/journal/offerings/{offering_id}/grading-scheme/recall": {
+      "post": {
+        "tags": [
+          "Grading scales"
+        ],
+        "summary": "Отозвать согласование настроек",
+        "description": "Создать новый draft, сохранив историю и прежнюю применённую формулу.",
+        "operationId": "recallOfferingGradingScheme",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "offering_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Offering Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SchemeAction"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "title": "Response Recallofferinggradingscheme"
                 }
               }
             }
@@ -9113,7 +9680,7 @@
               }
             ],
             "title": "Reason",
-            "description": "Причина обязательна при записи позже 30 календарных дней от занятия"
+            "description": "Необязательная причина изменения, сохраняемая в аудите независимо от даты занятия"
           }
         },
         "type": "object",
@@ -9341,6 +9908,85 @@
         "type": "object",
         "title": "BulkResult",
         "description": "Результат массовой записи оценок."
+      },
+      "ControlElementCreate": {
+        "properties": {
+          "lesson_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Lesson Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^[^\\u0000]*$",
+            "title": "Name"
+          },
+          "module_id": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Module Id"
+          },
+          "weight": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 70.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weight"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "lesson_id",
+          "name",
+          "module_id"
+        ],
+        "title": "ControlElementCreate",
+        "description": "Новая работа в существующем занятии своей дисциплины без начальных оценок."
+      },
+      "ControlElementPatch": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1,
+                "pattern": "^[^\\u0000]*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "weight": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 70.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weight"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ControlElementPatch",
+        "description": "Название и вес работы без переназначения занятия и идентичности."
       },
       "DictionaryItem": {
         "properties": {
@@ -10123,6 +10769,33 @@
               }
             ],
             "title": "Local Revision Id"
+          },
+          "local_controls": {
+            "items": {
+              "$ref": "#/components/schemas/LocalControlElement"
+            },
+            "type": "array",
+            "title": "Local Controls",
+            "default": []
+          },
+          "archived_controls": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "Archived Controls",
+            "default": []
+          },
+          "control_labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "format": "uuid"
+            },
+            "type": "object",
+            "title": "Control Labels"
           }
         },
         "additionalProperties": false,
@@ -10706,6 +11379,61 @@
           "etag"
         ],
         "title": "LessonResponse"
+      },
+      "LocalControlElement": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "lesson_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Lesson Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^[^\\u0000]*$",
+            "title": "Name"
+          },
+          "module_id": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Module Id"
+          },
+          "weight": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 70.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weight"
+          },
+          "archived": {
+            "type": "boolean",
+            "title": "Archived",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "lesson_id",
+          "name",
+          "module_id"
+        ],
+        "title": "LocalControlElement",
+        "description": "Локальная контрольная работа без выдуманного идентификатора Тандема."
       },
       "OfferingList": {
         "properties": {
@@ -11751,7 +12479,8 @@
               "review",
               "approved",
               "applied",
-              "returned"
+              "returned",
+              "recalled"
             ],
             "title": "Status"
           },
@@ -11781,6 +12510,41 @@
             "type": "string",
             "format": "date-time",
             "title": "Created At"
+          },
+          "source_controls": {
+            "items": {
+              "$ref": "#/components/schemas/RuleEvent"
+            },
+            "type": "array",
+            "title": "Source Controls",
+            "default": []
+          },
+          "local_controls": {
+            "items": {
+              "$ref": "#/components/schemas/LocalControlElement"
+            },
+            "type": "array",
+            "title": "Local Controls",
+            "default": []
+          },
+          "archived_controls": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "Archived Controls",
+            "default": []
+          },
+          "control_labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "format": "uuid"
+            },
+            "type": "object",
+            "title": "Control Labels"
           }
         },
         "type": "object",
@@ -12697,7 +13461,7 @@
               }
             ],
             "title": "Risk",
-            "description": "Трёхзначный OR условий допуска и пропусков. null означает unknown только вместе с risk_status и risk_reasons. Учитываются подтверждённые завершённые обязательные занятия без отменённых/уважительных пропусков; неизвестные факты не равны false."
+            "description": "Риск по правилам конкретной дисциплины. Пока политика не согласована, возвращается null с risk_status=unknown и причиной risk_policy_unconfirmed. Рейтинг и факты посещаемости доступны независимо от готовности политики риска."
           },
           "risk_status": {
             "type": "string",
@@ -12711,6 +13475,7 @@
             "items": {
               "type": "string",
               "enum": [
+                "risk_policy_unconfirmed",
                 "absence_basis_unconfirmed",
                 "absence_denominator_zero",
                 "admission_policy_unconfirmed",
