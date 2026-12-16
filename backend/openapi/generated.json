@@ -5695,6 +5695,122 @@
         }
       }
     },
+    "/api/v1/theses/{work_id}/rework-feedback": {
+      "get": {
+        "tags": [
+          "Theses"
+        ],
+        "summary": "Получить текущие замечания по доработке",
+        "description": "Выдать студенту-владельцу замечания только по текущему возврату на доработку.",
+        "operationId": "get_rework_feedback_api_v1_theses__work_id__rework_feedback_get",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "work_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Work Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReworkFeedback"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Некорректные параметры или тело запроса",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Требуется аутентификация",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Недостаточно прав",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Работа или текущие замечания не найдены",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Файл отсутствует или версия уже загружена",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Некорректные данные или недопустимое состояние",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Зависимость недоступна",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/theses/{work_id}/versions": {
       "post": {
         "tags": [
@@ -11121,6 +11237,32 @@
         ],
         "title": "ReviewResult",
         "description": "Сохранённая рецензия и новое состояние работы."
+      },
+      "ReworkFeedback": {
+        "properties": {
+          "version_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Version Id"
+          },
+          "decision": {
+            "type": "string",
+            "const": "rework",
+            "title": "Decision"
+          },
+          "body": {
+            "type": "string",
+            "title": "Body"
+          }
+        },
+        "type": "object",
+        "required": [
+          "version_id",
+          "decision",
+          "body"
+        ],
+        "title": "ReworkFeedback",
+        "description": "Замечания к отправленной версии при текущем возврате на доработку."
       },
       "RiskAttendanceBasis": {
         "properties": {

@@ -66,6 +66,7 @@ class ThesisReview(Base):
 
     __tablename__ = "thesis_review"
     __table_args__ = (
+        Index("ix_thesis_review_version_id", "version_id"),
         CheckConstraint("decision IN ('approve', 'rework', 'reject')", name="ck_thesis_review_decision"),
         {"schema": "app"},
     )

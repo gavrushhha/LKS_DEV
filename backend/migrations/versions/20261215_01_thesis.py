@@ -55,6 +55,7 @@ def upgrade() -> None:
         sa.CheckConstraint("decision IN ('approve', 'rework', 'reject')", name="ck_thesis_review_decision"),
         schema="app",
     )
+    op.create_index("ix_thesis_review_version_id", "thesis_review", ["version_id"], schema="app")
 
 
 def downgrade() -> None:

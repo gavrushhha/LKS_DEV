@@ -1,4 +1,4 @@
-"""Проверка конкурирующих допусков в изолированной PostgreSQL."""
+"""Проверка конкурентных переходов и чтения замечаний в изолированной PostgreSQL."""
 
 import asyncio
 import os
@@ -10,6 +10,7 @@ import pytest
 from fastapi import FastAPI
 from sqlalchemy import select, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.api.v1.theses import router
@@ -119,8 +120,61 @@ async def test_concurrent_admission_is_atomic():
             assert work is not None and work.status == "admitted" and work.admitted_at is not None
             assert len(events) == 1 and events[0].event_type == "thesis.admitted"
             assert len(audit) == 1 and audit[0].action == "admit"
+        await _check_rework_feedback_lock(app, sessions, actor_id)
     finally:
         if created:
             async with engine.begin() as conn:
                 await conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
         await engine.dispose()
+
+
+async def _check_rework_feedback_lock(app, sessions, teacher):
+    """Исключить конкурентную смену состояния между проверкой владельца и чтением рецензии."""
+    work, version, owner, student = uuid4(), uuid4(), uuid4(), uuid4()
+    async with sessions.begin() as session:
+        session.add(
+            ThesisWork(
+                id=work,
+                type="course",
+                student_id=student,
+                supervisor_id=teacher,
+                status="submitted",
+                submitted_version_id=version,
+            )
+        )
+        await session.flush()
+        session.add(
+            ThesisVersion(id=version, work_id=work, n=1, file_id=uuid4(), uploaded_at=datetime.now(UTC))
+        )
+
+    class FeedbackAccess:
+        async def has_access(self, user_id, resource, resource_id, action):
+            if user_id == str(teacher):
+                return (resource, resource_id, action) == ("thesis_work", str(work), "thesis_review")
+            assert (user_id, resource, resource_id, action) == (
+                str(owner),
+                "student",
+                str(student),
+                "thesis_create",
+            )
+            async with sessions() as competing:
+                with pytest.raises(DBAPIError) as error:
+                    await competing.scalar(
+                        select(ThesisWork).where(ThesisWork.id == work).with_for_update(nowait=True)
+                    )
+            assert error.value.orig.sqlstate == "55P03"
+            return True
+
+    app.dependency_overrides[get_access_client] = FeedbackAccess
+    base = f"/api/v1/theses/{work}"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        review = await client.post(
+            f"{base}/versions/{version}/reviews", json={"body": "Уточнить", "decision": "rework"}
+        )
+        assert review.status_code == 201
+        app.dependency_overrides[get_current_user] = lambda: User(
+            id=str(owner), login="student", roles=("student",)
+        )
+        response = await client.get(f"{base}/rework-feedback")
+        assert response.status_code == 200
+        assert response.json() == {"version_id": str(version), "body": "Уточнить", "decision": "rework"}

@@ -45,6 +45,8 @@ async def test_thesis_migration_postgres():
                     context = MigrationContext.configure(sync_connection)
                     with Operations.context(context):
                         revision.upgrade()
+                    indexes = inspect(sync_connection).get_indexes("thesis_review", schema="app")
+                    assert any(index["column_names"] == ["version_id"] for index in indexes)
                     assert {"thesis_work", "thesis_version", "thesis_review"} <= set(
                         inspect(sync_connection).get_table_names(schema="app")
                     )

@@ -8,9 +8,10 @@ from uuid import UUID, uuid4
 import boto3  # type: ignore[import-untyped]
 from botocore.config import Config  # type: ignore[import-untyped]
 from botocore.exceptions import BotoCoreError, ClientError  # type: ignore[import-untyped]
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
+from sqlalchemy.orm import aliased
 
 from app.core.access_deps import AccessClientDep
 from app.core.config import settings
@@ -75,6 +76,14 @@ class ReviewResult(BaseModel):
     body: str
     decision: str
     status: str
+
+
+class ReworkFeedback(BaseModel):
+    """Замечания к отправленной версии при текущем возврате на доработку."""
+
+    version_id: UUID
+    decision: Literal["rework"]
+    body: str
 
 
 class VersionResult(BaseModel):
@@ -209,6 +218,86 @@ async def get_work(
     """Получить карточку работы при подтверждённом доступе к ней."""
     work = await _work(work_id, user, access, session)
     return WorkResult.model_validate(work, from_attributes=True)
+
+
+@router.get(
+    "/{work_id}/rework-feedback",
+    response_model=ReworkFeedback,
+    summary="Получить текущие замечания по доработке",
+    responses={
+        200: {"headers": {"Cache-Control": {"schema": {"type": "string"}}}},
+        404: {
+            "description": "Работа или текущие замечания не найдены",
+            "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
+        },
+    },
+)
+async def get_rework_feedback(
+    work_id: UUID, user: CurrentUser, access: AccessClientDep, session: LksSessionDep, response: Response
+) -> ReworkFeedback:
+    """Выдать студенту-владельцу замечания только по текущему возврату на доработку."""
+    if "student" not in user.roles:
+        raise ApiError(403, "insufficient_scope", "Недостаточно прав")
+    # Все переходы блокируют ту же работу. До завершения чтения повторная отправка подождёт.
+    work = await _locked_work(work_id, session)
+    await _check(user, access, "student", work.student_id, "thesis_create")
+    missing = ApiError(404, "thesis_feedback_not_found", "Текущие замечания не найдены")
+    if work.status != "rework" or work.admitted_at is not None or work.submitted_version_id is None:
+        raise missing
+
+    transitions = (
+        await session.scalars(
+            select(AuditRecord)
+            .where(AuditRecord.entity == "thesis_work", AuditRecord.entity_id == work.id)
+            .order_by(AuditRecord.created_at.desc())
+            .limit(2)
+        )
+    ).all()
+    if not transitions or len(transitions) == 2 and transitions[0].created_at == transitions[1].created_at:
+        raise missing
+    transition = transitions[0]
+    if (
+        transition.action != "review"
+        or transition.before not in ({"status": "submitted"}, {"status": "in_review"})
+        or not isinstance(transition.after, dict)
+        or transition.after.get("status") != "rework"
+    ):
+        raise missing
+
+    # После отправленной версии возможна новая загрузка, но не новое решение.
+    submitted = aliased(ThesisVersion)
+    submitted_number = (
+        select(submitted.n)
+        .where(
+            submitted.id == work.submitted_version_id,
+            submitted.work_id == work.id,
+            submitted.uploaded_at.is_not(None),
+        )
+        .scalar_subquery()
+    )
+    reviews = (
+        await session.scalars(
+            select(ThesisReview)
+            .join(ThesisVersion, ThesisVersion.id == ThesisReview.version_id)
+            .where(ThesisVersion.work_id == work.id, ThesisVersion.n >= submitted_number)
+            .limit(2)
+        )
+    ).all()
+    if (
+        len(reviews) != 1
+        or reviews[0].version_id != work.submitted_version_id
+        or reviews[0].decision != "rework"
+        or reviews[0].author_id != transition.actor_id
+    ):
+        raise missing
+    # В прежнем формате аудит хранил только статус. Частичную или неверную привязку не принимаем.
+    if transition.after not in (
+        {"status": "rework"},
+        {"status": "rework", "version_id": str(reviews[0].version_id), "review_id": str(reviews[0].id)},
+    ):
+        raise missing
+    response.headers["Cache-Control"] = "private, no-store"
+    return ReworkFeedback(version_id=reviews[0].version_id, decision="rework", body=reviews[0].body)
 
 
 @router.post("/{work_id}/versions", response_model=UploadResult, status_code=201)
@@ -396,7 +485,18 @@ def _actor(user: CurrentUser) -> UUID:
         ) from exc
 
 
-def _audit(session: LksSessionDep, work: ThesisWork, user: CurrentUser, action: str, old: str) -> None:
+def _audit(
+    session: LksSessionDep,
+    work: ThesisWork,
+    user: CurrentUser,
+    action: str,
+    old: str,
+    *,
+    review: ThesisReview | None = None,
+) -> None:
+    after = {"status": work.status}
+    if review is not None:
+        after.update(version_id=str(review.version_id), review_id=str(review.id))
     session.add(
         AuditRecord(
             id=uuid4(),
@@ -405,7 +505,7 @@ def _audit(session: LksSessionDep, work: ThesisWork, user: CurrentUser, action: 
             action=action,
             actor_id=_actor(user),
             before={"status": old},
-            after={"status": work.status},
+            after=after,
             created_at=datetime.now(UTC),
         )
     )
@@ -490,7 +590,7 @@ async def create_review(
     old = work.status
     work.status = {"approve": "approved", "rework": "rework", "reject": "rejected"}[payload.decision]
     session.add(review)
-    _audit(session, work, user, "review", old)
+    _audit(session, work, user, "review", old, review=review)
     await publish(
         session,
         THESIS_REVIEWED,

@@ -1,5 +1,6 @@
 """Проверка API создания работ и истории версий."""
 
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
@@ -213,6 +214,10 @@ async def test_review_rework_approval_and_admission(monkeypatch):
         )
         assert review.status_code == 201 and review.json()["status"] == "rework"
         current[0] = User(id=str(student), login="student", roles=("student",))
+        feedback = f"{base}/rework-feedback"
+        result = await client.get(feedback)
+        assert result.status_code == 200 and result.headers["Cache-Control"] == "private, no-store"
+        assert result.json() == {"version_id": first, "decision": "rework", "body": "Доработать"}
         assert (await client.get(base)).json()["status"] == "rework"
         assert "body" not in (await client.get(base)).json()
         assert "Доработать" not in (await client.get(f"{base}/versions")).text
@@ -220,7 +225,9 @@ async def test_review_rework_approval_and_admission(monkeypatch):
         assert (await client.post(f"{base}/submit")).status_code == 422
         second = (await client.post(f"{base}/versions")).json()["version"]["id"]
         assert (await client.post(f"{base}/versions/{second}/confirm")).status_code == 200
+        assert (await client.get(feedback)).json() == result.json()
         assert (await client.post(f"{base}/submit")).status_code == 200
+        assert (await client.get(feedback)).status_code == 404
         current[0] = User(id=str(teacher), login="teacher", roles=("teacher",))
         assert (
             await client.post(f"{base}/versions/{first}/reviews", json={"body": "OK", "decision": "approve"})
@@ -268,6 +275,7 @@ async def test_review_rework_approval_and_admission(monkeypatch):
         revoked = await client.post(f"{base}/admission:revoke")
         assert revoked.status_code == 200 and revoked.json()["status"] == "rework"
         current[0] = User(id=str(student), login="student", roles=("student",))
+        assert (await client.get(feedback)).status_code == 404
         assert (await client.post(f"{base}/submit")).status_code == 422
         assert (await client.post(f"{base}/versions")).status_code == 201
     session.close()
@@ -594,3 +602,148 @@ async def test_scan_cursor_redis_errors():
     with pytest.raises(ApiError) as read:
         await cursors.resolve(token, *scope)
     assert read.value.status_code == write.value.status_code == 503
+
+
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("legacy", 200),
+        ("current", 200),
+        ("other_student", 403),
+        ("mixed_read_only", 403),
+        ("reviewer", 403),
+        ("admin", 403),
+        ("teacher", 403),
+        ("unavailable", 503),
+        ("other_work", 404),
+        ("unconfirmed", 404),
+        ("missing_submission", 404),
+        ("other_decision", 404),
+        ("two_reviews", 404),
+        ("newer_review", 404),
+        ("wrong_author", 404),
+        ("tied", 404),
+        ("revoked", 404),
+        ("partial", 404),
+        ("wrong_link", 404),
+        ("no_audit", 404),
+        ("submitted", 404),
+        ("missing", 404),
+    ],
+)
+async def test_rework_feedback_scope_and_consistency(case, expected):
+    """Исключить чтение чужой или неоднозначной рецензии даже с правом на карточку."""
+    engine = create_engine(
+        "sqlite://",
+        poolclass=StaticPool,
+        execution_options={"schema_translate_map": {"app": None, "education": None}},
+    )
+    for table in (ThesisWork, ThesisVersion, ThesisReview, AuditRecord):
+        table.__table__.create(engine)
+    work_id, version, review, student, actor, author = (uuid4() for _ in range(6))
+    roles = {
+        "mixed_read_only": ("student", "reviewer"),
+        "reviewer": ("reviewer",),
+        "admin": ("admin",),
+        "teacher": ("teacher",),
+    }
+    user = User(id=str(actor), login="test", roles=roles.get(case, ("student",)))
+
+    class ResourceAccess:
+        async def has_access(self, user_id, resource, resource_id, action):
+            if resource == "thesis_work":
+                return True
+            assert (user_id, resource, resource_id, action) == (
+                user.id,
+                "student",
+                str(student),
+                "thesis_create",
+            )
+            if case == "unavailable":
+                raise ApiError(503, "access_unavailable", "Проверка прав недоступна")
+            return case not in {"mixed_read_only", "other_student"}
+
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(
+            ThesisWork(
+                id=work_id,
+                type="vkr",
+                student_id=student,
+                supervisor_id=author,
+                status="submitted" if case == "submitted" else "rework",
+                submitted_version_id=None if case == "missing_submission" else version,
+            )
+        )
+        now = datetime.now(UTC)
+        for n in (1, 2, 3):
+            key = version if n == 2 else uuid4()
+            session.add(
+                ThesisVersion(
+                    id=key,
+                    work_id=uuid4() if case == "other_work" and n == 2 else work_id,
+                    n=n,
+                    file_id=uuid4(),
+                    uploaded_at=None if case == "unconfirmed" and n == 2 else now,
+                )
+            )
+            if n < 3 or case == "newer_review":
+                session.add(
+                    ThesisReview(
+                        id=review if n == 2 else uuid4(),
+                        version_id=key,
+                        decision="approve" if case == "other_decision" else "rework",
+                        author_id=author,
+                        body=f"Текст {n}",
+                    )
+                )
+        if case == "two_reviews":
+            session.add(ThesisReview(version_id=version, author_id=author, decision="reject", body="Другое"))
+        after = {"status": "rework", "review_id": str(review), "version_id": str(version)}
+        if case in {"legacy", "newer_review", "revoked"}:
+            after = {"status": "rework"}
+        if case == "partial":
+            del after["review_id"]
+        if case == "wrong_link":
+            after["review_id"] = str(uuid4())
+        if case != "no_audit":
+            session.add(
+                AuditRecord(
+                    entity="thesis_work",
+                    entity_id=work_id,
+                    action="revoke_admission" if case == "revoked" else "review",
+                    actor_id=uuid4() if case == "wrong_author" else author,
+                    before={"status": "in_review"},
+                    after=after,
+                    created_at=now,
+                )
+            )
+        if case == "tied":
+            session.add(
+                AuditRecord(
+                    entity="thesis_work",
+                    entity_id=work_id,
+                    action="review",
+                    actor_id=author,
+                    before={"status": "submitted"},
+                    after=after,
+                    created_at=now,
+                )
+            )
+        session.commit()
+        app = FastAPI()
+        register_exception_handlers(app)
+        app.include_router(theses.router, prefix="/api/v1")
+        app.dependency_overrides[get_current_user] = lambda: user
+        app.dependency_overrides[get_lks_session] = lambda: AsyncSessionAdapter(session)
+        app.dependency_overrides[get_access_client] = ResourceAccess
+        target = uuid4() if case == "missing" else work_id
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            response = await client.get(f"/api/v1/theses/{target}/rework-feedback")
+        assert response.status_code == expected
+        if expected == 200:
+            assert response.json() == {"version_id": str(version), "decision": "rework", "body": "Текст 2"}
+        else:
+            assert "Текст" not in response.text
+    engine.dispose()
