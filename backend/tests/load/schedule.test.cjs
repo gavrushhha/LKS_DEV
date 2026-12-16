@@ -7,10 +7,18 @@ const vm = require('node:vm');
 
 function prepare(mode, urls = [], itemCount = 200, metricsStatus = 200) {
   const checks = [];
-  let samples = 10;
+  let samples = { hit: 10, miss: 0, fastHit: 10, fastMiss: 0, stale: 0 };
   const http = { get(url) {
     if (url === 'http://synthetic/metrics') {
-      return { status: metricsStatus, body: `lks_schedule_http_request_duration_seconds_count{cache_status="${mode}"} ${samples}\n` };
+      const prefix = 'lks_schedule_http_request_duration_seconds_';
+      const body = [
+        `count{cache_status="hit"} ${samples.hit}`,
+        `count{cache_status="miss"} ${samples.miss}`,
+        `count{cache_status="stale"} ${samples.stale}`,
+        `bucket{cache_status="hit",le="0.25"} ${samples.fastHit}`,
+        `bucket{cache_status="miss",le="0.8"} ${samples.fastMiss}`,
+      ].map(line => prefix + line).join('\n');
+      return { status: metricsStatus, body };
     }
     return { status: 200, json: () => Array(itemCount).fill({}) };
   } };
@@ -35,22 +43,22 @@ function prepare(mode, urls = [], itemCount = 200, metricsStatus = 200) {
   };
   vm.createContext(context);
   vm.runInContext(source + '\nthis.runDefault = defaultFunction;', context);
-  return { context, checks, setSamples: (value) => { samples = value; } };
+  return { context, checks, setSamples: (delta) => { for (const key of Object.keys(delta)) samples[key] += delta[key]; } };
 }
 
 test('проверяет содержимое ответа и счётчик выбранного режима', () => {
   const { context, checks, setSamples } = prepare('hit');
   const data = context.setup();
   context.runDefault();
-  setSamples(180010);
+  setSamples({ hit: 180000, fastHit: 180000 });
   context.teardown(data);
-  assert.deepEqual(checks, [true, true]);
+  assert.deepEqual(checks, [true, true, true, true, true]);
 });
 
 test('ошибка счётчика не проходит итоговую проверку', () => {
   const { context, checks } = prepare('hit');
   context.teardown(context.setup());
-  assert.deepEqual(checks, [false]);
+  assert.equal(checks[0], false);
 });
 
 test('режим промаха требует уникальные адреса', () => {
@@ -66,4 +74,32 @@ test('ответ с другим количеством занятий не пр
 test('без доступа к метрикам нельзя подтвердить режим кэша', () => {
   const { context } = prepare('hit', [], 200, 403);
   assert.throws(() => context.setup(), /Метрики недоступны/);
+});
+
+test('прогретый кэш допускает повторные заполнения по TTL при раздельном p95', () => {
+  const { context, checks, setSamples } = prepare('hit');
+  const data = context.setup();
+  setSamples({ hit: 179971, miss: 29, fastHit: 179971, fastMiss: 28 });
+  context.teardown(data);
+  assert.deepEqual(checks, [true, true, true, true]);
+});
+
+test('неверный режим и медленные ответы не проходят даже при верном объёме', () => {
+  const { context, checks, setSamples } = prepare('hit');
+  const data = context.setup();
+  setSamples({ hit: 10000, miss: 170000, fastHit: 9499, fastMiss: 161499 });
+  context.teardown(data);
+  assert.deepEqual(checks, [true, false, false, false]);
+});
+
+test('в режиме промаха требуется отсутствие попаданий и stale', () => {
+  const urls = Array.from({ length: 180000 }, (_, index) => 'http://synthetic/schedule/' + index);
+  const { context, checks, setSamples } = prepare('miss', urls);
+  const data = context.setup();
+  setSamples({ miss: 180000, fastMiss: 171000 });
+  context.teardown(data);
+  assert.deepEqual(checks, [true, true, true, true]);
+  setSamples({ hit: 1, fastHit: 1, miss: -1, stale: 1 });
+  context.teardown(data);
+  assert.deepEqual(checks.slice(4), [false, false, true, true]);
 });

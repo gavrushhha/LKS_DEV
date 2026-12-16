@@ -3,15 +3,13 @@
 import argparse
 import asyncio
 import logging
-from datetime import UTC, datetime
-from time import monotonic
 from uuid import UUID
 
 import httpx
 import structlog
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.core.config import get_settings
 from app.core.lks_db import create_lks_engine
@@ -22,21 +20,6 @@ from app.models.tandem_outbox import TandemOutbox
 from scripts._common import validate_lks_write_dsn
 
 logger = structlog.get_logger(__name__)
-
-
-async def _log_queue_metrics(sessions: async_sessionmaker[AsyncSession]) -> None:
-    async with sessions() as session:
-        count, oldest = (
-            await session.execute(
-                select(func.count(), func.min(TandemOutbox.created_at)).where(
-                    TandemOutbox.delivered_at.is_(None)
-                )
-            )
-        ).one()
-    if oldest is not None and oldest.tzinfo is None:
-        oldest = oldest.replace(tzinfo=UTC)
-    lag = max(0.0, (datetime.now(UTC) - oldest).total_seconds()) if oldest is not None else 0.0
-    logger.info("tandem_outbox_metrics", pending_count=count, oldest_pending_seconds=lag)
 
 
 async def _status(dsn: str) -> int:
@@ -101,16 +84,9 @@ async def run(once: bool, probe: list[str] | None) -> int:
         dsn = validate_lks_write_dsn(settings.lks_db_dsn.get_secret_value())
         engine = create_lks_engine(dsn)
         sessions = async_sessionmaker(engine)
-        next_metrics = 0.0
         try:
             while True:
                 try:
-                    if monotonic() >= next_metrics:
-                        try:
-                            await _log_queue_metrics(sessions)
-                        except (ConnectionError, TimeoutError, SQLAlchemyError) as exc:
-                            logger.warning("tandem_outbox_metrics_failed", error_type=type(exc).__name__)
-                        next_metrics = monotonic() + 30.0
                     result = await deliver_one(sessions, client)
                 except (ConnectionError, TimeoutError, SQLAlchemyError) as exc:
                     logger.error("tandem_outbox_database_error", error_type=type(exc).__name__)
@@ -137,7 +113,7 @@ def main() -> int:
     mode.add_argument("--probe", nargs=2, metavar=("ENTITY", "GUID"), help="проверить доступ к записи")
     mode.add_argument("--status", action="store_true", help="показать состояние очереди и причины повторов")
     args = parser.parse_args()
-    configure_logging(get_settings().log_level)
+    configure_logging("INFO" if args.status else get_settings().log_level)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     try:
         if args.status:

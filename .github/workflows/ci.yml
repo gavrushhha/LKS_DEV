@@ -11,6 +11,8 @@ on:
       - "backend/.dockerignore"
       - "backend/**/*.json"
       - "backend/**/*.mako"
+      - "backend/openapi/openapi.yaml"
+      - "docker-compose.t14-test.yml"
       - "backend/tests/load/**"
       - "backend/tests/contract/schemathesis.toml"
       - "infra/observability/**"

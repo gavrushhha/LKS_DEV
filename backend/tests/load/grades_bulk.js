@@ -11,6 +11,13 @@ if (__ENV.LKS_TEST_ENV_CONFIRMED !== 'synthetic' || !url || !token || !__ENV.LKS
   throw new Error('Укажите тестовый стенд, URL, токен и наборы синтетических оценок');
 }
 
+function uuidKey(value) {
+  if (typeof value !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)) {
+    throw new Error('Для наборов требуются UUID в формате 8-4-4-4-12');
+  }
+  return value.toLowerCase();
+}
+
 // Для каждого VU — собственные оценки и два допустимых значения для каждой из них.
 const fixtures = new SharedArray('grade-fixtures', () => {
   const sets = JSON.parse(open(__ENV.LKS_GRADE_FIXTURE));
@@ -21,7 +28,7 @@ const fixtures = new SharedArray('grade-fixtures', () => {
       throw new Error('Каждый набор должен содержать 500 items и 500 alternate_values');
     }
     set.items.forEach((item, index) => {
-      const key = JSON.stringify([item.student_id, item.lesson_id || null, item.grade_type]);
+      const key = JSON.stringify([uuidKey(item.student_id), item.lesson_id == null ? null : uuidKey(item.lesson_id), item.grade_type]);
       if (!item.student_id || !item.grade_type || typeof item.value !== 'string' || typeof set.alternate_values[index] !== 'string' || item.value === set.alternate_values[index] || keys.has(key)) {
         throw new Error('Оценки должны иметь уникальные ключи и два различных строковых значения');
       }

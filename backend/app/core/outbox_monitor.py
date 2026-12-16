@@ -2,13 +2,15 @@
 
 import asyncio
 from datetime import UTC, datetime
+from time import monotonic
 
 from sqlalchemy import func, select
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import InstrumentedAttribute
 
 from app.core.config import settings
 from app.core.http_metrics import (
+    outbox_last_success,
     outbox_oldest,
     outbox_pending,
     outbox_sample_ok,
@@ -27,29 +29,50 @@ from app.services.snapshot_source_status import read_snapshot_source_status
 logger = get_logger(__name__)
 
 
+_POLL_TIMEOUT_SECONDS = 5
+_POLL_INTERVAL_SECONDS = 30
+_MAX_SAMPLE_AGE_SECONDS = 60
+
+
+def _mark_sample(queue: str, *, ok: bool) -> None:
+    # Вычислять свежесть при каждом чтении /metrics, даже если фоновый опрос остановился.
+    deadline = monotonic() + _MAX_SAMPLE_AGE_SECONDS
+    outbox_sample_ok.labels(queue).set_function(lambda: float(ok and monotonic() <= deadline))
+
+
+async def _sample_queue(
+    sessions: async_sessionmaker[AsyncSession],
+    queue: str,
+    created: InstrumentedAttribute[datetime],
+    delivered: InstrumentedAttribute[datetime | None],
+) -> None:
+    try:
+        async with asyncio.timeout(_POLL_TIMEOUT_SECONDS), sessions() as session:
+            count, oldest = (
+                await session.execute(select(func.count(), func.min(created)).where(delivered.is_(None)))
+            ).one()
+        if oldest is not None and oldest.tzinfo is None:
+            oldest = oldest.replace(tzinfo=UTC)
+        now = datetime.now(UTC)
+        age = max(0.0, (now - oldest).total_seconds()) if oldest else 0.0
+        outbox_pending.labels(queue).set(count)
+        outbox_oldest.labels(queue).set(age)
+        outbox_last_success.labels(queue).set(now.timestamp())
+        _mark_sample(queue, ok=True)
+        logger.info("outbox_metrics", queue=queue, pending_count=count, oldest_pending_seconds=age)
+    except Exception as exc:
+        # Сбой драйвера одной очереди не должен останавливать фоновый сбор остальных.
+        _mark_sample(queue, ok=False)
+        logger.warning("outbox_metrics_failed", queue=queue, error_type=type(exc).__name__)
+
+
 async def sample_outboxes(sessions: async_sessionmaker[AsyncSession]) -> None:
     """Записать независимые снимки ожидающих событий без содержимого сообщений."""
-    queries = (
-        ("events", OutboxEvent.occurred_at, OutboxEvent.published_at),
-        ("statements", StatementEvent.created_at, StatementEvent.delivered_at),
-        ("tandem", TandemOutbox.created_at, TandemOutbox.delivered_at),
+    await asyncio.gather(
+        _sample_queue(sessions, "events", OutboxEvent.occurred_at, OutboxEvent.published_at),
+        _sample_queue(sessions, "statements", StatementEvent.created_at, StatementEvent.delivered_at),
+        _sample_queue(sessions, "tandem", TandemOutbox.created_at, TandemOutbox.delivered_at),
     )
-    for queue, created, delivered in queries:
-        try:
-            async with sessions() as session:
-                count, oldest = (
-                    await session.execute(select(func.count(), func.min(created)).where(delivered.is_(None)))
-                ).one()
-            if oldest is not None and oldest.tzinfo is None:
-                oldest = oldest.replace(tzinfo=UTC)
-            age = max(0.0, (datetime.now(UTC) - oldest).total_seconds()) if oldest else 0.0
-            outbox_pending.labels(queue).set(count)
-            outbox_oldest.labels(queue).set(age)
-            outbox_sample_ok.labels(queue).set(1)
-            logger.info("outbox_metrics", queue=queue, pending_count=count, oldest_pending_seconds=age)
-        except (OSError, TimeoutError, SQLAlchemyError) as exc:
-            outbox_sample_ok.labels(queue).set(0)
-            logger.warning("outbox_metrics_failed", queue=queue, error_type=type(exc).__name__)
 
 
 async def sample_source_status(
@@ -75,11 +98,17 @@ async def monitor_outboxes(
     repository: ScheduleRepository,
 ) -> None:
     """Периодически снимать показатели, пока работает процесс API."""
-    while True:
-        await sample_outboxes(sessions)
-        try:
-            await sample_source_status(status_store, repository)
-        except (OSError, TimeoutError, SQLAlchemyError) as exc:
-            source_known.set(0)
-            logger.warning("schedule_metrics_failed", error_type=type(exc).__name__)
-        await asyncio.sleep(30)
+    try:
+        while True:
+            await sample_outboxes(sessions)
+            try:
+                async with asyncio.timeout(_POLL_TIMEOUT_SECONDS):
+                    await sample_source_status(status_store, repository)
+            except Exception as exc:
+                source_known.set(0)
+                logger.warning("schedule_metrics_failed", error_type=type(exc).__name__)
+            await asyncio.sleep(_POLL_INTERVAL_SECONDS)
+    finally:
+        for queue in ("events", "statements", "tandem"):
+            _mark_sample(queue, ok=False)
+        source_known.set(0)

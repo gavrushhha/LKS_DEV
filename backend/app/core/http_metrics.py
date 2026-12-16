@@ -39,7 +39,13 @@ outbox_oldest = Gauge(
     "lks_outbox_oldest_seconds", "Возраст самого старого ожидающего события.", ("queue",), registry=registry
 )
 outbox_sample_ok = Gauge(
-    "lks_outbox_sample_ok", "Успешность последнего чтения очереди.", ("queue",), registry=registry
+    "lks_outbox_sample_ok", "Последний снимок очереди успешен и не устарел.", ("queue",), registry=registry
+)
+outbox_last_success = Gauge(
+    "lks_outbox_last_success_timestamp_seconds",
+    "Время последнего успешного чтения очереди по часам API.",
+    ("queue",),
+    registry=registry,
 )
 source_timestamp = Gauge(
     "lks_schedule_source_timestamp_seconds", "Время актуальности источника.", registry=registry

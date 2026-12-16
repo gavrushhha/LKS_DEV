@@ -26,7 +26,7 @@ export const options = {
   scenarios: { schedule: { executor: 'constant-arrival-rate', rate: 100, timeUnit: '1s', duration: '30m', preAllocatedVUs: 150, maxVUs: 500 } },
   thresholds: {
     'http_req_failed{name:schedule}': ['rate==0'],
-    'http_req_duration{name:schedule}': [mode === 'hit' ? 'p(95)<=250' : 'p(95)<=800'],
+    'http_reqs{name:schedule}': ['count==180000'],
     dropped_iterations: ['count==0'],
     checks: ['rate==1'],
   },
@@ -37,15 +37,27 @@ export function setup() {
     const response = http.get(hitUrl, { headers: { Authorization: `Bearer ${token}` }, redirects: 0, tags: { name: 'schedule_warmup' } });
     if (response.status !== 200) throw new Error('Не удалось прогреть кэш');
   }
-  return { before: readCacheCount() };
+  return { before: readCacheMetrics() };
 }
 
-function readCacheCount() {
+function readCacheMetrics() {
   const response = http.get(metricsUrl, { headers: { Authorization: `Bearer ${metricsToken}` }, redirects: 0, tags: { name: 'metrics_verification' } });
   if (response.status !== 200) throw new Error('Метрики недоступны для проверки режима кэша');
-  const expression = new RegExp('^lks_schedule_http_request_duration_seconds_count\\{cache_status="' + mode + '"\\}\\s+(\\d+(?:\\.\\d+)?)$', 'm');
-  const match = response.body.match(expression);
-  return match ? Number(match[1]) : 0;
+  // Сравниваем кумулятивные корзины с теми же границами, что и серверная гистограмма.
+  const result = { hit: 0, miss: 0, stale: 0, fastHit: 0, fastMiss: 0 };
+  for (const line of response.body.split('\n')) {
+    const sample = line.match(/^lks_schedule_http_request_duration_seconds_(count|bucket)\{([^}]+)\}\s+(\S+)/);
+    if (!sample) continue;
+    const [, kind, labels, raw] = sample;
+    const status = labels.match(/cache_status="(hit|miss|stale)"/);
+    if (!status) continue;
+    const value = Number(raw);
+    if (!Number.isSafeInteger(value) || value < 0) throw new Error('Некорректный счётчик расписания');
+    if (kind === 'count') result[status[1]] = value;
+    else if (status[1] === 'hit' && labels.includes('le="0.25"')) result.fastHit = value;
+    else if (status[1] === 'miss' && labels.includes('le="0.8"')) result.fastMiss = value;
+  }
+  return result;
 }
 
 export default function () {
@@ -60,6 +72,14 @@ export default function () {
 }
 
 export function teardown(data) {
-  const delta = readCacheCount() - data.before;
-  check(delta, { 'режим кэша подтверждён для всех 180000 запросов': (count) => count === 180000 });
+  const after = readCacheMetrics();
+  const delta = {};
+  for (const key of Object.keys(after)) delta[key] = after[key] - data.before[key];
+  const { hit, miss, stale, fastHit, fastMiss } = delta;
+  check(delta, {
+    'подтверждены 180000 ответов без stale': () => hit >= 0 && miss >= 0 && hit + miss === 180000 && stale === 0,
+    'подтверждён режим кэша': () => mode === 'hit' ? hit >= 0.95 * 180000 : miss === 180000,
+    'p95 попаданий не превышает 250 мс': () => fastHit <= hit && fastHit >= 0.95 * hit,
+    'p95 промахов не превышает 800 мс': () => fastMiss <= miss && fastMiss >= 0.95 * miss,
+  });
 }

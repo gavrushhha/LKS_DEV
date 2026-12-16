@@ -5,12 +5,12 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-function prepare(duplicate = false, responseOverride = null) {
+function prepare(duplicate = false, responseOverride = null, edit = () => {}, requests = []) {
   const fixtures = Array.from({ length: 100 }, (_, set) => ({
-    items: Array.from({ length: 500 }, (_, item) => ({ student_id: `${duplicate ? 0 : set}-${item}`, grade_type: 'test', value: '3', comment: 'Синтетический комментарий' })),
+    items: Array.from({ length: 500 }, (_, item) => ({ student_id: `abcdef01-0000-4000-8000-${String((duplicate ? 0 : set) * 500 + item).padStart(12, "0")}`, grade_type: 'test', value: '3', comment: 'Синтетический комментарий' })),
     alternate_values: Array(500).fill('4'),
   }));
-  const requests = [];
+  edit(fixtures);
   const checks = [];
   const source = fs.readFileSync(path.join(__dirname, 'grades_bulk.js'), 'utf8')
     .replace(/^import .*;\s*$/gm, '')
@@ -69,3 +69,17 @@ test('разные VU используют независимые оценки �
   }
   assert.deepEqual(checks, [true, true]);
 });
+
+for (const lesson of [null, 'abcdef02-0000-4000-8000-000000000001']) {
+  test('отклоняет совпадающие UUID до записи ' + (lesson ? 'с занятием' : 'без занятия'), () => {
+    const requests = [];
+    assert.throws(() => prepare(false, null, (sets) => {
+      const a = sets[0].items[0];
+      const b = sets[1].items[0];
+      b.student_id = a.student_id.toUpperCase();
+      if (lesson) a.lesson_id = lesson;
+      b.lesson_id = lesson && lesson.toUpperCase();
+    }, requests), /уникальные ключи/);
+    assert.equal(requests.length, 0);
+  });
+}
