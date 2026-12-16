@@ -99,7 +99,9 @@ class StubAccessProvider:
             for digest in policy.token_hashes
         ):
             raise ValueError("Ожидается SHA-256 токена в нижнем регистре")
-        self.namespace = sha256(policy.model_dump_json().encode()).hexdigest()
+        # Исключить кэш положительных решений по прежним широким разрешениям.
+        self.namespace = "v2:" + sha256(policy.model_dump_json().encode()).hexdigest()
+        self._admins = {str(p.id) for p in policy.principals if "admin" in p.roles}
 
     @classmethod
     def from_file(cls, path: str, *, environment: str) -> "StubAccessProvider":
@@ -128,10 +130,13 @@ class StubAccessProvider:
 
     async def has_access(self, user_id: str, resource: str, resource_id: str, action: str) -> bool:
         """Получить явное разрешение на ресурс и действие."""
+        allow_wildcard = resource not in {"student", "thesis_work"} or (
+            resource == "thesis_work" and action == "read" and user_id in self._admins
+        )
         return any(
             str(grant.user_id) == user_id
             and grant.resource == resource
-            and grant.resource_id in (resource_id, "*")
+            and (allow_wildcard if grant.resource_id == "*" else grant.resource_id == resource_id)
             and action in grant.actions
             for grant in self.policy.grants
         )

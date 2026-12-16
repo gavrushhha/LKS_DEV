@@ -3978,6 +3978,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WorkResult'
+        '400':
+          description: Некорректные параметры или тело запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '401':
           description: Требуется аутентификация
           content:
@@ -4065,8 +4071,14 @@ paths:
           anyOf:
           - type: string
             format: uuid
+          - type: string
+            pattern: ^scan:[0-9a-f]{32}$
           - type: 'null'
+          description: 'Передайте next_cursor с теми же ролью и статусом. Курсор scan: действует 15 минут. При истечении срока
+            (400) начните сначала. Если Redis недоступен, операция с ним вернёт 503.'
           title: Cursor
+        description: 'Передайте next_cursor с теми же ролью и статусом. Курсор scan: действует 15 минут. При истечении срока
+          (400) начните сначала. Если Redis недоступен, операция с ним вернёт 503.'
       responses:
         '200':
           description: Successful Response
@@ -4074,6 +4086,78 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ThesisList'
+        '400':
+          description: Некорректные параметры или тело запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Работа или версия не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или версия уже загружена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Некорректные данные или недопустимое состояние
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/theses/{work_id}:
+    get:
+      tags:
+      - Theses
+      summary: Получить карточку работы
+      description: Получить карточку работы при подтверждённом доступе к ней.
+      operationId: get_work_api_v1_theses__work_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: work_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Work Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkResult'
+        '400':
+          description: Некорректные параметры или тело запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '401':
           description: Требуется аутентификация
           content:
@@ -4134,6 +4218,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UploadResult'
+        '400':
+          description: Некорректные параметры или тело запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '401':
           description: Требуется аутентификация
           content:
@@ -4196,6 +4286,12 @@ paths:
                 items:
                   $ref: '#/components/schemas/VersionResult'
                 title: Response List Versions Api V1 Theses  Work Id  Versions Get
+        '400':
+          description: Некорректные параметры или тело запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '401':
           description: Требуется аутентификация
           content:
@@ -4263,6 +4359,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UploadResult'
+        '400':
+          description: Некорректные параметры или тело запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '401':
           description: Требуется аутентификация
           content:
@@ -4330,6 +4432,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/VersionResult'
+        '400':
+          description: Некорректные параметры или тело запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '401':
           description: Требуется аутентификация
           content:
@@ -4397,6 +4505,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DownloadResult'
+        '400':
+          description: Некорректные параметры или тело запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '401':
           description: Требуется аутентификация
           content:
@@ -4457,6 +4571,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WorkResult'
+        '400':
+          description: Некорректные параметры или тело запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '401':
           description: Требуется аутентификация
           content:
@@ -4530,6 +4650,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ReviewResult'
+        '400':
+          description: Некорректные параметры или тело запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '401':
           description: Требуется аутентификация
           content:
@@ -4590,6 +4716,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WorkResult'
+        '400':
+          description: Некорректные параметры или тело запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '401':
           description: Требуется аутентификация
           content:
@@ -4650,6 +4782,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WorkResult'
+        '400':
+          description: Некорректные параметры или тело запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '401':
           description: Требуется аутентификация
           content:
@@ -7401,7 +7539,7 @@ components:
       - id
       - status
       title: WorkResult
-      description: Созданная работа.
+      description: Карточка работы.
     VersionResult:
       properties:
         id:
@@ -7477,6 +7615,7 @@ components:
           type: string
           maxLength: 10000
           minLength: 1
+          pattern: ^[^\x00]+$
           title: Body
         decision:
           type: string
@@ -7536,8 +7675,11 @@ components:
           anyOf:
           - type: string
             format: uuid
+          - type: string
+            pattern: ^scan:[0-9a-f]{32}$
           - type: 'null'
           title: Next Cursor
+          description: Передайте курсор без изменений даже после пустой страницы. null означает конец списка.
       type: object
       required:
       - items

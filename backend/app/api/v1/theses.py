@@ -2,7 +2,7 @@
 
 import asyncio
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 import boto3  # type: ignore[import-untyped]
@@ -17,6 +17,7 @@ from app.core.config import settings
 from app.core.deps import CurrentUser
 from app.core.errors import PROBLEM_CONTENT_TYPE, ApiError
 from app.core.lks_db import LksSessionDep
+from app.core.thesis_cursors import ThesisCursorsDep
 from app.events.outbox import publish
 from app.events.types import THESIS_ADMITTED, THESIS_REVIEWED, THESIS_SUBMITTED
 from app.models.journal import AuditRecord
@@ -28,6 +29,7 @@ _ERRORS: dict[int | str, dict[str, Any]] = {
         "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
     }
     for code, description in (
+        (400, "Некорректные параметры или тело запроса"),
         (401, "Требуется аутентификация"),
         (403, "Недостаточно прав"),
         (404, "Работа или версия не найдена"),
@@ -49,7 +51,7 @@ class WorkCreate(BaseModel):
 
 
 class WorkResult(WorkCreate):
-    """Созданная работа."""
+    """Карточка работы."""
 
     id: UUID
     status: str
@@ -60,7 +62,7 @@ class ReviewCreate(BaseModel):
     """Решение по загруженной версии."""
 
     model_config = ConfigDict(extra="forbid")
-    body: str = Field(min_length=1, max_length=10000)
+    body: str = Field(min_length=1, max_length=10000, pattern=r"^[^\x00]+$")
     decision: Literal["approve", "rework", "reject"]
 
 
@@ -200,6 +202,15 @@ async def _work(
     return work
 
 
+@router.get("/{work_id}", response_model=WorkResult, summary="Получить карточку работы")
+async def get_work(
+    work_id: UUID, user: CurrentUser, access: AccessClientDep, session: LksSessionDep
+) -> WorkResult:
+    """Получить карточку работы при подтверждённом доступе к ней."""
+    work = await _work(work_id, user, access, session)
+    return WorkResult.model_validate(work, from_attributes=True)
+
+
 @router.post("/{work_id}/versions", response_model=UploadResult, status_code=201)
 async def create_version(
     work_id: UUID, user: CurrentUser, access: AccessClientDep, session: LksSessionDep
@@ -304,11 +315,17 @@ async def download_version(
     )
 
 
+_SCAN_LIMIT = 200
+_ScanToken = Annotated[str, Field(pattern=r"^scan:[0-9a-f]{32}$")]
+
+
 class ThesisList(BaseModel):
     """Страница доступных работ."""
 
     items: list[WorkResult]
-    next_cursor: UUID | None
+    next_cursor: UUID | _ScanToken | None = Field(
+        description="Передайте курсор без изменений даже после пустой страницы. null означает конец списка."
+    )
 
 
 @router.get("", response_model=ThesisList)
@@ -316,55 +333,51 @@ async def list_works(
     user: CurrentUser,
     access: AccessClientDep,
     session: LksSessionDep,
+    cursors: ThesisCursorsDep,
     role: Literal["student", "supervisor"],
     status: Literal[
         "draft", "submitted", "in_review", "rework", "approved", "admitted", "defended", "rejected"
     ]
     | None = None,
     limit: int = Query(default=20, ge=1, le=100),
-    cursor: UUID | None = None,
+    cursor: Annotated[
+        UUID | _ScanToken | None,
+        Query(
+            description=(
+                "Передайте next_cursor с теми же ролью и статусом. Курсор scan: действует 15 минут. "
+                "При истечении срока (400) начните сначала. Если Redis недоступен, операция с ним вернёт 503."
+            ),
+        ),
+    ] = None,
 ) -> ThesisList:
     """Получить страницу работ только в подтверждённой области доступа."""
     if role == "student" and "student" not in user.roles:
         raise ApiError(403, "insufficient_scope", "Недостаточно прав")
     if role == "supervisor" and "teacher" not in user.roles and "admin" not in user.roles:
         raise ApiError(403, "insufficient_scope", "Недостаточно прав")
-    found: list[ThesisWork] = []
-    scan = cursor
-    while len(found) <= limit:
-        query = select(ThesisWork).order_by(ThesisWork.id).limit(100)
-        if scan is not None:
-            query = query.where(ThesisWork.id > scan)
-        if status is not None:
-            query = query.where(ThesisWork.status == status)
-        batch = list((await session.scalars(query)).all())
-        if not batch:
-            break
-        for work in batch:
-            if role == "student":
-                allowed = await access.has_access(user.id, "student", str(work.student_id), "thesis_create")
-            else:
-                allowed = await access.has_access(user.id, "thesis_work", str(work.id), "read")
-            if allowed:
-                found.append(work)
-                if len(found) > limit:
-                    break
-        if len(found) > limit or len(batch) < 100:
-            break
-        scan = batch[-1].id
-    page = found[:limit]
-    items = [
-        WorkResult(
-            id=w.id,
-            type=w.type,
-            student_id=w.student_id,
-            supervisor_id=w.supervisor_id,
-            status=w.status,
-            admitted_at=w.admitted_at,
-        )
-        for w in page
-    ]
-    return ThesisList(items=items, next_cursor=page[-1].id if len(found) > limit else None)
+    position = await cursors.resolve(cursor, user.id, role, status) if isinstance(cursor, str) else cursor
+    query = select(ThesisWork).order_by(ThesisWork.id).limit(_SCAN_LIMIT + 1)
+    if position is not None:
+        query = query.where(ThesisWork.id > position)
+    if status is not None:
+        query = query.where(ThesisWork.status == status)
+    batch = (await session.scalars(query)).all()
+    items: list[WorkResult] = []
+    for work in batch[:_SCAN_LIMIT]:
+        if role == "student":
+            allowed = await access.has_access(user.id, "student", str(work.student_id), "thesis_create")
+        else:
+            allowed = await access.has_access(user.id, "thesis_work", str(work.id), "read")
+        if allowed:
+            if len(items) == limit:
+                return ThesisList(items=items, next_cursor=items[-1].id)
+            items.append(WorkResult.model_validate(work, from_attributes=True))
+
+    # Позиция может указывать на чужую работу. Её ID хранится только на сервере.
+    next_cursor = None
+    if len(batch) > _SCAN_LIMIT:
+        next_cursor = await cursors.save(batch[_SCAN_LIMIT - 1].id, user.id, role, status)
+    return ThesisList(items=items, next_cursor=next_cursor)
 
 
 async def _locked_work(work_id: UUID, session: LksSessionDep) -> ThesisWork:

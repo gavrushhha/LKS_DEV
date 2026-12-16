@@ -1,10 +1,12 @@
 """Проверка API создания работ и истории версий."""
 
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import httpx
 import pytest
 from fastapi import FastAPI
+from redis.exceptions import RedisError
 from sqlalchemy import create_engine, event, update
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
@@ -14,6 +16,7 @@ from app.core.access_deps import get_access_client
 from app.core.deps import User, get_current_user
 from app.core.errors import ApiError, register_exception_handlers
 from app.core.lks_db import get_lks_session
+from app.core.thesis_cursors import ThesisCursors
 from app.models.journal import AuditRecord
 from app.models.outbox import OutboxEvent
 from app.models.thesis import ThesisReview, ThesisVersion, ThesisWork
@@ -196,11 +199,24 @@ async def test_review_rework_approval_and_admission(monkeypatch):
         assert (await client.post(f"{base}/submit")).status_code == 200
         current[0] = User(id=str(teacher), login="teacher", roles=("teacher",))
         assert (await client.post(f"{base}/admit")).status_code == 422
+        invalid = await client.post(
+            f"{base}/versions/{first}/reviews", json={"body": "abc\u0000def", "decision": "rework"}
+        )
+        assert invalid.status_code == 400 and invalid.json()["code"] == "validation_error"
+        session.expire_all()
+        assert session.get(ThesisWork, UUID(work_id)).status == "submitted"
+        assert not session.scalars(select(ThesisReview)).all()
+        assert len(session.scalars(select(AuditRecord)).all()) == 1
+        assert len(session.scalars(select(OutboxEvent)).all()) == 1
         review = await client.post(
             f"{base}/versions/{first}/reviews", json={"body": "Доработать", "decision": "rework"}
         )
         assert review.status_code == 201 and review.json()["status"] == "rework"
         current[0] = User(id=str(student), login="student", roles=("student",))
+        assert (await client.get(base)).json()["status"] == "rework"
+        assert "body" not in (await client.get(base)).json()
+        assert "Доработать" not in (await client.get(f"{base}/versions")).text
+        assert "Доработать" not in (await client.get("/api/v1/theses?role=student")).text
         assert (await client.post(f"{base}/submit")).status_code == 422
         second = (await client.post(f"{base}/versions")).json()["version"]["id"]
         assert (await client.post(f"{base}/versions/{second}/confirm")).status_code == 200
@@ -243,6 +259,7 @@ async def test_review_rework_approval_and_admission(monkeypatch):
 
         received = json.loads(cloud_event(events[0]))
         assert received["type"] == "thesis.submitted"
+        assert "body" not in events[1].data
         assert received["data"]["work_id"] == work_id
         assert received["data"]["version_id"] == first
         assert len(session.scalars(select(AuditRecord)).all()) == 7
@@ -410,3 +427,170 @@ async def test_list_skips_inaccessible_batches_and_filters_student():
         assert [x["id"] for x in approved.json()["items"]] == [str(UUID(int=104))]
     session.close()
     engine.dispose()
+
+
+@pytest.fixture
+def work_list_app():
+    """Создать тысячу работ с различными владельцами для чтения через API."""
+    engine = create_engine(
+        "sqlite://", poolclass=StaticPool, execution_options={"schema_translate_map": {"app": None}}
+    )
+    ThesisWork.__table__.create(engine)
+    app = FastAPI()
+    register_exception_handlers(app)
+    app.include_router(theses.router, prefix="/api/v1")
+    with Session(engine, expire_on_commit=False) as session:
+        session.add_all(
+            [
+                ThesisWork(
+                    id=UUID(int=n),
+                    type="course",
+                    student_id=UUID(int=n + 1000),
+                    supervisor_id=uuid4(),
+                    status="draft",
+                )
+                for n in range(1, 1001)
+            ]
+        )
+        session.commit()
+        app.dependency_overrides[get_lks_session] = lambda: AsyncSessionAdapter(session)
+        yield app, engine
+    engine.dispose()
+
+
+async def test_reviewer_work_card_and_validation(work_list_app):
+    """Открыть карточку по точечному праву на чтение, сохранив ограничения списков."""
+    app, _ = work_list_app
+    reviewer = User(id=str(uuid4()), login="reviewer", roles=("reviewer",))
+    app.dependency_overrides[get_current_user] = lambda: reviewer
+
+    class Assignments:
+        async def has_access(self, user_id, resource, resource_id, action):
+            return (
+                user_id == reviewer.id
+                and resource == "thesis_work"
+                and (resource_id, action) in {(str(UUID(int=1)), "read"), (str(UUID(int=2)), "thesis_review")}
+            )
+
+    app.dependency_overrides[get_access_client] = Assignments
+    base = "/api/v1/theses"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        for role in ("supervisor", "student"):
+            assert (await client.get(base, params={"role": role})).status_code == 403
+        for url in (f"{base}?role=supervisor&limit=0", f"{base}/invalid/versions"):
+            invalid = await client.get(url)
+            assert invalid.status_code == 400 and invalid.json()["code"] == "validation_error"
+            assert invalid.headers["content-type"] == "application/problem+json"
+        card = await client.get(f"{base}/{UUID(int=1)}")
+        assert card.status_code == 200
+        assert card.json()["status"] == "draft" and card.json()["type"] == "course"
+        assert card.json()["id"] == str(UUID(int=1)) and "body" not in card.json()
+        for n in (2, 3):
+            assert (await client.get(f"{base}/{UUID(int=n)}")).status_code == 403
+        assert (await client.get(f"{base}/{UUID(int=1001)}")).status_code == 404
+
+
+def test_thesis_problem_contract():
+    """Проверить согласованность ошибок входных данных и переходов во всех операциях."""
+    from app.main import app
+
+    for path, methods in app.openapi()["paths"].items():
+        if path.startswith("/api/v1/theses"):
+            for operation in methods.values():
+                for code in ("400", "422"):
+                    problem = operation["responses"][code]["content"]["application/problem+json"]
+                    assert problem["schema"]["$ref"] == "#/components/schemas/Problem"
+
+
+@pytest.mark.parametrize("role", ["student", "supervisor"])
+@pytest.mark.parametrize("visible", [(), (201, 202, 400, 999)])
+async def test_sparse_access_scan_is_bounded(work_list_app, role, visible):
+    """Ограничить поиск и продолжить его после пустых страниц без утечки чужих ID."""
+    app, engine = work_list_app
+
+    class CursorStore(dict):
+        async def get(self, key):
+            return super().get(key)
+
+        async def set(self, key, position, ex):
+            assert ex == 900
+            self[key] = position
+            return True
+
+    app.state.redis = CursorStore()
+    user = User(id=str(uuid4()), login="test", roles=("student", "teacher"))
+    app.dependency_overrides[get_current_user] = lambda: user
+    calls, queries = [], []
+    event.listen(engine, "before_cursor_execute", lambda *_: queries.append(1))
+
+    class ScopedAccess:
+        async def has_access(self, user_id, resource, resource_id, action):
+            calls.append(resource_id)
+            if role == "student":
+                assert resource == "student" and action == "thesis_create"
+                return UUID(resource_id).int - 1000 in visible
+            assert resource == "thesis_work" and action == "read"
+            return UUID(resource_id).int in visible
+
+    app.dependency_overrides[get_access_client] = ScopedAccess
+    params = {"role": role, "limit": 1, "status": "draft"}
+    result = []
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        for page in range(20):
+            queries.clear()
+            calls.clear()
+            response = await client.get("/api/v1/theses", params=params)
+            assert response.status_code == 200
+            assert len(queries) == 1 and len(calls) <= 200, (len(queries), len(calls))
+            data = response.json()
+            assert len(data["items"]) <= 1
+            result.extend(UUID(item["id"]).int for item in data["items"])
+            cursor = data["next_cursor"]
+            if not page:
+                assert not result and cursor
+            if cursor is None:
+                break
+            if cursor.startswith("scan:"):
+                assert cursor not in app.state.redis.values()
+            else:
+                assert UUID(cursor).int in visible
+            params["cursor"] = cursor
+            if page == 0:
+                base = "/api/v1/theses"
+                for altered in (
+                    {"status": "approved"},
+                    {"role": "student" if role == "supervisor" else "supervisor"},
+                ):
+                    assert (await client.get(base, params=params | altered)).status_code == 400
+                app.dependency_overrides[get_current_user] = lambda: User(
+                    id=str(uuid4()), login="other", roles=user.roles
+                )
+                assert (await client.get(base, params=params)).status_code == 400
+                app.dependency_overrides[get_current_user] = lambda: user
+                store = app.state.redis
+                app.state.redis = None
+                assert (await client.get(base, params=params)).status_code == 503
+                app.state.redis = CursorStore()
+                assert (await client.get(base, params=params)).status_code == 400
+                app.state.redis = store
+        else:
+            pytest.fail("Пагинация не завершилась")
+    assert result == list(visible)
+
+
+async def test_scan_cursor_redis_errors():
+    """Обработать двоичный ответ Redis и сбои чтения или записи позиции."""
+    redis = AsyncMock()
+    cursors = ThesisCursors(redis)
+    position = uuid4()
+    scope = (str(uuid4()), "student", None)
+    redis.get.return_value = str(position).encode()
+    token = await cursors.save(position, *scope)
+    assert await cursors.resolve(token, *scope) == position
+    redis.set.side_effect = RedisError()
+    redis.get.side_effect = RedisError()
+    with pytest.raises(ApiError) as write:
+        await cursors.save(position, *scope)
+    with pytest.raises(ApiError) as read:
+        await cursors.resolve(token, *scope)
+    assert read.value.status_code == write.value.status_code == 503
