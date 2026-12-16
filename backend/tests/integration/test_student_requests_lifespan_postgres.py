@@ -52,7 +52,10 @@ async def live_client(application, port):
         await asyncio.wait_for(running, timeout=10)
 
 
-async def test_certificate_with_application_lifespan(tmp_path, monkeypatch, unused_tcp_port) -> None:
+@pytest.mark.parametrize("delivery", ["electronic", "paper"])
+async def test_certificate_with_application_lifespan(
+    tmp_path, monkeypatch, unused_tcp_port, synthetic_pdf, delivery
+) -> None:
     """Проверить авторизацию, состояния и файл без подмены сервиса и сессии."""
     dsn = os.environ.get("LKS_REQUESTS_TEST_DSN", "")
     if not dsn:
@@ -130,7 +133,12 @@ async def test_certificate_with_application_lifespan(tmp_path, monkeypatch, unus
                     version=1,
                     title="Справка",
                     kind="study_certificate",
-                    fields={"fields": [{"name": "delivery", "type": "string", "required": True}]},
+                    fields={
+                        "fields": [
+                            {"name": "delivery", "type": "string", "required": True},
+                            {"name": "pickup_location", "type": "string"},
+                        ]
+                    },
                     is_active=True,
                 )
             )
@@ -146,10 +154,20 @@ async def test_certificate_with_application_lifespan(tmp_path, monkeypatch, unus
                 assert templates.status_code == 200 and str(template_id) in [
                     row["id"] for row in templates.json()
                 ]
+                if delivery == "paper":
+                    missing_location = await client.post(
+                        "/api/v1/certificates/study",
+                        headers=headers("student"),
+                        json={"template_id": str(template_id), "delivery": "paper"},
+                    )
+                    assert missing_location.status_code == 422
+                answers = {"template_id": str(template_id), "delivery": delivery}
+                if delivery == "paper":
+                    answers["pickup_location"] = "Учебный офис"
                 created = await client.post(
                     "/api/v1/certificates/study",
                     headers=headers("student"),
-                    json={"template_id": str(template_id), "delivery": "electronic"},
+                    json=answers,
                 )
                 assert created.status_code == 201, created.text
                 request_id = UUID(created.json()["id"])
@@ -168,22 +186,24 @@ async def test_certificate_with_application_lifespan(tmp_path, monkeypatch, unus
                 assert (
                     await client.post(transition, headers=headers("staff"), json={"status": "in_progress"})
                 ).status_code == 200
-                assert (
-                    await client.post(transition, headers=headers("staff"), json={"status": "ready"})
-                ).status_code == 409
-                uploaded = await client.post(
-                    f"{path}/attachments",
-                    headers={**headers("staff"), "Content-Type": "application/pdf"},
-                    content=b"%PDF-test",
-                )
-                assert uploaded.status_code == 201, uploaded.text
+                if delivery == "electronic":
+                    assert (
+                        await client.post(transition, headers=headers("staff"), json={"status": "ready"})
+                    ).status_code == 409
+                    uploaded = await client.post(
+                        f"{path}/attachments",
+                        headers={**headers("staff"), "Content-Type": "application/pdf"},
+                        content=synthetic_pdf,
+                    )
+                    assert uploaded.status_code == 201, uploaded.text
                 assert (
                     await client.post(transition, headers=headers("staff"), json={"status": "ready"})
                 ).status_code == 200
-                result = await client.get(
-                    f"{path}/attachments/{uploaded.json()['id']}", headers=headers("student")
-                )
-                assert result.status_code == 200 and result.content == b"%PDF-test"
+                if delivery == "electronic":
+                    result = await client.get(
+                        f"{path}/attachments/{uploaded.json()['id']}", headers=headers("student")
+                    )
+                    assert result.status_code == 200 and result.content == synthetic_pdf
                 assert (
                     await client.post(transition, headers=headers("staff"), json={"status": "issued"})
                 ).status_code == 200
