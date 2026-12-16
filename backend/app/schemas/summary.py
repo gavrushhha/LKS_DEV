@@ -10,6 +10,7 @@ from app.schemas.common import Ref
 from app.schemas.dictionaries import GradingScale
 
 RiskReason = Literal[
+    "risk_policy_unconfirmed",
     "absence_basis_unconfirmed",
     "absence_denominator_zero",
     "admission_policy_unconfirmed",
@@ -46,9 +47,9 @@ class StudentSummary(BaseModel):
     lates: int
     risk: bool | None = Field(
         description=(
-            "Трёхзначный OR условий допуска и пропусков. null означает unknown только вместе "
-            "с risk_status и risk_reasons. Учитываются подтверждённые завершённые обязательные "
-            "занятия без отменённых/уважительных пропусков; неизвестные факты не равны false."
+            "Риск по правилам конкретной дисциплины. Пока политика не согласована, возвращается "
+            "null с risk_status=unknown и причиной risk_policy_unconfirmed. Рейтинг и факты "
+            "посещаемости доступны независимо от готовности политики риска."
         )
     )
     risk_status: Literal["known", "unknown"]

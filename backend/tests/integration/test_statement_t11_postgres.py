@@ -267,7 +267,9 @@ async def rating_world(statements_api, tmp_path, monkeypatch, request):
     file.write_text(json.dumps({str(ctx.source.snapshot.source_guid): manifest}), encoding="utf-8")
     app.state.statement_rating = TandemStatementRating(str(file))
     app.state.statement_policy = ExplicitTestPolicy()
-    return SimpleNamespace(ctx=ctx, file=file, manifest=manifest, lessons=lessons, checked=checked)
+    return SimpleNamespace(
+        ctx=ctx, file=file, manifest=manifest, lessons=lessons, checked=checked, source=source
+    )
 
 
 @pytest.mark.parametrize("rating_world", [WEIGHTED_SCRIPT, AVERAGE_SCRIPT], indirect=True)

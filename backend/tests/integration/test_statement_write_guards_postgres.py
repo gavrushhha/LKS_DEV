@@ -176,8 +176,8 @@ async def test_returned_draft_allows_existing_writes(writing, operation):
 
 @pytest.mark.parametrize("operation", ["patch", "delete", "bulk_update"])
 @pytest.mark.parametrize("expired", [False, True])
-async def test_lessonless_grade_uses_exact_created_at_window(writing, monkeypatch, operation, expired):
-    """Проверить точную границу 30 дней от created_at, не обходя её отсутствием lesson_id."""
+async def test_lessonless_grade_age_limits_only_deletion(writing, monkeypatch, operation, expired):
+    """Сохранить 30-дневное окно удаления, разрешив правку старой оценки без занятия."""
     now = datetime.now(UTC)
     clock = Mock(wraps=datetime)
     clock.now.return_value = now
@@ -192,16 +192,14 @@ async def test_lessonless_grade_uses_exact_created_at_window(writing, monkeypatc
             )
         )
         writing.grade.lesson_id = None
-    if expired and operation != "bulk_update":
+    if expired and operation == "delete":
         with pytest.raises(ApiError) as error:
             await perform(writing, operation)
         assert error.value.code == "edit_window_expired"
     else:
         result = await perform(writing, operation)
         if operation == "bulk_update":
-            assert (result.updated, [e.code for e in result.errors]) == (
-                (0, ["edit_window_expired"]) if expired else (1, [])
-            )
+            assert (result.updated, [e.code for e in result.errors]) == (1, [])
 
 
 async def test_late_lesson_grade_explanation_is_independent_of_24_hours(writing):

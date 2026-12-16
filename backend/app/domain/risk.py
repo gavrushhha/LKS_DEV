@@ -1,4 +1,4 @@
-"""Локальные правила риска по делегированному решению владельца требований."""
+"""Факты посещаемости и прежний расчёт, не определяющий бизнес-риск без политики дисциплины."""
 
 from dataclasses import dataclass
 from datetime import datetime
@@ -7,8 +7,7 @@ from uuid import UUID
 
 from app.domain.brs import GradingRules
 
-RISK_POLICY_VERSION = "lks-risk-20261212-v1"
-WEIGHTED_ADMISSION_MINIMUM = 3.0
+RISK_POLICY_VERSION = "unconfirmed-20261214"
 
 
 class BasisRecord(Protocol):
@@ -41,6 +40,11 @@ class AbsenceRisk:
     unmarked_lessons: int
     revisions: tuple[str, ...]
     provenance: tuple[str, ...]
+
+
+def valid_absence(mark: AttendanceRecord) -> bool:
+    """Учесть уважительные статусы и подтверждённую причину обычного пропуска."""
+    return mark.status in {"excused", "sick"} or (mark.status == "absent" and mark.absence_valid)
 
 
 def absence_risk(
@@ -82,7 +86,7 @@ def absence_risk(
             unknown += 1
             continue
         mark = attendance.get(lesson_id)
-        if mark is not None and mark.status == "absent" and mark.absence_valid:
+        if mark is not None and valid_absence(mark):
             continue
         denominator += 1
         if mark is None:
