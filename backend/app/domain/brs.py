@@ -102,19 +102,30 @@ class CalculationEvent:
     module_id: str
     kind: Literal["action", "load", "other"]
     weight: float | None
+    archived: bool = False
+
+
+def calculation_events(rules: GradingRules) -> tuple[CalculationEvent, ...]:
+    """Сохранить все привязки занятий для посещаемости, включая архивные работы."""
+    return tuple(
+        CalculationEvent(
+            e.lesson_id,
+            e.source_event_id,
+            e.module_id,
+            e.kind,
+            e.weight,
+            e.source_event_guid in rules.archived_controls,
+        )
+        for e in rules.events
+    ) + tuple(
+        CalculationEvent(e.lesson_id, f"local:{e.id}", e.module_id, "action", e.weight, e.archived)
+        for e in rules.local_controls
+    )
 
 
 def active_events(rules: GradingRules) -> tuple[CalculationEvent, ...]:
-    """Выбрать активные колонки, сохранив исходные оценки архивных элементов в истории."""
-    return tuple(
-        CalculationEvent(e.lesson_id, e.source_event_id, e.module_id, e.kind, e.weight)
-        for e in rules.events
-        if e.source_event_guid not in rules.archived_controls
-    ) + tuple(
-        CalculationEvent(e.lesson_id, f"local:{e.id}", e.module_id, "action", e.weight)
-        for e in rules.local_controls
-        if not e.archived
-    )
+    """Выбрать только активные колонки оценок."""
+    return tuple(event for event in calculation_events(rules) if not event.archived)
 
 
 @dataclass(frozen=True)

@@ -8,12 +8,13 @@ from uuid import UUID
 from app.core.config import settings
 from app.core.errors import ApiError
 from app.core.logging import get_logger
-from app.domain.brs import ALGORITHM_VERSION, Mark, active_events, current_rating
+from app.domain.brs import ALGORITHM_VERSION, Mark, calculation_events, current_rating
 from app.domain.risk import (
     RISK_POLICY_VERSION,
     AttendanceRecord,
     BasisRecord,
     absence_risk,
+    valid_absence,
 )
 from app.models.journal import Attendance, Grade
 from app.repositories.journal_summary import SummaryInputs
@@ -73,13 +74,9 @@ class TandemSummaryCalculation:
             raise ApiError(
                 503, "brs_mapping_inconsistent", "Строка студента не связана с контингентом источника"
             )
-        events = {event.lesson_id: event for event in active_events(rules) if event.lesson_id is not None}
-        archived_lessons = {
-            e.lesson_id
-            for e in rules.events
-            if e.lesson_id is not None and e.source_event_guid in rules.archived_controls
+        events = {
+            event.lesson_id: event for event in calculation_events(rules) if event.lesson_id is not None
         }
-        archived_lessons.update(e.lesson_id for e in rules.local_controls if e.archived)
         grades: dict[tuple[UUID, UUID], Grade] = {}
         attendance: dict[tuple[UUID, UUID], Attendance] = {}
         try:
@@ -87,10 +84,10 @@ class TandemSummaryCalculation:
                 # Итоговая оценка ведомости не является текущей оценкой колонки журнала.
                 if grade.grade_type not in {"current", "control"}:
                     continue
-                if grade.lesson_id in archived_lessons:
-                    continue
                 if grade.lesson_id is None or grade.lesson_id not in events:
                     raise ValueError("Оценка не связана с колонкой источника")
+                if events[grade.lesson_id].archived:
+                    continue
                 key = (grade.student_id, grade.lesson_id)
                 if key in grades:
                     raise ValueError("Несколько оценок соответствуют одной колонке источника")
@@ -100,6 +97,8 @@ class TandemSummaryCalculation:
                     "present",
                     "absent",
                     "late",
+                    "excused",
+                    "sick",
                 }:
                     raise ValueError("Посещаемость не связана с поддерживаемой колонкой источника")
                 attendance[(mark.student_id, mark.lesson_id)] = mark
@@ -107,6 +106,7 @@ class TandemSummaryCalculation:
             for student in inputs.students:
                 marks = []
                 lates = 0
+                # Архивируем работу, но сохраняем отметку занятия в посещаемости.
                 for lesson_id, event in events.items():
                     current_grade = grades.get((student.id, lesson_id))
                     absence = attendance.get((student.id, lesson_id))
@@ -118,11 +118,11 @@ class TandemSummaryCalculation:
                         Mark(
                             event.event_id,
                             event.module_id,
-                            event.kind,
+                            "other" if event.archived else event.kind,
                             float(current_grade.value) if current_grade is not None else None,
-                            absence.status == "absent" if absence is not None else None,
-                            absence.absence_valid if absence is not None else False,
-                            event.weight,
+                            absence.status in {"absent", "excused", "sick"} if absence else None,
+                            valid_absence(absence) if absence else False,
+                            None if event.archived else event.weight,
                         )
                     )
                 computed = current_rating(rules, tuple(marks))

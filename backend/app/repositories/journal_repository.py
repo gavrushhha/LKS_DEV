@@ -38,6 +38,7 @@ from app.models.journal import (
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleTeacher
 from app.repositories.bulk_idempotency import reserve_bulk_request
 from app.repositories.dictionary_read import dictionary_ids_by_guid
+from app.repositories.grading_rules import GradingRuleRepository
 from app.repositories.journal_audit import snapshot_grade
 from app.repositories.statement_state import (
     offering_statement_status,
@@ -583,6 +584,9 @@ class JournalRepository:
                 if lesson_ids
                 else {}
             )
+            pending = (
+                await GradingRuleRepository(self._session).pending_lessons(offering) if lesson_ids else set()
+            )
             existing_rows = await self._session.scalars(
                 select(Grade)
                 .where(
@@ -621,6 +625,15 @@ class JournalRepository:
                             )
                         )
                         continue
+                if item.grade_type in {"current", "control"} and item.lesson_id in pending:
+                    result.errors.append(
+                        BulkError(
+                            index=index,
+                            code="grading_element_not_applied",
+                            message="Сначала примените схему с новым элементом контроля",
+                        )
+                    )
+                    continue
                 grade_key = (item.student_id, item.lesson_id, item.grade_type)
                 existing = grades.get(grade_key)
                 if existing is not None:

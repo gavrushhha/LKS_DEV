@@ -287,6 +287,7 @@ async def test_bulk_update_old_lesson_keeps_audit() -> None:
             None,
             key,
             BulkRequestRecord(key=key, actor_id=actor, offering_id=offering, request_hash="hash"),
+            None,
         ]
     )
     session.get = AsyncMock(side_effect=[GradingScale(id=scale_id, name="Тест", values=["4", "5"]), lesson])
@@ -361,6 +362,7 @@ async def test_bulk_old_grade_keeps_comment_rule(roles, comment, allowed, error_
             None,
             key,
             BulkRequestRecord(key=key, actor_id=actor, offering_id=offering, request_hash="hash"),
+            None,
         ]
     )
     session.get = AsyncMock(side_effect=[GradingScale(id=scale_id, name="Тест", values=["4", "5"]), lesson])

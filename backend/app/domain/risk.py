@@ -42,6 +42,11 @@ class AbsenceRisk:
     provenance: tuple[str, ...]
 
 
+def valid_absence(mark: AttendanceRecord) -> bool:
+    """Учесть уважительные статусы и подтверждённую причину обычного пропуска."""
+    return mark.status in {"excused", "sick"} or (mark.status == "absent" and mark.absence_valid)
+
+
 def absence_risk(
     rules: GradingRules,
     basis: dict[UUID, BasisRecord],
@@ -81,7 +86,7 @@ def absence_risk(
             unknown += 1
             continue
         mark = attendance.get(lesson_id)
-        if mark is not None and mark.status == "absent" and mark.absence_valid:
+        if mark is not None and valid_absence(mark):
             continue
         denominator += 1
         if mark is None:

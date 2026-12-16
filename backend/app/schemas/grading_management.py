@@ -6,7 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.domain.brs import GradingRules, LocalControlElement
+from app.domain.brs import GradingRules, LocalControlElement, RuleEvent
 from app.schemas.dictionaries import GradingScale, GradingScaleCreate
 
 Weight = Annotated[float, Field(ge=0, le=70, allow_inf_nan=False)]
@@ -81,6 +81,7 @@ class SchemeRevisionResponse(BaseModel):
     weights: SchemeWeights | None
     script_hash: str
     created_at: datetime
+    source_controls: tuple[RuleEvent, ...] = ()
     local_controls: tuple[LocalControlElement, ...] = ()
     archived_controls: tuple[UUID, ...] = ()
     control_labels: dict[UUID, str] = Field(default_factory=dict)

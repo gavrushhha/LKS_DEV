@@ -6902,6 +6902,12 @@ components:
           type: string
           format: date-time
           title: Created At
+        source_controls:
+          items:
+            $ref: '#/components/schemas/RuleEvent'
+          type: array
+          title: Source Controls
+          default: []
         local_controls:
           items:
             $ref: '#/components/schemas/LocalControlElement'

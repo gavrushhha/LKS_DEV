@@ -4,12 +4,15 @@ import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
+from uuid import UUID
 
 from pydantic import ValidationError
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ApiError
-from app.domain.brs import ALGORITHM_VERSION, GradingRules
+from app.domain.brs import ALGORITHM_VERSION, GradingRules, calculation_events
+from app.models.grading_management import OfferingGradingRevision
 from app.models.grading_rules import GradingRuleSnapshot
 from app.models.journal import Offering
 
@@ -42,6 +45,31 @@ class GradingRuleRepository:
     def __init__(self, session: AsyncSession) -> None:
         """Принять сессию общего пула приложения."""
         self._session = session
+
+    async def pending_lessons(self, offering: Offering) -> set[UUID]:
+        """Найти занятия новой редакции без колонки в действующих правилах под блокировкой offering."""
+        payload = await self._session.scalar(
+            select(OfferingGradingRevision.payload)
+            .where(
+                OfferingGradingRevision.offering_id == offering.id,
+                OfferingGradingRevision.status.in_(("draft", "review", "approved")),
+            )
+            .order_by(OfferingGradingRevision.version.desc())
+            .limit(1)
+        )
+        if payload is None:
+            return set()
+        pending = {
+            event.lesson_id
+            for event in calculation_events(GradingRules.model_validate(payload))
+            if event.lesson_id is not None
+        }
+        current = await self.read(offering)
+        if current is not None:
+            pending.difference_update(
+                event.lesson_id for event in calculation_events(current.rules) if event.lesson_id is not None
+            )
+        return pending
 
     async def read(self, offering: Offering) -> CheckedRules | None:
         """Проверить идентичность, область и отпечаток сохранённых правил."""

@@ -124,10 +124,22 @@ def stand(journal_data, monkeypatch):
     return sessions, offering, lesson, user, period, apply
 
 
+async def _students(sessions, offering, count):
+    ids = [uuid4() for _ in range(count)]
+    async with sessions.begin() as session:
+        group = (await session.get(Offering, offering)).group_id
+        session.add_all(JournalStudent(id=i, name="Студент", group_id=group) for i in ids)
+    return ids
+
+
+async def _student(sessions, offering):
+    return (await _students(sessions, offering, 1))[0]
+
+
 async def test_upsert_defaults_partial_errors_audit_and_replay(stand):
     """Создать пять статусов, обновить без дубля и повторить запрос без нового аудита."""
     sessions, offering, lesson, user, period, apply = stand
-    students = [uuid4() for _ in range(6)]
+    students = await _students(sessions, offering, 6)
     result = await apply(
         [
             {"student_id": str(s), "status": status}
@@ -174,8 +186,8 @@ async def test_upsert_defaults_partial_errors_audit_and_replay(stand):
 
 async def test_concurrent_replays_and_distinct_keys_do_not_duplicate(stand):
     """Выполнить запросы через независимые соединения PostgreSQL."""
-    sessions, _, lesson, _, _, apply = stand
-    student, key = uuid4(), uuid4()
+    sessions, offering, lesson, _, _, apply = stand
+    student, key = await _student(sessions, offering), uuid4()
     body = [{"student_id": str(student), "status": "present"}]
     a, b = await asyncio.gather(apply(body, key), apply(body, key))
     assert a == b and a.created == 1
@@ -223,7 +235,7 @@ async def test_scope_closed_statement_and_missing_lesson(stand):
 async def test_key_expiry_and_operation_namespaces(stand):
     """Разделить ключи оценок и посещаемости и разрешить новое тело после истечения TTL."""
     sessions, offering, lesson, user, _, apply = stand
-    key, student = uuid4(), uuid4()
+    key, student = uuid4(), await _student(sessions, offering)
     async with sessions.begin() as s:
         s.add(
             BulkRequestRecord(
@@ -256,7 +268,8 @@ async def test_api_roundtrip_and_boundary(stand):
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             path = f"/api/v1/journal/offerings/{offering}/attendance:bulk"
-            body = {"lesson_id": str(lesson), "items": [{"student_id": str(uuid4())} for _ in range(200)]}
+            students = await _students(sessions, offering, 200)
+            body = {"lesson_id": str(lesson), "items": [{"student_id": str(s)} for s in students]}
             headers = {"Idempotency-Key": str(uuid4())}
             response = await client.post(path, json=body, headers=headers)
             assert response.status_code == 200, response.text
@@ -288,7 +301,8 @@ async def test_failure_rolls_back_marks_audit_and_reservation(stand, monkeypatch
                 stand[3],
                 uuid4(),
                 AttendanceBulkRequest(
-                    lesson_id=lesson, items=[{"student_id": str(uuid4()), "status": "present"}]
+                    lesson_id=lesson,
+                    items=[{"student_id": str(await _student(sessions, offering)), "status": "present"}],
                 ),
             )
     async with sessions() as s:
@@ -308,8 +322,8 @@ async def test_failure_rolls_back_marks_audit_and_reservation(stand, monkeypatch
 
 async def test_duplicates_empty_batch_and_soft_deleted_history(stand):
     """Сохранить порядок строк, не трогать отсутствующих студентов и историю удаления."""
-    sessions, _, lesson, _, _, apply = stand
-    student, untouched = uuid4(), uuid4()
+    sessions, offering, lesson, _, _, apply = stand
+    student, untouched = await _student(sessions, offering), uuid4()
     result = await apply(
         [
             {"student_id": str(student)},
@@ -332,8 +346,8 @@ async def test_duplicates_empty_batch_and_soft_deleted_history(stand):
 
 async def test_existing_attendance_can_change_after_30_days_with_audit(stand):
     """Изменить давнюю отметку без потери истории и без требования особой роли."""
-    sessions, _, lesson, _, _, apply = stand
-    student = uuid4()
+    sessions, offering, lesson, _, _, apply = stand
+    student = await _student(sessions, offering)
     await apply([{"student_id": str(student)}])
     async with sessions.begin() as s:
         row = await s.get(Lesson, lesson)
@@ -356,7 +370,7 @@ async def test_api_retains_valid_row_with_invalid_unicode(stand):
     app.state.db_sessions = sessions
     app.dependency_overrides[get_current_user] = lambda: user
     try:
-        student = uuid4()
+        student = await _student(sessions, offering)
         data = {"lesson_id": str(lesson), "items": [{"student_id": "\ud800"}, {"student_id": str(student)}]}
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post(
@@ -376,7 +390,7 @@ async def test_replay_checks_current_statement_state(stand):
     """Проверить актуальное состояние до ответа на повтор write-операции."""
     sessions, offering, _, _, period, apply = stand
     key = uuid4()
-    items = [{"student_id": str(uuid4()), "status": "present"}]
+    items = [{"student_id": str(await _student(sessions, offering)), "status": "present"}]
     await apply(items, key)
     async with sessions.begin() as session:
         session.add(
@@ -531,7 +545,10 @@ async def test_api_privileged_roles_still_require_external_resource_access(stand
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post(
             f"/api/v1/journal/offerings/{offering}/attendance:bulk",
-            json={"lesson_id": str(lesson), "items": [{"student_id": str(uuid4())}]},
+            json={
+                "lesson_id": str(lesson),
+                "items": [{"student_id": str(await _student(sessions, offering))}],
+            },
             headers={"Idempotency-Key": str(uuid4())},
         )
     assert response.status_code == 200, response.text
@@ -549,7 +566,7 @@ async def test_successful_key_does_not_bypass_revoked_access(stand, revoke):
     """Повтор не возвращает данные после отзыва ресурсных прав или смены владельца."""
     sessions, offering, lesson, user, _, apply = stand
     key = uuid4()
-    body = [{"student_id": str(uuid4())}]
+    body = [{"student_id": str(await _student(sessions, offering))}]
     assert (await apply(body, key)).created == 1
     if revoke == "resource":
         app.state.access_client.has_access.return_value = False
@@ -630,7 +647,7 @@ async def test_http_attendance_with_application_dependencies(
         policy_file.write_text(json.dumps(policy), encoding="utf-8")
         monkeypatch.setattr(settings, "access_stub_policy_file", str(policy_file))
     monkeypatch.setattr(settings, "lks_db_dsn", SecretStr(os.environ["LKS_T91_TEST_DSN"]))
-    student, key = uuid4(), uuid4()
+    student, key = await _student(sessions, offering), uuid4()
     async with lifespan(app):
         response = await client.post(
             f"/api/v1/journal/offerings/{offering}/attendance:bulk",
@@ -758,7 +775,7 @@ async def test_attendance_age_does_not_block_initial_or_existing_http(
 ):
     ctx = attendance_http
     ctx.current["user"] = User(ctx.user.id, "test", (role,))
-    student = uuid4()
+    student = await _student(ctx.sessions, ctx.offering)
     async with ctx.sessions.begin() as session:
         await session.execute(
             update(Lesson)
@@ -795,7 +812,10 @@ async def test_attendance_replay_survives_local_day_change(attendance_http):
     ctx.current["time"] = datetime(2026, 12, 13, 20, 59, tzinfo=UTC)
     async with ctx.sessions.begin() as session:
         await session.execute(update(Lesson).where(Lesson.id == ctx.lesson).values(date=date(2026, 11, 13)))
-    body = {"lesson_id": str(ctx.lesson), "items": [{"student_id": str(uuid4()), "status": "present"}]}
+    body = {
+        "lesson_id": str(ctx.lesson),
+        "items": [{"student_id": str(await _student(ctx.sessions, ctx.offering)), "status": "present"}],
+    }
     key = str(uuid4())
     first = await ctx.client.post(ctx.path, json=body, headers={"Idempotency-Key": key})
     assert first.status_code == 200
@@ -903,3 +923,38 @@ async def test_attendance_basis_revalidates_unchanged_confirmation_after_midnigh
     refused = await ctx.client.put(ctx.basis_path, json=body)
     assert refused.status_code == 403 and refused.json()["code"] == "edit_window_expired"
     assert await _attendance_counts(ctx) == before
+
+
+async def test_late_attendance_only_writes_enrolled_rows(stand):
+    """Применить давнюю отметку только студенту группы без записи чужих строк и событий."""
+    sessions, offering, lesson, _, _, apply = stand
+    own, foreign = await _students(sessions, offering, 2)
+    unknown = uuid4()
+    async with sessions.begin() as session:
+        (await session.get(Lesson, lesson)).date = date.today() - timedelta(days=365)
+        group = (await session.get(Offering, offering)).group_id
+        other = str(uuid4().int % 2**62)
+        session.add(ScheduleGroup(source_id=other, title="Другая группа"))
+        await session.flush()
+        (await session.get(JournalStudent, foreign)).group_id = other
+        session.add(Attendance(id=uuid4(), lesson_id=lesson, student_id=foreign, status="late"))
+    try:
+        result = await apply([{"student_id": str(i), "status": "present"} for i in (foreign, own, unknown)])
+        assert result.applied == result.created == 1
+        assert [(e.index, e.code) for e in result.errors] == [
+            (0, "student_not_enrolled"),
+            (2, "student_not_enrolled"),
+        ]
+        async with sessions() as session:
+            marks = await session.scalars(select(Attendance).where(Attendance.lesson_id == lesson))
+            assert {m.student_id: m.status for m in marks} == {own: "present", foreign: "late"}
+            for payload in (AuditRecord.after, OutboxEvent.data):
+                rows = await session.scalars(
+                    select(payload).where(payload["lesson_id"].as_string() == str(lesson))
+                )
+                assert [row["student_id"] for row in rows] == [str(own)]
+    finally:
+        async with sessions.begin() as session:
+            (await session.get(JournalStudent, foreign)).group_id = group
+            await session.flush()
+            await session.execute(delete(ScheduleGroup).where(ScheduleGroup.source_id == other))
