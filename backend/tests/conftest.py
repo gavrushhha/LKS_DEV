@@ -1,14 +1,26 @@
 """Общие фикстуры тестов."""
 
+from io import BytesIO
 from unittest.mock import AsyncMock
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from reportlab.pdfgen import canvas
 from starlette.datastructures import State
 
 from app.core.access_deps import get_access_client
 from app.integrations.access import AccessClient
 from app.main import app
+
+
+@pytest.fixture
+def synthetic_pdf() -> bytes:
+    """Создать минимальный корректный PDF без персональных данных."""
+    stream = BytesIO()
+    document = canvas.Canvas(stream)
+    document.drawString(40, 750, "Synthetic document")
+    document.save()
+    return stream.getvalue()
 
 
 @pytest.fixture(autouse=True)
