@@ -74,7 +74,7 @@ def _rebase_draft(revision: OfferingGradingRevision, source: GradingRules) -> Gr
     previous = GradingRules.model_validate(revision.payload)
     _check_source_links(previous, source)
     source_ids = {event.source_event_guid for event in source.events}
-    # Сохранить привязки архивных оценок, даже если источник исключил эти работы.
+    # Из исчезнувших работ нужны только привязки к занятиям для истории оценок и посещаемости.
     events = (
         *source.events,
         *(
@@ -82,6 +82,7 @@ def _rebase_draft(revision: OfferingGradingRevision, source: GradingRules) -> Gr
             for event in previous.events
             if event.source_event_guid in previous.archived_controls
             and event.source_event_guid not in source_ids
+            and event.lesson_id is not None
         ),
     )
     action_ids = {event.source_event_guid for event in events if event.kind == "action"}
@@ -93,7 +94,7 @@ def _rebase_draft(revision: OfferingGradingRevision, source: GradingRules) -> Gr
                 "origin": "local_draft",
                 "local_revision_id": revision.id,
                 "local_controls": previous.local_controls,
-                "archived_controls": previous.archived_controls,
+                "archived_controls": tuple(key for key in previous.archived_controls if key in action_ids),
                 "control_labels": {
                     key: name for key, name in previous.control_labels.items() if key in action_ids
                 },

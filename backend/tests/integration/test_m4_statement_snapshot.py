@@ -1,17 +1,22 @@
 """Снимок исходного рейтинга при подготовке и чтение без повторного расчёта."""
 
 import json
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import update
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import async_sessionmaker
 from test_statement_t11_postgres import rating_world as rating_world
 from test_statements_postgres import prepare
 from test_statements_postgres import statements_api as statements_api
 
-from app.domain.brs import LocalControlElement
-from app.models.journal import Attendance, Offering
+from app.core.deps import User
+from app.domain.brs import AVERAGE_SCRIPT, LocalControlElement
+from app.main import app
+from app.models.journal import Attendance, AuditRecord, Grade, Offering
 from app.repositories.grading_rules import GradingRuleRepository
+from app.services.grading_rule_import import GradingRuleImporter
+from app.source.tandem.grading_rules import EVENTS_SQL, GradingRuleSource
 
 pytestmark = pytest.mark.integration
 
@@ -91,3 +96,113 @@ async def test_archived_control_preserves_attendance_on_refresh(rating_world, lo
     )
     assert refreshed.status_code == 200, refreshed.text
     assert float(refreshed.json()["rows"][0]["current_rating"]) == row["brs_points"]
+
+
+@pytest.fixture
+async def grading_world(rating_world, monkeypatch):
+    """Изолировать историю настроек и ведомости одной откатываемой транзакцией."""
+    ctx = rating_world.ctx
+    async with ctx.engine.connect() as conn:
+        transaction = await conn.begin()
+        sessions = async_sessionmaker(conn, expire_on_commit=False, join_transaction_mode="create_savepoint")
+        with monkeypatch.context() as patch:
+            patch.setattr(ctx, "sessions", sessions)
+            original = app.state.db_sessions
+            app.state.db_sessions = sessions
+            try:
+                yield rating_world
+            finally:
+                app.state.db_sessions = original
+                await transaction.rollback()
+
+
+@pytest.mark.parametrize("rating_world", [AVERAGE_SCRIPT], indirect=True)
+@pytest.mark.parametrize("remove_bound", [False, True])
+async def test_refresh_after_unbound_archived_event_disappears(grading_world, remove_bound):
+    """Удалить из новой формулы только исчезнувший архив без урока и проверить обновление ведомости."""
+    w, ctx = grading_world, grading_world.ctx
+    journal = f"/api/v1/journal/offerings/{ctx.offering_id}"
+    scheme = journal + "/grading-scheme"
+    async with ctx.sessions() as session:
+        scale_id = (await session.get(Offering, ctx.offering_id)).grading_scale_id
+
+    async def assign():
+        ctx.user["current"] = ctx.teacher
+        response = await ctx.client.post(scheme, json={"scale_id": str(scale_id)})
+        assert response.status_code == 200, response.text
+        return response.json()["revision_id"]
+
+    async def apply(identifier):
+        body = {"revision_id": identifier}
+        assert (await ctx.client.post(scheme + "/submit", json=body)).status_code == 200
+        ctx.user["current"] = User(str(uuid4()), "test", ("admin",))
+        for command in ("approve", "apply"):
+            result = await ctx.client.post(scheme + "/" + command, json=body)
+            assert result.status_code == 200, result.text
+
+    async def refresh():
+        ctx.user["current"] = ctx.teacher
+        summary = await ctx.client.get(journal + "/summary")
+        assert summary.status_code == 200, summary.text
+        row = summary.json()["students"][0]
+        w.manifest["rule_revision"] = row["rule_revision"]
+        w.file.write_text(json.dumps({str(ctx.source.snapshot.source_guid): w.manifest}), encoding="utf-8")
+        updated = await ctx.client.post(path, json={"revision": 1})
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["rows"][0]["current_rating"] == "4.0"
+        return row["grades_count"]
+
+    async def reimport(links):
+        async with ctx.sessions.begin() as session:
+            await GradingRuleImporter(session, GradingRuleSource(w.source)).import_rules(
+                ctx.offering_id, w.source.guid, links
+            )
+
+    initial = await assign()
+    await apply(initial)
+    ctx.user["current"] = ctx.teacher
+    statement = await prepare(ctx)
+    path = f"/api/v1/statements/{statement['id']}/refresh-rating"
+    assert await refresh() == 2
+
+    work, load = w.source.rows[EVENTS_SQL]
+    extra = str(uuid4())
+    w.source.rows[EVENTS_SQL].append(work | {"event_id": "12", "event_guid": extra})
+    await reimport(w.source.links)
+    ctx.user["current"] = User(str(uuid4()), "test", ("admin",))
+    recalled = await ctx.client.post(
+        scheme + "/recall", json={"revision_id": initial, "reason": "Новый состав"}
+    )
+    assert recalled.status_code == 200, recalled.text
+    draft = await assign()
+    bound = work["event_guid"]
+    for guid in [bound, extra] if remove_bound else [extra]:
+        element = scheme + "/control-elements/" + guid
+        assert (await ctx.client.patch(element, json={"name": "Архивная работа"})).status_code == 200
+        assert (await ctx.client.delete(element)).status_code == 200
+
+    w.source.rows[EVENTS_SQL] = [load] if remove_bound else [work, load]
+    await reimport({w.lessons[1]: w.source.event_guids[1]} if remove_bound else w.source.links)
+    assert await assign() == draft
+    await apply(draft)
+    assert await refresh() == (1 if remove_bound else 2)
+    current = (await ctx.client.get(scheme)).json()
+    for payload in (current["rules"], current["revisions"][-1]):
+        assert payload["archived_controls"] == ([bound] if remove_bound else [])
+        assert payload["control_labels"] == ({bound: "Архивная работа"} if remove_bound else {})
+    assert {e["source_event_guid"] for e in current["rules"]["events"]} == {bound, load["event_guid"]}
+    async with ctx.sessions() as session:
+        history = await session.scalars(
+            select(AuditRecord.before).where(
+                AuditRecord.entity == "grading_scheme",
+                AuditRecord.entity_id == UUID(draft),
+                AuditRecord.action == "assigned",
+            )
+        )
+        assert any(
+            h
+            and extra in h["rules"]["archived_controls"]
+            and h["rules"]["control_labels"][extra] == "Архивная работа"
+            for h in history
+        )
+        assert await session.scalar(select(Grade.id).where(Grade.lesson_id == w.lessons[0]))
