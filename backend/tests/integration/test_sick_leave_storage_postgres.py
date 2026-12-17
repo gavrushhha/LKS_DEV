@@ -14,7 +14,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.models.journal import Lesson, Offering
-from app.models.sick_leave import SickLeave, SickLeaveLesson, SickLeaveUpload
+from app.models.sick_leave import (
+    SickLeave,
+    SickLeaveLesson,
+    SickLeaveNotification,
+    SickLeaveNotificationBatch,
+    SickLeaveUpload,
+)
 
 pytestmark = pytest.mark.integration
 BACKEND = Path(__file__).resolve().parents[2]
@@ -155,7 +161,13 @@ async def test_unique_lesson_links_and_foreign_keys(storage):
 async def test_migration_tables_match_models(storage):
     """Сверить состав столбцов миграции с моделями и наличие прежнего журнала."""
     connection = await storage.connection()
-    for model in (SickLeave, SickLeaveLesson, SickLeaveUpload):
+    for model in (
+        SickLeave,
+        SickLeaveLesson,
+        SickLeaveUpload,
+        SickLeaveNotification,
+        SickLeaveNotificationBatch,
+    ):
         columns = await connection.run_sync(
             lambda conn, model=model: inspect(conn).get_columns(model.__tablename__, schema="app")
         )

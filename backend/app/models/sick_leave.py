@@ -3,7 +3,18 @@
 import uuid
 from datetime import date, datetime
 
-from sqlalchemy import BigInteger, CheckConstraint, Date, DateTime, ForeignKey, Index, String, Text, Uuid
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    Uuid,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
@@ -62,3 +73,31 @@ class SickLeaveUpload(Base):
     sick_leave_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app.sick_leave.id"), unique=True)
     media_type: Mapped[str] = mapped_column(String(32))
     size_bytes: Mapped[int] = mapped_column(BigInteger)
+
+
+class SickLeaveNotificationBatch(Base):
+    """Надёжное задание подготовки уведомлений об отправленной справке."""
+
+    __tablename__ = "sick_leave_notification_batch"
+    __table_args__ = (
+        CheckConstraint("attempts >= 0", name="ck_sick_leave_notification_attempts"),
+        Index("ix_sick_leave_notification_pending", "planned_at", "next_attempt_at", "queued_at"),
+        {"schema": "app"},
+    )
+    sick_leave_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app.sick_leave.id"), primary_key=True)
+    group_id: Mapped[str | None] = mapped_column(String(64))
+    queued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    planned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    last_error_code: Mapped[str | None] = mapped_column(String(64))
+
+
+class SickLeaveNotification(Base):
+    """Дедупликация уведомления по справке и адресату независимо от хранения outbox."""
+
+    __tablename__ = "sick_leave_notification"
+    __table_args__ = ({"schema": "app"},)
+    sick_leave_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app.sick_leave.id"), primary_key=True)
+    recipient_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    event_id: Mapped[uuid.UUID] = mapped_column(Uuid, unique=True)
