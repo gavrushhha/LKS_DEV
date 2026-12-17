@@ -56,6 +56,8 @@ def include_name(name, type_, parent_names):  # type: ignore[no-untyped-def]
             "sick_leave",
             "sick_leave_lesson",
             "sick_leave_upload",
+            "sick_leave_notification_batch",
+            "sick_leave_notification",
         }
     return True
 
