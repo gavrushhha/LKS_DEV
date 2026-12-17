@@ -228,6 +228,7 @@ jobs:
         run: |
           python -m pytest -o addopts='' -q \
             tests/integration/test_sick_leave_storage_postgres.py \
+            tests/integration/test_sick_leave_notifications_postgres.py \
             tests/integration/test_sick_leave_api_postgres.py --junitxml=sick-leave-integration.xml
           python - <<'PY'
           from xml.etree import ElementTree
