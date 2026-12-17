@@ -3,7 +3,7 @@
 import uuid
 from datetime import date, datetime
 
-from sqlalchemy import CheckConstraint, Date, DateTime, ForeignKey, Index, String, Text, Uuid
+from sqlalchemy import BigInteger, CheckConstraint, Date, DateTime, ForeignKey, Index, String, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
@@ -45,3 +45,20 @@ class SickLeaveLesson(Base):
 
     sick_leave_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app.sick_leave.id"), primary_key=True)
     lesson_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("education.lesson.id"), primary_key=True)
+
+
+class SickLeaveUpload(Base):
+    """Ожидаемые параметры загрузки, назначенные сервером при создании справки."""
+
+    __tablename__ = "sick_leave_upload"
+    __table_args__ = (
+        CheckConstraint("size_bytes > 0", name="ck_sick_leave_upload_size"),
+        CheckConstraint(
+            "media_type IN ('application/pdf', 'image/jpeg', 'image/png')", name="ck_sick_leave_upload_type"
+        ),
+        {"schema": "app"},
+    )
+    file_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    sick_leave_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app.sick_leave.id"), unique=True)
+    media_type: Mapped[str] = mapped_column(String(32))
+    size_bytes: Mapped[int] = mapped_column(BigInteger)

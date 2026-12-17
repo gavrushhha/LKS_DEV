@@ -316,6 +316,16 @@ def verify_openapi_contract(actual: dict[str, Any]) -> None:
             raise ValueError(f"{spec_path.name}: отсутствуют маршруты: {', '.join(sorted(missing))}")
         _verify_journal_contract(expected, actual)
         _verify_scoped_reads(expected, actual)
+        for route in (
+            "/api/v1/sick-leaves",
+            "/api/v1/sick-leaves/{sick_leave_id}",
+            "/api/v1/sick-leaves/{sick_leave_id}/submit",
+        ):
+            if actual["paths"].get(route) != expected["paths"].get(route):
+                raise ValueError(f"{route}: контракт справок не соответствует спецификации")
+        for name, schema in actual["components"]["schemas"].items():
+            if name.startswith("SickLeave") and schema != expected["components"]["schemas"].get(name):
+                raise ValueError(f"{name}: схема справок не соответствует контракту")
         route = "/api/v1/gradebook/{student_id}/retakes/{attempt_id}/transitions"
         if actual["paths"].get(route) != expected["paths"][route]:
             raise ValueError("Контракт переходов пересдач не соответствует спецификации")
