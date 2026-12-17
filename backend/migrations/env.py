@@ -17,6 +17,7 @@ from app.models import (  # noqa: F401
     outbox,
     schedule_dictionary,
     schedule_snapshot,
+    sick_leave,
     statement_support,
     tandem_outbox,
     thesis,
