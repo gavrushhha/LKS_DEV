@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from sqlalchemy import insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,12 +11,19 @@ from app.events.types import ALL_EVENTS, SCHEDULE_SYNC_COMPLETED
 from app.models.outbox import OutboxEvent
 
 
-async def publish(session: AsyncSession, event_type: str, subject: str, data: dict[str, Any]) -> None:
+async def publish(
+    session: AsyncSession,
+    event_type: str,
+    subject: str,
+    data: dict[str, Any],
+    *,
+    event_id: UUID | None = None,
+) -> None:
     """Добавить событие в текущую транзакцию без самостоятельного commit."""
     if event_type not in ALL_EVENTS:
         raise ValueError("Unknown event type")
     values = {
-        "id": uuid4(),
+        "id": event_id if event_id is not None else uuid4(),
         "event_type": event_type,
         "subject": subject,
         "data": data,

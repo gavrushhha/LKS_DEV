@@ -29,7 +29,13 @@ from app.main import app
 from app.models.journal import Attendance, AuditRecord, JournalStudent, Lesson, Offering, Statement
 from app.models.outbox import OutboxEvent
 from app.models.schedule_dictionary import ScheduleGroup
-from app.models.sick_leave import SickLeave, SickLeaveLesson, SickLeaveUpload
+from app.models.sick_leave import (
+    SickLeave,
+    SickLeaveLesson,
+    SickLeaveNotification,
+    SickLeaveNotificationBatch,
+    SickLeaveUpload,
+)
 from app.schemas.sick_leave import SickLeaveUploadForm
 
 pytestmark = pytest.mark.integration
@@ -113,6 +119,12 @@ async def api(api_dsn, monkeypatch):
                     )
                 )
             )
+            await session.execute(
+                delete(SickLeaveNotification).where(SickLeaveNotification.sick_leave_id.in_(ids))
+            )
+            await session.execute(
+                delete(SickLeaveNotificationBatch).where(SickLeaveNotificationBatch.sick_leave_id.in_(ids))
+            )
             await session.execute(delete(SickLeaveLesson).where(SickLeaveLesson.sick_leave_id.in_(ids)))
             await session.execute(delete(SickLeaveUpload).where(SickLeaveUpload.sick_leave_id.in_(ids)))
             await session.execute(delete(SickLeave).where(SickLeave.id.in_(ids)))
@@ -146,6 +158,8 @@ async def test_create_submit_own_and_repeated_submit(api):
             await session.scalars(select(AuditRecord).where(AuditRecord.entity_id == UUID(doc["id"])))
         )
         assert len(events) == 1 and events[0].event_type == "sick_leave.submitted"
+        batch = await session.get(SickLeaveNotificationBatch, UUID(doc["id"]))
+        assert batch is not None and batch.planned_at is None and batch.group_id is None
         assert set(events[0].data) == {"sick_leave_id", "student_id", "from", "to"}
         assert {a.action for a in audits} == {"created", "submitted"}
         assert all("note" not in str(a.after) for a in audits)
@@ -537,6 +551,8 @@ async def test_propose_absences_and_submit_links_once(api, journal_absences):
             )
         )
         assert len(links) == 3
+        batch = await session.get(SickLeaveNotificationBatch, UUID(doc["id"]))
+        assert batch.group_id == journal.group
 
 
 async def test_selected_lessons_are_deduplicated_and_fixed_after_submit(api, journal_absences):
@@ -595,6 +611,8 @@ async def test_links_rollback_with_outbox_failure(api, journal_absences, monkeyp
     )
     response = await api.client.post(f"/api/v1/sick-leaves/{doc['id']}/submit", json={"consent": True})
     assert response.status_code == 503
+    async with api.sessions() as session:
+        assert await session.get(SickLeaveNotificationBatch, UUID(doc["id"])) is None
     assert not any(
         r["linked"]
         for r in (

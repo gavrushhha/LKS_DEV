@@ -13,8 +13,8 @@ from app.events.outbox import publish
 from app.events.types import SICK_LEAVE_SUBMITTED
 from app.integrations.access import AccessClient
 from app.integrations.sick_leave_files import SickLeaveFiles
-from app.models.journal import Attendance, AuditRecord, Lesson
-from app.models.sick_leave import SickLeave, SickLeaveLesson, SickLeaveUpload
+from app.models.journal import Attendance, AuditRecord, JournalStudent, Lesson
+from app.models.sick_leave import SickLeave, SickLeaveLesson, SickLeaveNotificationBatch, SickLeaveUpload
 from app.schemas.sick_leave import (
     SickLeaveAbsence,
     SickLeaveAbsenceList,
@@ -156,6 +156,18 @@ class SickLeaveService:
             # Время первоначального явного согласия не подменяется датой повторного запроса.
             doc.consent_at = doc.consent_at or datetime.now(UTC)
             self._audit(doc, actor, "submitted", {"status": "draft"}, lesson_ids)
+            group_id = await self.session.scalar(
+                select(JournalStudent.group_id).where(
+                    JournalStudent.id == actor,
+                )
+            )
+            self.session.add(
+                SickLeaveNotificationBatch(
+                    sick_leave_id=doc.id,
+                    group_id=group_id,
+                    queued_at=datetime.now(UTC),
+                )
+            )
             await publish(
                 self.session,
                 SICK_LEAVE_SUBMITTED,
