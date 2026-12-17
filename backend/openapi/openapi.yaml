@@ -5244,6 +5244,286 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/sick-leaves:
+    post:
+      tags:
+      - Sick leaves
+      summary: Создать справку и получить форму загрузки
+      description: Создать собственную справку с согласием на обработку.
+      operationId: createSickLeave
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SickLeaveCreate'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SickLeaveCreated'
+        '400':
+          description: Некорректные данные
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав или явного согласия
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Справка не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или не соответствует заявленным параметрам
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Файл превышает допустимый размер
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    get:
+      tags:
+      - Sick leaves
+      summary: Получить свои справки
+      description: Прочитать страницу собственных справок без ссылок на файлы.
+      operationId: listSickLeaves
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Cursor
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SickLeaveList'
+        '400':
+          description: Некорректные данные
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав или явного согласия
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Справка не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или не соответствует заявленным параметрам
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Файл превышает допустимый размер
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/sick-leaves/{sick_leave_id}/submit:
+    post:
+      tags:
+      - Sick leaves
+      summary: Отправить свою справку
+      description: Проверить загруженный файл и отправить справку с явным согласием.
+      operationId: submitSickLeave
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: sick_leave_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Sick Leave Id
+      requestBody:
+        content:
+          application/json:
+            schema:
+              anyOf:
+              - $ref: '#/components/schemas/SickLeaveSubmit'
+              - type: 'null'
+              title: Data
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SickLeaveResult'
+        '400':
+          description: Некорректные данные
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав или явного согласия
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Справка не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или не соответствует заявленным параметрам
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Файл превышает допустимый размер
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/sick-leaves/{sick_leave_id}:
+    get:
+      tags:
+      - Sick leaves
+      summary: Получить свою справку
+      description: Получить личную карточку справки.
+      operationId: getSickLeave
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: sick_leave_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Sick Leave Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SickLeaveResult'
+        '400':
+          description: Некорректные данные
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав или явного согласия
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Справка не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или не соответствует заявленным параметрам
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Файл превышает допустимый размер
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
 components:
   securitySchemes:
     statementFileToken:
@@ -8268,3 +8548,157 @@ components:
       - body
       title: ReworkFeedback
       description: Замечания к отправленной версии при текущем возврате на доработку.
+    SickLeaveCreate:
+      properties:
+        from:
+          type: string
+          format: date
+          title: From
+        to:
+          type: string
+          format: date
+          title: To
+        media_type:
+          type: string
+          enum:
+          - application/pdf
+          - image/jpeg
+          - image/png
+          title: Media Type
+        size_bytes:
+          type: integer
+          exclusiveMinimum: 0.0
+          title: Size Bytes
+        consent:
+          type: boolean
+          title: Consent
+          default: false
+        note:
+          anyOf:
+          - type: string
+            maxLength: 2000
+            pattern: ^[^\u0000]*$
+          - type: 'null'
+          title: Note
+      additionalProperties: false
+      type: object
+      required:
+      - from
+      - to
+      - media_type
+      - size_bytes
+      title: SickLeaveCreate
+      description: Период болезни, согласие и ожидаемые параметры файла.
+    SickLeaveCreated:
+      properties:
+        sick_leave:
+          $ref: '#/components/schemas/SickLeaveResult'
+        upload:
+          $ref: '#/components/schemas/SickLeaveUploadForm'
+      type: object
+      required:
+      - sick_leave
+      - upload
+      title: SickLeaveCreated
+      description: Созданная справка и подписанная форма загрузки её файла.
+    SickLeaveList:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/SickLeaveResult'
+          type: array
+          title: Items
+        next_cursor:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Next Cursor
+      type: object
+      required:
+      - items
+      title: SickLeaveList
+      description: Страница собственных справок студента.
+    SickLeaveResult:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        student_id:
+          type: string
+          format: uuid
+          title: Student Id
+        from:
+          type: string
+          format: date
+          title: From
+        to:
+          type: string
+          format: date
+          title: To
+        file_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: File Id
+        status:
+          type: string
+          enum:
+          - draft
+          - submitted
+          title: Status
+        consent_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Consent At
+        note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Note
+      type: object
+      required:
+      - id
+      - student_id
+      - from
+      - to
+      - file_id
+      - status
+      - consent_at
+      - note
+      title: SickLeaveResult
+      description: Личная карточка справки без ключей хранилища и ссылок загрузки.
+    SickLeaveSubmit:
+      properties:
+        consent:
+          type: boolean
+          title: Consent
+          default: false
+      additionalProperties: false
+      type: object
+      title: SickLeaveSubmit
+      description: Явное согласие студента при отправке справки.
+    SickLeaveUploadForm:
+      properties:
+        url:
+          type: string
+          title: Url
+        fields:
+          additionalProperties:
+            type: string
+          type: object
+          title: Fields
+        expires_in:
+          type: integer
+          title: Expires In
+          default: 900
+      type: object
+      required:
+      - url
+      - fields
+      title: SickLeaveUploadForm
+      description: Параметры подписанной POST-формы S3 с фиксированным типом и размером.

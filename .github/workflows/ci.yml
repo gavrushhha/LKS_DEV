@@ -224,6 +224,22 @@ jobs:
               raise SystemExit("Интеграционные проверки работ должны пройти без пропусков")
           print(f"Интеграционные проверки работ: {tests}, пропущено: {skipped}")
           PY
+      - name: Sick leave PostgreSQL and S3 scenarios without skips
+        run: |
+          python -m pytest -o addopts='' -q \
+            tests/integration/test_sick_leave_storage_postgres.py \
+            tests/integration/test_sick_leave_api_postgres.py --junitxml=sick-leave-integration.xml
+          python - <<'PY'
+          from xml.etree import ElementTree
+
+          report = ElementTree.parse("sick-leave-integration.xml").getroot()
+          suites = [report] if report.tag == "testsuite" else list(report.findall("testsuite"))
+          tests = sum(int(suite.attrib.get("tests", "0")) for suite in suites)
+          skipped = sum(int(suite.attrib.get("skipped", "0")) for suite in suites)
+          if not tests or skipped:
+              raise SystemExit("Проверки справок PostgreSQL/S3 должны пройти без пропусков")
+          print(f"Проверки справок: {tests}, пропущено: {skipped}")
+          PY
       - name: Statements PostgreSQL scenarios without skips
         run: |
           python -m pytest -o addopts='' -q tests/integration/test_statements_postgres.py tests/integration/test_statement_t11_postgres.py tests/integration/test_statement_workflow_postgres.py --junitxml=statement-postgres.xml
