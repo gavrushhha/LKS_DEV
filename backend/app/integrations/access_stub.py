@@ -52,6 +52,9 @@ class StubGrant(BaseModel):
     resource_id: str
     actions: tuple[
         Literal[
+            "sick_leave_create",
+            "sick_leave_read",
+            "sick_leave_submit",
             "thesis_create",
             "thesis_review",
             "thesis_admit",
