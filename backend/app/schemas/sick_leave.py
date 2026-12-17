@@ -31,6 +31,11 @@ class SickLeaveSubmit(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     consent: StrictBool = False
+    lesson_ids: list[UUID] | None = Field(
+        default=None,
+        max_length=200,
+        description="Выбранные пропуски; null — все подходящие, [] — без привязки",
+    )
 
 
 class SickLeaveResult(BaseModel):
@@ -66,4 +71,24 @@ class SickLeaveList(BaseModel):
     """Страница собственных справок студента."""
 
     items: list[SickLeaveResult]
+    next_cursor: UUID | None = None
+
+
+class SickLeaveAbsence(BaseModel):
+    """Собственный пропуск в периоде справки и состояние его привязки."""
+
+    attendance_id: UUID
+    lesson_id: UUID
+    offering_id: UUID
+    date: date
+    pair_number: int
+    status: Literal["absent", "excused", "sick"]
+    respectful: bool
+    linked: bool
+
+
+class SickLeaveAbsenceList(BaseModel):
+    """Страница пропусков, подходящих для собственной справки."""
+
+    items: list[SickLeaveAbsence]
     next_cursor: UUID | None = None
