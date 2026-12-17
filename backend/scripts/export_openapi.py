@@ -320,11 +320,15 @@ def verify_openapi_contract(actual: dict[str, Any]) -> None:
             "/api/v1/sick-leaves",
             "/api/v1/sick-leaves/{sick_leave_id}",
             "/api/v1/sick-leaves/{sick_leave_id}/submit",
+            "/api/v1/sick-leaves/{sick_leave_id}/absences",
+            "/api/v1/journal/offerings/{offering_id}/attendance/{attendance_id}/respectful",
         ):
             if actual["paths"].get(route) != expected["paths"].get(route):
                 raise ValueError(f"{route}: контракт справок не соответствует спецификации")
         for name, schema in actual["components"]["schemas"].items():
-            if name.startswith("SickLeave") and schema != expected["components"]["schemas"].get(name):
+            if name.startswith(("SickLeave", "AttendanceRespectful")) and schema != expected["components"][
+                "schemas"
+            ].get(name):
                 raise ValueError(f"{name}: схема справок не соответствует контракту")
         route = "/api/v1/gradebook/{student_id}/retakes/{attempt_id}/transitions"
         if actual["paths"].get(route) != expected["paths"][route]:

@@ -4,7 +4,7 @@ import asyncio
 import os
 import subprocess
 import sys
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -26,9 +26,10 @@ from app.core.lks_db import get_lks_session
 from app.integrations.access import AccessClient
 from app.integrations.sick_leave_files import S3SickLeaveFiles, get_sick_leave_files
 from app.main import app
-from app.models.journal import AuditRecord
+from app.models.journal import Attendance, AuditRecord, JournalStudent, Lesson, Offering, Statement
 from app.models.outbox import OutboxEvent
-from app.models.sick_leave import SickLeave, SickLeaveUpload
+from app.models.schedule_dictionary import ScheduleGroup
+from app.models.sick_leave import SickLeave, SickLeaveLesson, SickLeaveUpload
 from app.schemas.sick_leave import SickLeaveUploadForm
 
 pytestmark = pytest.mark.integration
@@ -112,6 +113,7 @@ async def api(api_dsn, monkeypatch):
                     )
                 )
             )
+            await session.execute(delete(SickLeaveLesson).where(SickLeaveLesson.sick_leave_id.in_(ids)))
             await session.execute(delete(SickLeaveUpload).where(SickLeaveUpload.sick_leave_id.in_(ids)))
             await session.execute(delete(SickLeave).where(SickLeave.id.in_(ids)))
             await session.execute(delete(AuditRecord).where(AuditRecord.entity_id.in_(ids)))
@@ -405,3 +407,388 @@ async def test_real_s3_upload_and_submit(api, monkeypatch, media_type, content):
         for folder in ("uploads", "submitted"):
             client.delete_object(Bucket=bucket, Key=f"sick-leaves/{folder}/{doc['file_id']}")
         client.close()
+
+
+@pytest.fixture
+async def journal_absences(api):
+    """Подготовить разные статусы, границы периода и чужие пропуски в отдельной группе."""
+    group, offering, teacher, period = str(uuid4().int % 10**18), uuid4(), uuid4(), uuid4()
+    lessons, marks = [], []
+    for day, status, student, deleted in [
+        (1, "absent", api.actor, False),
+        (2, "excused", api.actor, False),
+        (3, "sick", api.actor, False),
+        (2, "present", api.actor, False),
+        (2, "late", api.actor, False),
+        (2, "absent", api.actor, True),
+        (4, "absent", api.actor, False),
+        (2, "absent", api.other, False),
+    ]:
+        lesson = Lesson(
+            id=uuid4(),
+            offering_id=offering,
+            date=date(2026, 12, day),
+            pair_number=1,
+            lesson_type="lecture",
+            extra=True,
+        )
+        lessons.append(lesson)
+        marks.append(
+            Attendance(
+                id=uuid4(),
+                lesson_id=lesson.id,
+                student_id=student,
+                status=status,
+                absence_valid=False,
+                deleted_at=datetime.now(UTC) if deleted else None,
+            )
+        )
+    async with api.sessions() as session, session.begin():
+        session.add(ScheduleGroup(source_id=group))
+        session.add_all(
+            [
+                JournalStudent(id=student, group_id=group, name="Тестовый студент")
+                for student in (api.actor, api.other)
+            ]
+        )
+        await session.flush()
+        session.add(
+            Offering(
+                id=offering, curriculum_unit_id=uuid4(), teacher_id=teacher, group_id=group, period_id=period
+            )
+        )
+        await session.flush()
+        session.add_all(lessons)
+        await session.flush()
+        session.add_all(marks)
+    try:
+        yield SimpleNamespace(
+            group=group, offering=offering, teacher=teacher, period=period, lessons=lessons, marks=marks
+        )
+    finally:
+        lesson_ids, mark_ids = [lesson.id for lesson in lessons], [mark.id for mark in marks]
+        async with api.sessions() as session, session.begin():
+            await session.execute(delete(SickLeaveLesson).where(SickLeaveLesson.lesson_id.in_(lesson_ids)))
+            await session.execute(delete(Attendance).where(Attendance.id.in_(mark_ids)))
+            await session.execute(delete(Statement).where(Statement.offering_id == offering))
+            await session.execute(delete(Lesson).where(Lesson.id.in_(lesson_ids)))
+            await session.execute(delete(Offering).where(Offering.id == offering))
+            await session.execute(delete(JournalStudent).where(JournalStudent.id.in_([api.actor, api.other])))
+            await session.execute(delete(ScheduleGroup).where(ScheduleGroup.source_id == group))
+            await session.execute(delete(AuditRecord).where(AuditRecord.entity_id.in_(mark_ids)))
+            await session.execute(
+                delete(OutboxEvent).where(OutboxEvent.subject.in_([str(i) for i in mark_ids]))
+            )
+
+
+async def submitted(api, **changes):
+    """Создать и отправить справку через HTTP с выбранными занятиями."""
+    doc = await create(api)
+    api.files.uploaded.add(UUID(doc["file_id"]))
+    response = await api.client.post(
+        f"/api/v1/sick-leaves/{doc['id']}/submit", json={"consent": True} | changes
+    )
+    assert response.status_code == 200, response.text
+    return doc
+
+
+def as_staff(api, journal, monkeypatch, roles=("teacher",), actor=None):
+    """Использовать отдельную доверенную личность сотрудника для API журнала."""
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_current_user,
+        lambda: User(id=str(actor or journal.teacher), login="staff", roles=roles),
+    )
+
+
+def respectful_path(journal, index=0):
+    """Получить URL изменения существующего пропуска в журнале."""
+    return f"/api/v1/journal/offerings/{journal.offering}/attendance/{journal.marks[index].id}/respectful"
+
+
+async def test_propose_absences_and_submit_links_once(api, journal_absences):
+    """Включить обе границы периода, исключить чужие/удалённые/непропущенные и не создавать дубли."""
+    journal = journal_absences
+    doc = await create(api)
+    path = f"/api/v1/sick-leaves/{doc['id']}"
+    first = (await api.client.get(path + "/absences?limit=2")).json()
+    second = (
+        await api.client.get(path + "/absences", params={"limit": 2, "cursor": first["next_cursor"]})
+    ).json()
+    rows = first["items"] + second["items"]
+    assert {row["lesson_id"] for row in rows} == {str(lesson.id) for lesson in journal.lessons[:3]}
+    assert not any(row["linked"] or row["respectful"] for row in rows)
+    assert second["next_cursor"] is None
+    api.files.uploaded.add(UUID(doc["file_id"]))
+    responses = await asyncio.gather(
+        *[api.client.post(path + "/submit", json={"consent": True}) for _ in range(3)]
+    )
+    assert [r.status_code for r in responses] == [200, 200, 200]
+    rows = (await api.client.get(path + "/absences")).json()["items"]
+    assert len(rows) == 3 and all(row["linked"] for row in rows)
+    # Отправка студентом связывает справку, но не обходит права записи посещаемости.
+    assert not any(row["respectful"] for row in rows)
+    async with api.sessions() as session:
+        links = list(
+            await session.scalars(
+                select(SickLeaveLesson.lesson_id).where(
+                    SickLeaveLesson.sick_leave_id == UUID(doc["id"]),
+                )
+            )
+        )
+        assert len(links) == 3
+
+
+async def test_selected_lessons_are_deduplicated_and_fixed_after_submit(api, journal_absences):
+    """Привязать только выбранное занятие, не дублировать UUID и запретить смену выбора."""
+    journal = journal_absences
+    selected = str(journal.lessons[0].id)
+    doc = await submitted(api, lesson_ids=[selected, selected])
+    path = f"/api/v1/sick-leaves/{doc['id']}"
+    rows = (await api.client.get(path + "/absences")).json()["items"]
+    assert {r["lesson_id"] for r in rows if r["linked"]} == {selected}
+    assert (
+        await api.client.post(path + "/submit", json={"consent": True, "lesson_ids": [selected]})
+    ).status_code == 200
+    changed = await api.client.post(path + "/submit", json={"consent": True, "lesson_ids": []})
+    assert changed.status_code == 409
+
+
+@pytest.mark.parametrize("index", [3, 4, 5, 6, 7, None])
+async def test_cannot_link_present_foreign_deleted_or_outside_period(api, journal_absences, index):
+    """Отклонить весь выбор без частичных связей при неподходящем UUID занятия."""
+    doc = await create(api)
+    journal = journal_absences
+    selected = journal.lessons[index].id if index is not None else uuid4()
+    response = await api.client.post(
+        f"/api/v1/sick-leaves/{doc['id']}/submit",
+        json={
+            "consent": True,
+            "lesson_ids": [str(journal.lessons[0].id), str(selected)],
+        },
+    )
+    assert response.status_code == 400
+    async with api.sessions() as session:
+        assert (await session.get(SickLeave, UUID(doc["id"]))).status == "draft"
+        assert not list(
+            await session.scalars(
+                select(SickLeaveLesson).where(
+                    SickLeaveLesson.sick_leave_id == UUID(doc["id"]),
+                )
+            )
+        )
+
+
+async def test_links_rollback_with_outbox_failure(api, journal_absences, monkeypatch):
+    """Откатить связи вместе со статусом при отказе записи события отправки."""
+    doc = await create(api)
+    api.files.uploaded.add(UUID(doc["file_id"]))
+    monkeypatch.setattr(
+        "app.services.sick_leave.publish",
+        AsyncMock(
+            side_effect=ApiError(
+                503,
+                "outbox_unavailable",
+                "Очередь недоступна",
+            )
+        ),
+    )
+    response = await api.client.post(f"/api/v1/sick-leaves/{doc['id']}/submit", json={"consent": True})
+    assert response.status_code == 503
+    assert not any(
+        r["linked"]
+        for r in (
+            await api.client.get(
+                f"/api/v1/sick-leaves/{doc['id']}/absences",
+            )
+        ).json()["items"]
+    )
+
+
+async def test_foreign_sick_leave_cannot_expose_absences(api, journal_absences, monkeypatch):
+    """Не раскрыть пропуски справки другого студента даже с разрешающим access."""
+    doc = await create(api)
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_current_user,
+        lambda: User(id=str(api.other), login="other", roles=("student",)),
+    )
+    assert (await api.client.get(f"/api/v1/sick-leaves/{doc['id']}/absences")).status_code == 403
+
+
+async def test_journal_api_marks_respectful_once_and_keeps_status(api, journal_absences, monkeypatch):
+    """Пометить через API преподавателя, сохранить полный аудит и одно событие при гонке повторов."""
+    journal = journal_absences
+    doc = await submitted(api)
+    as_staff(api, journal, monkeypatch)
+    responses = await asyncio.gather(
+        *[api.client.post(respectful_path(journal), json={"sick_leave_id": doc["id"]}) for _ in range(3)]
+    )
+    assert [r.status_code for r in responses] == [200, 200, 200], [r.text for r in responses]
+    assert sum(r.json()["changed"] for r in responses) == 1
+    async with api.sessions() as session:
+        mark = await session.get(Attendance, journal.marks[0].id)
+        assert mark.status == "absent" and mark.absence_valid is True
+        audits = list(await session.scalars(select(AuditRecord).where(AuditRecord.entity_id == mark.id)))
+        events = list(await session.scalars(select(OutboxEvent).where(OutboxEvent.subject == str(mark.id))))
+        assert len(audits) == len(events) == 1
+        assert audits[0].before["absence_valid"] is False and audits[0].after["absence_valid"] is True
+        assert audits[0].actor_id == journal.teacher
+        assert events[0].event_type == "attendance.marked"
+        assert "note" not in str(audits[0].after) + str(events[0].data)
+
+
+@pytest.mark.parametrize("role", ["student", "parent", "curator"])
+async def test_student_cannot_self_approve_absence(api, journal_absences, monkeypatch, role):
+    """Запретить самоподтверждение справки ролями без права записи журнала."""
+    doc = await submitted(api)
+    as_staff(api, journal_absences, monkeypatch, roles=(role,), actor=api.actor)
+    assert (
+        await api.client.post(respectful_path(journal_absences), json={"sick_leave_id": doc["id"]})
+    ).status_code == 403
+
+
+@pytest.mark.parametrize("status", ["formed", "signed", "closed", "unmapped"])
+async def test_closed_statement_blocks_respectful_update(api, journal_absences, monkeypatch, status):
+    """Не менять пропуск при фиксации, подписи, закрытии или неизвестном состоянии ведомости."""
+    journal = journal_absences
+    doc = await submitted(api)
+    async with api.sessions() as session, session.begin():
+        session.add(
+            Statement(
+                offering_id=journal.offering, period_id=journal.period, version=1, status=status, rows=[]
+            )
+        )
+    as_staff(api, journal, monkeypatch, roles=("admin",))
+    response = await api.client.post(respectful_path(journal), json={"sick_leave_id": doc["id"]})
+    assert response.status_code == (503 if status == "unmapped" else 403), response.text
+    async with api.sessions() as session:
+        assert (await session.get(Attendance, journal.marks[0].id)).absence_valid is False
+
+
+async def test_changed_presence_cannot_be_overwritten(api, journal_absences, monkeypatch):
+    """Не восстановить старый пропуск, если преподаватель уже отметил присутствие."""
+    journal = journal_absences
+    doc = await submitted(api)
+    async with api.sessions() as session, session.begin():
+        mark = await session.get(Attendance, journal.marks[0].id)
+        mark.status = "present"
+    as_staff(api, journal, monkeypatch)
+    response = await api.client.post(respectful_path(journal), json={"sick_leave_id": doc["id"]})
+    assert response.status_code == 409
+    async with api.sessions() as session:
+        mark = await session.get(Attendance, journal.marks[0].id)
+        assert mark.status == "present" and mark.absence_valid is False
+
+
+async def test_no_link_or_draft_cannot_justify_absence(api, journal_absences, monkeypatch):
+    """Требовать отправленную справку с явной связью, а не произвольный UUID документа."""
+    draft = await create(api)
+    doc = await submitted(api, lesson_ids=[])
+    as_staff(api, journal_absences, monkeypatch)
+    for document_id in [draft["id"], doc["id"], str(uuid4())]:
+        response = await api.client.post(
+            respectful_path(journal_absences), json={"sick_leave_id": document_id}
+        )
+        assert response.status_code == 409
+
+
+@pytest.mark.parametrize("resource", ["offering", "group"])
+async def test_resource_denial_and_revocation_block_replay(api, journal_absences, monkeypatch, resource):
+    """Повторно проверить права преподавателя и группы после успешного запроса."""
+    journal = journal_absences
+    doc = await submitted(api)
+    as_staff(api, journal, monkeypatch)
+    assert (
+        await api.client.post(respectful_path(journal), json={"sick_leave_id": doc["id"]})
+    ).status_code == 200
+    api.provider.has_access.side_effect = lambda user, kind, ident, action: kind != resource
+    response = await api.client.post(respectful_path(journal), json={"sick_leave_id": doc["id"]})
+    assert response.status_code == 403
+
+
+async def test_journal_failure_rolls_back_flag_audit_and_event(api, journal_absences, monkeypatch):
+    """Откатить признак уважительности и аудит при сбое транзакционной очереди журнала."""
+    journal = journal_absences
+    doc = await submitted(api)
+    as_staff(api, journal, monkeypatch)
+    monkeypatch.setattr(
+        "app.repositories.attendance_repository.publish",
+        AsyncMock(
+            side_effect=ApiError(
+                503,
+                "outbox_unavailable",
+                "Очередь недоступна",
+            )
+        ),
+    )
+    response = await api.client.post(respectful_path(journal), json={"sick_leave_id": doc["id"]})
+    assert response.status_code == 503
+    async with api.sessions() as session:
+        assert (await session.get(Attendance, journal.marks[0].id)).absence_valid is False
+        assert not list(
+            await session.scalars(
+                select(AuditRecord).where(
+                    AuditRecord.entity_id == journal.marks[0].id,
+                )
+            )
+        )
+
+
+async def test_other_teacher_cannot_confirm_absence(api, journal_absences, monkeypatch):
+    """Не дать преподавателю чужой дисциплины записать уважительность даже с широким access."""
+    doc = await submitted(api)
+    as_staff(api, journal_absences, monkeypatch, actor=uuid4())
+    response = await api.client.post(respectful_path(journal_absences), json={"sick_leave_id": doc["id"]})
+    assert response.status_code == 403
+
+
+async def test_unenrolled_student_cannot_be_confirmed(api, journal_absences, monkeypatch):
+    """Проверить актуальную принадлежность группе, даже если справка уже привязана."""
+    doc = await submitted(api)
+    async with api.sessions() as session, session.begin():
+        student = await session.get(JournalStudent, api.actor)
+        student.group_id = None
+    as_staff(api, journal_absences, monkeypatch)
+    response = await api.client.post(respectful_path(journal_absences), json={"sick_leave_id": doc["id"]})
+    assert response.status_code == 422
+
+
+async def test_another_students_linked_document_cannot_justify_absence(api, journal_absences, monkeypatch):
+    """Отклонить чужое основание даже при ошибочной связи в локальной БД."""
+    journal = journal_absences
+    async with api.sessions() as session, session.begin():
+        doc = SickLeave(
+            id=uuid4(),
+            student_id=api.other,
+            from_date=date(2026, 12, 1),
+            to_date=date(2026, 12, 3),
+            status="submitted",
+            file_id=uuid4(),
+            consent_at=datetime.now(UTC),
+        )
+        session.add(doc)
+        await session.flush()
+        session.add(SickLeaveLesson(sick_leave_id=doc.id, lesson_id=journal.lessons[0].id))
+        doc_id = str(doc.id)
+    as_staff(api, journal, monkeypatch)
+    response = await api.client.post(respectful_path(journal), json={"sick_leave_id": doc_id})
+    assert response.status_code == 409
+
+
+async def test_statement_lock_is_checked_even_after_success(api, journal_absences, monkeypatch):
+    """Запретить повтор после закрытия ведомости без обхода проверки из-за прежнего успеха."""
+    journal = journal_absences
+    doc = await submitted(api)
+    as_staff(api, journal, monkeypatch)
+    assert (
+        await api.client.post(respectful_path(journal), json={"sick_leave_id": doc["id"]})
+    ).status_code == 200
+    async with api.sessions() as session, session.begin():
+        session.add(
+            Statement(
+                offering_id=journal.offering, period_id=journal.period, version=1, status="closed", rows=[]
+            )
+        )
+    response = await api.client.post(respectful_path(journal), json={"sick_leave_id": doc["id"]})
+    assert response.status_code == 403

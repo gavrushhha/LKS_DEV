@@ -11,6 +11,7 @@ from app.core.errors import PROBLEM_CONTENT_TYPE
 from app.core.lks_db import LksSessionDep
 from app.integrations.sick_leave_files import SickLeaveFiles, get_sick_leave_files
 from app.schemas.sick_leave import (
+    SickLeaveAbsenceList,
     SickLeaveCreate,
     SickLeaveCreated,
     SickLeaveList,
@@ -81,6 +82,22 @@ async def list_sick_leaves(
 ) -> SickLeaveList:
     """Прочитать страницу собственных справок без ссылок на файлы."""
     return await service.list(user, limit, cursor)
+
+
+@router.get(
+    "/{sick_leave_id}/absences",
+    operation_id="listSickLeaveAbsences",
+    summary="Подобрать свои пропуски за период справки",
+)
+async def list_sick_leave_absences(
+    sick_leave_id: UUID,
+    user: CurrentUser,
+    service: ServiceDep,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    cursor: UUID | None = None,
+) -> SickLeaveAbsenceList:
+    """Получить активные пропуски текущего студента и состояние их привязки."""
+    return await service.absences(user, sick_leave_id, limit, cursor)
 
 
 @router.get("/{sick_leave_id}", operation_id="getSickLeave", summary="Получить свою справку")
