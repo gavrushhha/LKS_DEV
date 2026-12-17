@@ -49,7 +49,7 @@ def include_name(name, type_, parent_names):  # type: ignore[no-untyped-def]
     if type_ == "schema":
         return name in {Base.metadata.schema, "app"}
     if type_ == "table" and parent_names.get("schema_name") == "app":
-        return name in {"thesis_work", "thesis_version", "thesis_review"}
+        return name in {"thesis_work", "thesis_version", "thesis_review", "sick_leave", "sick_leave_lesson"}
     return True
 
 
