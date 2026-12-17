@@ -5524,6 +5524,171 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/journal/offerings/{offering_id}/attendance/{attendance_id}/respectful:
+    post:
+      tags:
+      - Journal
+      summary: Признать пропуск уважительным по справке
+      description: Действующие права записи журнала, зачисление студента и открытая ведомость обязательны. Нужна привязанная
+        отправленная справка с файлом и согласием. Изменяется только признак уважительности, статус присутствия сохраняется.
+        Повтор не создаёт дубли аудита и событий; права и состояние проверяются заново.
+      operationId: markAttendanceRespectful
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: offering_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Offering Id
+      - name: attendance_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Attendance Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AttendanceRespectfulRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttendanceRespectfulResult'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Сервис недоступен
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Конфликт ключа идемпотентности
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Нарушено бизнес-правило
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Пропуск дисциплины не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/sick-leaves/{sick_leave_id}/absences:
+    get:
+      tags:
+      - Sick leaves
+      summary: Подобрать свои пропуски за период справки
+      description: Получить активные пропуски текущего студента и состояние их привязки.
+      operationId: listSickLeaveAbsences
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: sick_leave_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Sick Leave Id
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Cursor
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SickLeaveAbsenceList'
+        '400':
+          description: Некорректные данные
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав или явного согласия
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Справка не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или не соответствует заявленным параметрам
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Файл превышает допустимый размер
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
 components:
   securitySchemes:
     statementFileToken:
@@ -8678,6 +8843,16 @@ components:
           type: boolean
           title: Consent
           default: false
+        lesson_ids:
+          anyOf:
+          - items:
+              type: string
+              format: uuid
+            type: array
+            maxItems: 200
+          - type: 'null'
+          title: Lesson Ids
+          description: Выбранные пропуски; null — все подходящие, [] — без привязки
       additionalProperties: false
       type: object
       title: SickLeaveSubmit
@@ -8702,3 +8877,108 @@ components:
       - fields
       title: SickLeaveUploadForm
       description: Параметры подписанной POST-формы S3 с фиксированным типом и размером.
+    AttendanceRespectfulRequest:
+      properties:
+        sick_leave_id:
+          type: string
+          format: uuid
+          title: Sick Leave Id
+      additionalProperties: false
+      type: object
+      required:
+      - sick_leave_id
+      title: AttendanceRespectfulRequest
+      description: Основание признания уже существующего пропуска уважительным.
+    AttendanceRespectfulResult:
+      properties:
+        attendance_id:
+          type: string
+          format: uuid
+          title: Attendance Id
+        lesson_id:
+          type: string
+          format: uuid
+          title: Lesson Id
+        sick_leave_id:
+          type: string
+          format: uuid
+          title: Sick Leave Id
+        respectful:
+          type: boolean
+          title: Respectful
+        changed:
+          type: boolean
+          title: Changed
+      type: object
+      required:
+      - attendance_id
+      - lesson_id
+      - sick_leave_id
+      - respectful
+      - changed
+      title: AttendanceRespectfulResult
+      description: Подтверждённая уважительность пропуска без изменения статуса присутствия.
+    SickLeaveAbsence:
+      properties:
+        attendance_id:
+          type: string
+          format: uuid
+          title: Attendance Id
+        lesson_id:
+          type: string
+          format: uuid
+          title: Lesson Id
+        offering_id:
+          type: string
+          format: uuid
+          title: Offering Id
+        date:
+          type: string
+          format: date
+          title: Date
+        pair_number:
+          type: integer
+          title: Pair Number
+        status:
+          type: string
+          enum:
+          - absent
+          - excused
+          - sick
+          title: Status
+        respectful:
+          type: boolean
+          title: Respectful
+        linked:
+          type: boolean
+          title: Linked
+      type: object
+      required:
+      - attendance_id
+      - lesson_id
+      - offering_id
+      - date
+      - pair_number
+      - status
+      - respectful
+      - linked
+      title: SickLeaveAbsence
+      description: Собственный пропуск в периоде справки и состояние его привязки.
+    SickLeaveAbsenceList:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/SickLeaveAbsence'
+          type: array
+          title: Items
+        next_cursor:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Next Cursor
+      type: object
+      required:
+      - items
+      title: SickLeaveAbsenceList
+      description: Страница пропусков, подходящих для собственной справки.
