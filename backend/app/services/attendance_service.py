@@ -58,7 +58,10 @@ class AttendanceService:
         user: User,
     ) -> AttendanceRespectfulResult:
         """Подтвердить уважительность по справке с действующими правами записи журнала."""
-        actor_id = await self._require_write(offering_id, user)
+        if not set(user.roles) & {"teacher", "methodist", "admin"}:
+            raise ApiError(403, "insufficient_scope", "Нет прав на отметку посещаемости")
+        # Репозиторий проверяет роль, обе области и свежие права под блокировкой дисциплины.
+        actor_id = grade_actor_id(user)
         return await self._repository.mark_respectful(
             offering_id,
             attendance_id,

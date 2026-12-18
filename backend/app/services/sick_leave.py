@@ -40,7 +40,9 @@ class SickLeaveService:
         if "student" not in user.roles:
             raise ApiError(403, "insufficient_scope", "Доступно только студенту")
         actor = grade_actor_id(user)
-        if not await self.access.has_access(user.id, "student", str(actor), f"sick_leave_{action}"):
+        if not await self.access.has_access(
+            user.id, "student", str(actor), f"sick_leave_{action}", fresh=True
+        ):
             raise ApiError(403, "insufficient_scope", "Недостаточно прав")
         return actor
 

@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy import Select, or_, select
+from sqlalchemy import Select, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import User, grade_actor_id
@@ -27,7 +27,8 @@ class StaffScope:
     """Подтверждённые группы полной карточки и дисциплины ограниченного чтения."""
 
     groups: frozenset[str]
-    offerings: frozenset[UUID]
+    offerings: frozenset[tuple[UUID, str]]
+    actor: UUID
 
 
 class SickLeaveStaffService:
@@ -52,37 +53,36 @@ class SickLeaveStaffService:
         actions = ("sick_leave_read", "sick_leave_download") if download else ("sick_leave_read",)
         if roles & {"curator", "deanery"}:
             assigned = await self.directory.groups_for(actor, user.roles)
+            if group_id is not None:
+                assigned &= {group_id}
             for group in sorted(assigned):
                 allowed = True
                 for action in actions:
-                    if not await self.access.has_access(user.id, "group", group, action):
+                    if not await self.access.has_access(user.id, "group", group, action, fresh=True):
                         allowed = False
                 if allowed:
                     groups.add(group)
-        offerings: set[UUID] = set()
+        offerings: set[tuple[UUID, str]] = set()
         teaching_groups: set[str] = set()
         if "teacher" in roles and not download:
-            rows = (
-                await self.session.execute(
-                    select(Offering.id, Offering.group_id).where(
-                        Offering.teacher_id == actor,
-                    )
-                )
-            ).all()
+            query = select(Offering.id, Offering.group_id).where(Offering.teacher_id == actor)
+            if group_id is not None:
+                query = query.where(Offering.group_id == group_id)
+            rows = (await self.session.execute(query)).all()
             for offering, group in rows:
-                if await self.access.has_access(user.id, "group", group, "sick_leave_read") and (
-                    await self.access.has_access(user.id, "offering", str(offering), "sick_leave_read")
+                if await self.access.has_access(user.id, "group", group, "sick_leave_read", fresh=True) and (
+                    await self.access.has_access(
+                        user.id, "offering", str(offering), "sick_leave_read", fresh=True
+                    )
                 ):
-                    if group_id is None or group == group_id:
-                        offerings.add(offering)
-                        teaching_groups.add(group)
+                    offerings.add((offering, group))
+                    teaching_groups.add(group)
         if group_id is not None:
             if group_id not in groups | teaching_groups:
                 raise ApiError(403, "insufficient_scope", "Группа вне области ответственности")
-            groups &= {group_id}
         if not groups and not offerings:
             raise ApiError(403, "insufficient_scope", "Нет подтверждённой области справок")
-        return StaffScope(frozenset(groups), frozenset(offerings))
+        return StaffScope(frozenset(groups), frozenset(offerings), actor)
 
     @staticmethod
     def _query(scope: StaffScope) -> Select[SickLeave, str | None]:
@@ -96,7 +96,8 @@ class SickLeaveStaffService:
             .join(Offering, Offering.id == Lesson.offering_id)
             .where(
                 SickLeaveLesson.sick_leave_id == SickLeave.id,
-                Offering.id.in_(scope.offerings),
+                tuple_(Offering.id, Offering.group_id).in_(scope.offerings),
+                Offering.teacher_id == scope.actor,
                 Offering.group_id == JournalStudent.group_id,
                 Lesson.date >= SickLeave.from_date,
                 Lesson.date <= SickLeave.to_date,
@@ -141,7 +142,8 @@ class SickLeaveStaffService:
         )
         if group not in scope.groups:
             query = query.join(Offering, Offering.id == Lesson.offering_id).where(
-                Offering.id.in_(scope.offerings),
+                tuple_(Offering.id, Offering.group_id).in_(scope.offerings),
+                Offering.teacher_id == scope.actor,
                 Offering.group_id == group,
             )
         lessons = list(await self.session.scalars(query.order_by(SickLeaveLesson.lesson_id)))
