@@ -24,6 +24,7 @@ from app.schemas.sick_leave import (
     SickLeaveResult,
     SickLeaveSubmit,
 )
+from app.services.sick_leave_download import read_sick_leave_file
 
 
 class SickLeaveService:
@@ -260,6 +261,15 @@ class SickLeaveService:
         """Получить свою справку без доступа к объектам хранилища."""
         actor = await self._actor(user, "read")
         return SickLeaveResult.model_validate(await self._own(actor, doc_id))
+
+    async def download(self, user: User, doc_id: UUID) -> tuple[bytes, str]:
+        """Проверить личную область и отдельное право скачивания перед чтением файла."""
+        actor = await self._actor(user, "read")
+        await self._actor(user, "download")
+        async with self.session.begin():
+            doc = await self._own(actor, doc_id)
+            result = await read_sick_leave_file(self.session, self.files, doc, actor)
+        return result
 
     async def list(self, user: User, limit: int, cursor: UUID | None) -> SickLeaveList:
         """Прочитать страницу справок только текущего студента."""
