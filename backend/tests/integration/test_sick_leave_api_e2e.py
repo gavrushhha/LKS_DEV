@@ -167,6 +167,7 @@ async def _upload(case, media_type="application/pdf", content=b"%PDF-1.7\ntest")
         json=PAYLOAD | {"media_type": media_type, "size_bytes": len(content)},
     )
     assert response.status_code == 201, response.text
+    assert response.headers["cache-control"] == "private, no-store"
     doc, form = response.json()["sick_leave"], response.json()["upload"]
     case.files.append(doc["file_id"])
     uploaded = await case.client.post(
@@ -195,10 +196,12 @@ async def test_upload_link_notify_and_staff_access(acceptance, media_type, conte
     path = f"/api/v1/sick-leaves/{doc['id']}"
     absences = await case.client.get(path + "/absences", headers=_headers())
     assert absences.status_code == 200, absences.text
+    assert absences.headers["cache-control"] == "private, no-store"
     expected = {str(lesson.id) for lesson in case.journal.lessons[:3]}
     assert {item["lesson_id"] for item in absences.json()["items"]} == expected
     submitted = await case.client.post(path + "/submit", headers=_headers(), json={"consent": True})
     assert submitted.status_code == 200 and submitted.json()["status"] == "submitted"
+    assert submitted.headers["cache-control"] == "private, no-store"
     async with case.sessions() as session:
         links = await session.scalars(
             select(SickLeaveLesson.lesson_id).where(SickLeaveLesson.sick_leave_id == UUID(doc["id"]))
@@ -255,6 +258,7 @@ async def test_upload_link_notify_and_staff_access(acceptance, media_type, conte
         assert downloaded.headers["cache-control"] == "private, no-store"
     teacher = await case.client.get(path + "?scope=group", headers=_headers("teacher"))
     assert teacher.status_code == 200 and set(teacher.json()) == {"id", "from", "to", "status", "lesson_ids"}
+    assert teacher.headers["cache-control"] == "private, no-store"
     assert set(teacher.json()["lesson_ids"]) == expected
     for role, suffix in (("teacher", "?scope=group"), ("outsider", "?scope=group"), ("other", "")):
         assert (await case.client.get(path + "/file" + suffix, headers=_headers(role))).status_code == 403

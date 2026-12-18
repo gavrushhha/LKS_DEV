@@ -43,7 +43,16 @@ _ERRORS: dict[int | str, dict[str, Any]] = {
         (503, "Зависимость недоступна"),
     )
 }
-router = APIRouter(prefix="/sick-leaves", tags=["Sick leaves"], responses=_ERRORS)
+
+
+async def _prevent_caching(response: Response) -> None:
+    """Не сохранять медицинские карточки и подписанные формы в HTTP-кэше."""
+    response.headers["Cache-Control"] = "private, no-store"
+
+
+router = APIRouter(
+    prefix="/sick-leaves", tags=["Sick leaves"], responses=_ERRORS, dependencies=[Depends(_prevent_caching)]
+)
 
 
 def get_sick_leave_service(
