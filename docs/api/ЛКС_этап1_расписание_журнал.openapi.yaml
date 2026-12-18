@@ -5834,6 +5834,585 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/teacher-docs:
+    post:
+      tags:
+      - Teacher documents
+      summary: Создать свой документ
+      description: Создать черновик от имени текущего преподавателя.
+      operationId: createTeacherDoc
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DocCreate'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocResult'
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав на документ
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Документ или вложение не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Документ или файл в неподходящем состоянии
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Вложение превышает допустимый размер
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    get:
+      tags:
+      - Teacher documents
+      summary: Получить свои документы
+      description: Получить страницу собственных документов с необязательным фильтром состояния.
+      operationId: listTeacherDocs
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - draft
+            - in_review
+            - approved
+            - rejected
+            - archived
+            type: string
+          - type: 'null'
+          title: Status
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Cursor
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocList'
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав на документ
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Документ или вложение не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Документ или файл в неподходящем состоянии
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Вложение превышает допустимый размер
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/teacher-docs/{doc_id}:
+    get:
+      tags:
+      - Teacher documents
+      summary: Прочитать свой документ
+      description: Прочитать карточку и метаданные вложений своего документа.
+      operationId: getTeacherDoc
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: doc_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Doc Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocResult'
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав на документ
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Документ или вложение не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Документ или файл в неподходящем состоянии
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Вложение превышает допустимый размер
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    patch:
+      tags:
+      - Teacher documents
+      summary: Изменить свой черновик
+      description: Изменить тип или заголовок без смены владельца и статуса.
+      operationId: patchTeacherDoc
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: doc_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Doc Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DocPatch'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocResult'
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав на документ
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Документ или вложение не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Документ или файл в неподходящем состоянии
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Вложение превышает допустимый размер
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/teacher-docs/{doc_id}/attachments:
+    post:
+      tags:
+      - Teacher documents
+      summary: Получить форму загрузки вложения
+      description: Создать параметры вложения и ограниченную S3-форму для своего черновика.
+      operationId: createTeacherDocAttachment
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: doc_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Doc Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AttachmentCreate'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttachmentUpload'
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав на документ
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Документ или вложение не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Документ или файл в неподходящем состоянии
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Вложение превышает допустимый размер
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/teacher-docs/{doc_id}/attachments/{file_id}/complete:
+    post:
+      tags:
+      - Teacher documents
+      summary: Подтвердить загрузку вложения
+      description: Проверить загруженные байты и сохранить защищённую копию файла.
+      operationId: completeTeacherDocAttachment
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: doc_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Doc Id
+      - name: file_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: File Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttachmentResult'
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав на документ
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Документ или вложение не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Документ или файл в неподходящем состоянии
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Вложение превышает допустимый размер
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/teacher-docs/{doc_id}/attachments/{file_id}:
+    delete:
+      tags:
+      - Teacher documents
+      summary: Удалить вложение из черновика
+      description: Удалить связь вложения со своим черновиком.
+      operationId: removeTeacherDocAttachment
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: doc_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Doc Id
+      - name: file_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: File Id
+      responses:
+        '204':
+          description: Successful Response
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав на документ
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Документ или вложение не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Документ или файл в неподходящем состоянии
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Вложение превышает допустимый размер
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/teacher-docs/{doc_id}/attachments/{file_id}/file:
+    get:
+      tags:
+      - Teacher documents
+      summary: Скачать своё подтверждённое вложение
+      description: Выдать файл вложением после авторизации и успешной записи аудита.
+      operationId: downloadTeacherDocAttachment
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: doc_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Doc Id
+      - name: file_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: File Id
+      responses:
+        '200':
+          description: Подтверждённое вложение
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав на документ
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Документ или вложение не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Документ или файл в неподходящем состоянии
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Вложение превышает допустимый размер
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
 components:
   securitySchemes:
     statementFileToken:
@@ -9240,3 +9819,189 @@ components:
       - items
       title: SickLeaveStaffList
       description: Страница карточек с индивидуальным ограничением полей по области сотрудника.
+    AttachmentCreate:
+      properties:
+        filename:
+          type: string
+          maxLength: 255
+          minLength: 1
+          pattern: ^[^\x00-\x1f\x7f/\\]+$
+          title: Filename
+        media_type:
+          type: string
+          maxLength: 127
+          minLength: 3
+          pattern: ^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*$
+          title: Media Type
+        size_bytes:
+          type: integer
+          maximum: 2147483647.0
+          exclusiveMinimum: 0.0
+          title: Size Bytes
+      additionalProperties: false
+      type: object
+      required:
+      - filename
+      - media_type
+      - size_bytes
+      title: AttachmentCreate
+      description: Ожидаемые имя, MIME и точный размер нового файла.
+    AttachmentResult:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        filename:
+          type: string
+          title: Filename
+        media_type:
+          type: string
+          title: Media Type
+        size_bytes:
+          type: integer
+          title: Size Bytes
+        ready:
+          type: boolean
+          title: Ready
+      type: object
+      required:
+      - id
+      - filename
+      - media_type
+      - size_bytes
+      - ready
+      title: AttachmentResult
+      description: Метаданные вложения без внутренних ключей хранилища.
+    AttachmentUpload:
+      properties:
+        attachment:
+          $ref: '#/components/schemas/AttachmentResult'
+        upload:
+          $ref: '#/components/schemas/UploadForm'
+      type: object
+      required:
+      - attachment
+      - upload
+      title: AttachmentUpload
+      description: Созданное вложение и форма его загрузки.
+    DocCreate:
+      properties:
+        type:
+          type: string
+          maxLength: 64
+          minLength: 1
+          pattern: ^[^\u0000]+$
+          title: Type
+        title:
+          type: string
+          maxLength: 500
+          minLength: 1
+          pattern: ^[^\u0000]+$
+          title: Title
+      additionalProperties: false
+      type: object
+      required:
+      - type
+      - title
+      title: DocCreate
+      description: Тип и заголовок нового документа без клиентского владельца и статуса.
+    DocList:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/DocResult'
+          type: array
+          title: Items
+        next_cursor:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Next Cursor
+      type: object
+      required:
+      - items
+      title: DocList
+      description: Страница собственных документов в стабильном порядке UUID.
+    DocPatch:
+      properties:
+        type:
+          anyOf:
+          - type: string
+            maxLength: 64
+            minLength: 1
+            pattern: ^[^\u0000]+$
+          - type: 'null'
+          title: Type
+        title:
+          anyOf:
+          - type: string
+            maxLength: 500
+            minLength: 1
+            pattern: ^[^\u0000]+$
+          - type: 'null'
+          title: Title
+      additionalProperties: false
+      type: object
+      title: DocPatch
+      description: Разрешённые изменения полей черновика.
+    DocResult:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        owner_teacher_id:
+          type: string
+          format: uuid
+          title: Owner Teacher Id
+        type:
+          type: string
+          title: Type
+        title:
+          type: string
+          title: Title
+        status:
+          type: string
+          enum:
+          - draft
+          - in_review
+          - approved
+          - rejected
+          - archived
+          title: Status
+        attachments:
+          items:
+            $ref: '#/components/schemas/AttachmentResult'
+          type: array
+          title: Attachments
+      type: object
+      required:
+      - id
+      - owner_teacher_id
+      - type
+      - title
+      - status
+      title: DocResult
+      description: Карточка документа с метаданными вложений.
+    UploadForm:
+      properties:
+        url:
+          type: string
+          title: Url
+        fields:
+          additionalProperties:
+            type: string
+          type: object
+          title: Fields
+        expires_in:
+          type: integer
+          title: Expires In
+          default: 900
+      type: object
+      required:
+      - url
+      - fields
+      title: UploadForm
+      description: Подписанная форма S3, ограниченная одним вложением.

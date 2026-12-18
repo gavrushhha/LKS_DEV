@@ -316,6 +316,14 @@ def verify_openapi_contract(actual: dict[str, Any]) -> None:
             raise ValueError(f"{spec_path.name}: отсутствуют маршруты: {', '.join(sorted(missing))}")
         _verify_journal_contract(expected, actual)
         _verify_scoped_reads(expected, actual)
+        for route, definition in actual_paths.items():
+            if route.startswith("/api/v1/teacher-docs") and definition != expected["paths"].get(route):
+                raise ValueError(f"{route}: контракт документов преподавателя не соответствует спецификации")
+        for name, schema in actual["components"]["schemas"].items():
+            if (name.startswith(("Doc", "Attachment")) or name == "UploadForm") and schema != expected[
+                "components"
+            ]["schemas"].get(name):
+                raise ValueError(f"{name}: схема документов преподавателя не соответствует спецификации")
         for route in (
             "/api/v1/sick-leaves",
             "/api/v1/sick-leaves/{sick_leave_id}",

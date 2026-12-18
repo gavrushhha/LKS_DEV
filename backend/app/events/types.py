@@ -5,6 +5,8 @@ THESIS_REVIEWED = "thesis.reviewed"
 THESIS_ADMITTED = "thesis.admitted"
 SICK_LEAVE_SUBMITTED = "sick_leave.submitted"
 NOTIFICATION_REQUESTED = "notification.requested"
+DOC_CREATED = "doc.created"
+DOC_UPDATED = "doc.updated"
 
 LESSON_CREATED = "lesson.created"
 GRADE_CREATED = "grade.created"
@@ -18,6 +20,8 @@ SCHEDULE_SYNC_COMPLETED = "schedule.sync.completed"
 SCHEDULE_SOURCE_DEGRADED = "schedule.source.degraded"
 
 ALL_EVENTS = (
+    DOC_CREATED,
+    DOC_UPDATED,
     NOTIFICATION_REQUESTED,
     SICK_LEAVE_SUBMITTED,
     THESIS_SUBMITTED,

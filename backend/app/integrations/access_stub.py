@@ -49,11 +49,15 @@ class StubGrant(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
     user_id: UUID
-    resource: Literal["offering", "group", "grading_scale", "gradebook", "student", "thesis_work"]
+    resource: Literal["offering", "group", "grading_scale", "gradebook", "student", "thesis_work", "teacher"]
     resource_id: str
     actions: tuple[
         Literal[
             "sick_leave_create",
+            "doc_create",
+            "doc_read",
+            "doc_write",
+            "doc_download",
             "sick_leave_read",
             "sick_leave_download",
             "sick_leave_submit",
@@ -140,7 +144,7 @@ class StubAccessProvider:
 
     async def has_access(self, user_id: str, resource: str, resource_id: str, action: str) -> bool:
         """Получить явное разрешение на ресурс и действие."""
-        allow_wildcard = resource not in {"student", "thesis_work"} or (
+        allow_wildcard = resource not in {"student", "thesis_work", "teacher"} or (
             resource == "thesis_work" and action == "read" and user_id in self._admins
         )
         return any(
