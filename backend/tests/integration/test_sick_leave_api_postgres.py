@@ -868,6 +868,7 @@ async def test_staff_reads_assigned_group_and_downloads_with_audit(
     monkeypatch,
     role,
 ):
+    """Выдать куратору или деканату полную карточку своей группы и сохранить аудит файла."""
     doc = await submitted(api)
     principal = staff_directory.curator if role == "curator" else staff_directory.dean
     reader(monkeypatch, principal, (role,))
@@ -895,6 +896,7 @@ async def test_staff_reads_assigned_group_and_downloads_with_audit(
 
 
 async def test_teacher_receives_only_minimal_fields_and_own_lessons(api, journal_absences, monkeypatch):
+    """Исключить медицинские поля, чужие занятия и скачивание из области преподавателя."""
     doc = await submitted(api)
     journal = journal_absences
     # Второе занятие связано со справкой, но преподаватель у него другой.
@@ -932,6 +934,7 @@ async def test_teacher_receives_only_minimal_fields_and_own_lessons(api, journal
 async def test_unrelated_roles_do_not_grant_staff_read(
     api, journal_absences, staff_directory, monkeypatch, role
 ):
+    """Не расширять доступ сотрудников посторонними ролями или одним разрешающим grant."""
     doc = await submitted(api)
     reader(monkeypatch, staff_directory.curator, (role,))
     assert (await api.client.get("/api/v1/sick-leaves?scope=group")).status_code == 403
@@ -942,6 +945,7 @@ async def test_unrelated_roles_do_not_grant_staff_read(
 async def test_other_group_filter_card_and_file_are_forbidden(
     api, journal_absences, staff_directory, monkeypatch
 ):
+    """Отказать в чужой группе и карточке до чтения файла или раскрытия заметки."""
     doc = await submitted(api)
     async with api.sessions() as session, session.begin():
         other = SickLeave(
@@ -972,6 +976,7 @@ async def test_other_group_filter_card_and_file_are_forbidden(
 async def test_revoked_assignment_is_rechecked_without_restart(
     api, journal_absences, staff_directory, monkeypatch
 ):
+    """Применить отзыв назначения на следующем запросе без перезапуска API."""
     doc = await submitted(api)
     reader(monkeypatch, staff_directory.curator, ("curator",))
     path = f"/api/v1/sick-leaves/{doc['id']}/file?scope=group"
@@ -992,6 +997,7 @@ async def test_revoked_assignment_is_rechecked_without_restart(
 
 @pytest.mark.parametrize("action", ["sick_leave_read", "sick_leave_download"])
 async def test_file_requires_both_current_grants(api, journal_absences, staff_directory, monkeypatch, action):
+    """Проверить отдельные разрешения чтения и скачивания перед обращением к файлу."""
     doc = await submitted(api)
     reader(monkeypatch, staff_directory.dean, ("deanery",))
     api.provider.has_access.side_effect = lambda user, kind, identifier, requested: requested != action
@@ -1000,6 +1006,7 @@ async def test_file_requires_both_current_grants(api, journal_absences, staff_di
 
 
 async def test_owner_download_and_foreign_owner_denial(api, monkeypatch):
+    """Выдать файл владельцу и отказать другому студенту даже с разрешающим access."""
     doc = await submitted(api)
     path = f"/api/v1/sick-leaves/{doc['id']}/file"
     assert (await api.client.get(path)).status_code == 200
@@ -1009,6 +1016,7 @@ async def test_owner_download_and_foreign_owner_denial(api, monkeypatch):
 
 
 async def test_staff_cannot_read_drafts(api, journal_absences, staff_directory, monkeypatch):
+    """Сохранить черновики в личной области владельца."""
     doc = await create(api)
     reader(monkeypatch, staff_directory.curator, ("curator",))
     assert (await api.client.get("/api/v1/sick-leaves?scope=group")).json()["items"] == []
@@ -1017,6 +1025,7 @@ async def test_staff_cannot_read_drafts(api, journal_absences, staff_directory, 
 
 
 async def test_pagination_applies_scope_before_limit(api, journal_absences, staff_directory, monkeypatch):
+    """Получить все разрешённые карточки без потерь и повторов между страницами."""
     docs = [await submitted(api) for _ in range(3)]
     reader(monkeypatch, staff_directory.curator, ("curator",))
     first = (await api.client.get("/api/v1/sick-leaves?scope=group&limit=2")).json()
@@ -1077,6 +1086,7 @@ async def test_file_storage_failure_does_not_create_success_audit(api, monkeypat
 
 
 async def test_audit_failure_never_returns_file_bytes(api, monkeypatch):
+    """Не вернуть байты клиенту, если обязательный аудит скачивания не сохранился."""
     doc = await submitted(api)
     from sqlalchemy.ext.asyncio import AsyncSession
 
