@@ -5,6 +5,7 @@ from fastapi import APIRouter
 from app.api.v1 import (
     attendance_basis,
     dictionaries,
+    doc_tasks,
     doc_workflow,
     gradebook,
     grading_management,
@@ -26,6 +27,8 @@ api_router.include_router(attendance_basis.router)
 api_router.include_router(statements.router)
 api_router.include_router(theses.router)
 api_router.include_router(sick_leaves.router)
+# Статический путь tasks должен распознаваться до параметра UUID карточки.
+api_router.include_router(doc_tasks.router)
 api_router.include_router(teacher_docs.router)
 api_router.include_router(doc_workflow.router)
 api_router.include_router(dictionaries.router)

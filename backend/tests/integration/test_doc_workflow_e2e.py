@@ -46,7 +46,7 @@ async def acceptance(api, monkeypatch, unused_tcp_port):
                     user_id=actor,
                     resource="teacher_doc",
                     resource_id=doc_id,
-                    actions=("doc_approve", "doc_reject"),
+                    actions=("doc_approve", "doc_reject", "doc_task_read"),
                 )
                 for actor in actors[1:]
             ]
@@ -105,6 +105,7 @@ async def test_real_http_linear_route(acceptance, count, reject):
         return {"Authorization": f"Bearer {tokens[index]}"}
 
     assert (await client.post(ROOT, json=DOC)).status_code == 401
+    assert (await client.get(f"{ROOT}/tasks")).status_code == 401
     response = await client.post(ROOT, json=DOC, headers=headers(0))
     assert response.status_code == 201, response.text
     doc = response.json()
@@ -114,11 +115,28 @@ async def test_real_http_linear_route(acceptance, count, reject):
     assert response.status_code == 200, response.text
     task = response.json()["steps"][0]["task"]["id"]
     assert (await client.post(f"{ROOT}/tasks/{task}/approve", headers=headers(0))).status_code == 422
+    assert (await client.get(f"{ROOT}/tasks", headers=headers(0))).json()["items"] == []
+    for future in range(2, count + 1):
+        assert (await client.get(f"{ROOT}/tasks", headers=headers(future))).json()["items"] == []
     for step in range(1, count + 1):
+        inbox = await client.get(
+            f"{ROOT}/tasks", params={"status": "pending", "limit": 1}, headers=headers(step)
+        )
+        assert inbox.status_code == 200, inbox.text
+        assert [item["id"] for item in inbox.json()["items"]] == [task]
+        assert inbox.json()["next_cursor"] is None
         action = "reject" if reject and step == 2 else "approve"
+        decided = task
         response = await client.post(f"{ROOT}/tasks/{task}/{action}", headers=headers(step))
         assert response.status_code == 200, response.text
         task = response.json()["next_task_id"]
+        assert (await client.get(f"{ROOT}/tasks", headers=headers(step))).json()["items"] == []
+        history = await client.get(
+            f"{ROOT}/tasks",
+            params={"status": "rejected" if action == "reject" else "approved"},
+            headers=headers(step),
+        )
+        assert [item["id"] for item in history.json()["items"]] == [decided]
         if action == "reject":
             break
     assert task is None

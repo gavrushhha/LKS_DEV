@@ -7,6 +7,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.schemas.teacher_docs import DocStatus
 
+ApprovalTaskStatus = Literal["pending", "approved", "rejected"]
+
 
 class RouteStepCreate(BaseModel):
     """Единственный адресат одного шага маршрута."""
@@ -38,7 +40,14 @@ class ApprovalTaskResult(BaseModel):
     doc_id: UUID
     step_id: UUID
     assignee_user_id: UUID
-    status: Literal["pending", "approved", "rejected"]
+    status: ApprovalTaskStatus
+
+
+class ApprovalTaskList(BaseModel):
+    """Страница доступных задач текущего согласующего."""
+
+    items: list[ApprovalTaskResult]
+    next_cursor: UUID | None
 
 
 class RouteStepResult(BaseModel):
