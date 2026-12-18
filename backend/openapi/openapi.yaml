@@ -1783,8 +1783,8 @@ paths:
       summary: Массовая отметка посещаемости
       description: До 200 записей за вызов, идемпотентно по Idempotency-Key. Требуются право записи в дисциплину через
         access и занятие этой дисциплины. Преподаватель ведёт только свою дисциплину. Отказ в доступе — 403, недоступная
-        проверка прав — 503. До 30 календарных дней включительно действует обычная запись; позже только methodist/admin
-        с непустой причиной reason. Срок проверяется и при replay.
+        проверка прав — 503. Давность занятия не ограничивает запись; состояние ведомости и актуальные права проверяются
+        также при replay. Все изменения аудируются.
       operationId: bulkUpsertAttendance
       security:
       - bearerAuth: []
@@ -1847,7 +1847,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '422':
-          description: Для поздней записи отсутствует причина
+          description: Нарушение бизнес-правил
           content:
             application/problem+json:
               schema:
@@ -1864,10 +1864,10 @@ paths:
       - Journal
       summary: Сводка и БРС
       description: 'Рассчитать текущие показатели по проверенным правилам Тандема и текущим локальным оценкам/посещаемости
-        после серверного ограничения области. Неизвестный risk возвращается как null с явными risk_status/risk_reasons
-        и происхождением основания. Применяется локальная политика владельца требований: weighted минимум 3.0,
-        average минимум 3, пропуски строго >25%. GET не обновляет сохранённый рейтинг ведомости. Неполные данные
-        не превращаются в false; отсутствующие или несовместимые правила дают отдельную ошибку 503.'
+        после серверного ограничения области. Неизвестный risk возвращается как null с risk_status=unknown и причиной
+        risk_policy_unconfirmed: правила риска для конкретных дисциплин ещё не согласованы. GET не обновляет сохранённый
+        рейтинг ведомости. Неполные данные не превращаются в false; отсутствующие или несовместимые правила дают отдельную
+        ошибку 503.'
       operationId: getJournalSummary
       security:
       - bearerAuth: []
@@ -4782,6 +4782,1884 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
           description: Срок ссылки истёк
+  /api/v1/journal/offerings/{offering_id}/grading-scheme/control-elements/{element_id}:
+    delete:
+      tags:
+      - Grading scales
+      summary: Архивировать работу с сохранением оценок
+      description: Исключить работу из новой формулы без удаления её оценок и истории.
+      operationId: archiveOfferingControlElement
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: offering_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Offering Id
+      - name: element_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Element Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                  format: uuid
+                title: Response Archiveofferingcontrolelement
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Ресурс не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Состояние или версия несовместимы
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    patch:
+      tags:
+      - Grading scales
+      summary: Изменить название или вес работы в draft
+      description: Изменить работу без переноса оценок или смены занятия.
+      operationId: updateOfferingControlElement
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: offering_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Offering Id
+      - name: element_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Element Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ControlElementPatch'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                  format: uuid
+                title: Response Updateofferingcontrolelement
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Ресурс не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Состояние или версия несовместимы
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/journal/offerings/{offering_id}/grading-scheme/control-elements:
+    post:
+      tags:
+      - Grading scales
+      summary: Добавить пустую контрольную работу в draft
+      description: Создать локальную работу без оценок; доставка настроек планируется после apply.
+      operationId: createOfferingControlElement
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: offering_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Offering Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ControlElementCreate'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                  format: uuid
+                title: Response Createofferingcontrolelement
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Ресурс не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Состояние или версия несовместимы
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/journal/offerings/{offering_id}/grading-scheme/recall:
+    post:
+      tags:
+      - Grading scales
+      summary: Отозвать согласование настроек
+      description: Создать новый draft, сохранив историю и прежнюю применённую формулу.
+      operationId: recallOfferingGradingScheme
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: offering_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Offering Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SchemeAction'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                  format: uuid
+                title: Response Recallofferinggradingscheme
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Ресурс не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Состояние или версия несовместимы
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/journal/offerings/{offering_id}/grading-scheme/templates:
+    get:
+      tags:
+      - Grading scales
+      summary: Доступные шаблоны для дисциплины
+      description: Прочитать варианты выбора без глобального доступа к чужим дисциплинам.
+      operationId: listOfferingGradingTemplates
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: offering_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Offering Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/GradingScale'
+                title: Response Listofferinggradingtemplates
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Ресурс не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Состояние или версия несовместимы
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/theses:
+    post:
+      tags:
+      - Theses
+      summary: Create Work
+      description: Создать работу при подтверждённой принадлежности студента.
+      operationId: create_work_api_v1_theses_post
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkCreate'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkResult'
+        '400':
+          description: Некорректные параметры или тело запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Работа или версия не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или версия уже загружена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Некорректные данные или недопустимое состояние
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    get:
+      tags:
+      - Theses
+      summary: List Works
+      description: Получить страницу работ только в подтверждённой области доступа.
+      operationId: list_works_api_v1_theses_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: role
+        in: query
+        required: true
+        schema:
+          enum:
+          - student
+          - supervisor
+          type: string
+          title: Role
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - draft
+            - submitted
+            - in_review
+            - rework
+            - approved
+            - admitted
+            - defended
+            - rejected
+            type: string
+          - type: 'null'
+          title: Status
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 20
+          title: Limit
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: string
+            pattern: ^scan:[0-9a-f]{32}$
+          - type: 'null'
+          description: 'Передайте next_cursor с теми же ролью и статусом. Курсор scan: действует 15 минут. При истечении срока
+            (400) начните сначала. Если Redis недоступен, операция с ним вернёт 503.'
+          title: Cursor
+        description: 'Передайте next_cursor с теми же ролью и статусом. Курсор scan: действует 15 минут. При истечении срока
+          (400) начните сначала. Если Redis недоступен, операция с ним вернёт 503.'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ThesisList'
+        '400':
+          description: Некорректные параметры или тело запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Работа или версия не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или версия уже загружена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Некорректные данные или недопустимое состояние
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/theses/{work_id}:
+    get:
+      tags:
+      - Theses
+      summary: Получить карточку работы
+      description: Получить карточку работы при подтверждённом доступе к ней.
+      operationId: get_work_api_v1_theses__work_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: work_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Work Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkResult'
+        '400':
+          description: Некорректные параметры или тело запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Работа или версия не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или версия уже загружена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Некорректные данные или недопустимое состояние
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/theses/{work_id}/rework-feedback:
+    get:
+      tags:
+      - Theses
+      summary: Получить текущие замечания по доработке
+      description: Выдать студенту-владельцу замечания только по текущему возврату на доработку.
+      operationId: get_rework_feedback_api_v1_theses__work_id__rework_feedback_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: work_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Work Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReworkFeedback'
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+        '400':
+          description: Некорректные параметры или тело запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Работа или текущие замечания не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или версия уже загружена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Некорректные данные или недопустимое состояние
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/theses/{work_id}/versions:
+    post:
+      tags:
+      - Theses
+      summary: Create Version
+      description: Зарезервировать новую версию и выдать ссылку для загрузки без перезаписи.
+      operationId: create_version_api_v1_theses__work_id__versions_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: work_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Work Id
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadResult'
+        '400':
+          description: Некорректные параметры или тело запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Работа или версия не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или версия уже загружена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Некорректные данные или недопустимое состояние
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    get:
+      tags:
+      - Theses
+      summary: List Versions
+      description: Получить историю версий доступной работы.
+      operationId: list_versions_api_v1_theses__work_id__versions_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: work_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Work Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/VersionResult'
+                title: Response List Versions Api V1 Theses  Work Id  Versions Get
+        '400':
+          description: Некорректные параметры или тело запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Работа или версия не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или версия уже загружена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Некорректные данные или недопустимое состояние
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/theses/{work_id}/versions/{version_id}/upload-url:
+    post:
+      tags:
+      - Theses
+      summary: Refresh Upload Url
+      description: Повторно выдать ссылку на незавершённую загрузку владельцу работы.
+      operationId: refresh_upload_url_api_v1_theses__work_id__versions__version_id__upload_url_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: work_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Work Id
+      - name: version_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Version Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadResult'
+        '400':
+          description: Некорректные параметры или тело запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Работа или версия не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или версия уже загружена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Некорректные данные или недопустимое состояние
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/theses/{work_id}/versions/{version_id}/confirm:
+    post:
+      tags:
+      - Theses
+      summary: Confirm Version
+      description: Подтвердить версию только после проверки наличия объекта в S3.
+      operationId: confirm_version_api_v1_theses__work_id__versions__version_id__confirm_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: work_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Work Id
+      - name: version_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Version Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VersionResult'
+        '400':
+          description: Некорректные параметры или тело запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Работа или версия не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или версия уже загружена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Некорректные данные или недопустимое состояние
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/theses/{work_id}/versions/{version_id}/download:
+    get:
+      tags:
+      - Theses
+      summary: Download Version
+      description: Выдать ссылку на скачивание после проверки доступа к работе.
+      operationId: download_version_api_v1_theses__work_id__versions__version_id__download_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: work_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Work Id
+      - name: version_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Version Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DownloadResult'
+        '400':
+          description: Некорректные параметры или тело запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Работа или версия не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или версия уже загружена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Некорректные данные или недопустимое состояние
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/theses/{work_id}/submit:
+    post:
+      tags:
+      - Theses
+      summary: Submit Work
+      description: Отправить последнюю загруженную версию на проверку.
+      operationId: submit_work_api_v1_theses__work_id__submit_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: work_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Work Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkResult'
+        '400':
+          description: Некорректные параметры или тело запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Работа или версия не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или версия уже загружена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Некорректные данные или недопустимое состояние
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/theses/{work_id}/versions/{version_id}/reviews:
+    post:
+      tags:
+      - Theses
+      summary: Create Review
+      description: Сохранить рецензию уполномоченного руководителя, рецензента или администратора.
+      operationId: create_review_api_v1_theses__work_id__versions__version_id__reviews_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: work_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Work Id
+      - name: version_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Version Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewCreate'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewResult'
+        '400':
+          description: Некорректные параметры или тело запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Работа или версия не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или версия уже загружена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Некорректные данные или недопустимое состояние
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/theses/{work_id}/admit:
+    post:
+      tags:
+      - Theses
+      summary: Admit Work
+      description: Допустить согласованную работу и атомарно записать событие.
+      operationId: admit_work_api_v1_theses__work_id__admit_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: work_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Work Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkResult'
+        '400':
+          description: Некорректные параметры или тело запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Работа или версия не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или версия уже загружена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Некорректные данные или недопустимое состояние
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/theses/{work_id}/admission:revoke:
+    post:
+      tags:
+      - Theses
+      summary: Revoke Admission
+      description: Отменить допуск администратором с сохранением аудита.
+      operationId: revoke_admission_api_v1_theses__work_id__admission_revoke_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: work_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Work Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkResult'
+        '400':
+          description: Некорректные параметры или тело запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Работа или версия не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или версия уже загружена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Некорректные данные или недопустимое состояние
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/sick-leaves:
+    post:
+      tags:
+      - Sick leaves
+      summary: Создать справку и получить форму загрузки
+      description: Создать собственную справку с согласием на обработку.
+      operationId: createSickLeave
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SickLeaveCreate'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SickLeaveCreated'
+        '400':
+          description: Некорректные данные
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав или явного согласия
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Справка не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или не соответствует заявленным параметрам
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Файл превышает допустимый размер
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    get:
+      tags:
+      - Sick leaves
+      summary: Получить справки в своей области
+      description: Прочитать личную область либо отправленные справки в области сотрудника.
+      operationId: listSickLeaves
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Cursor
+      - name: scope
+        in: query
+        required: false
+        schema:
+          enum:
+          - own
+          - group
+          type: string
+          default: own
+          title: Scope
+      - name: group_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 64
+            pattern: ^[^\u0000]+$
+          - type: 'null'
+          title: Group Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - $ref: '#/components/schemas/SickLeaveList'
+                - $ref: '#/components/schemas/SickLeaveStaffList'
+                title: Response Listsickleaves
+        '400':
+          description: Некорректные данные
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав или явного согласия
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Справка не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или не соответствует заявленным параметрам
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Файл превышает допустимый размер
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/sick-leaves/{sick_leave_id}/submit:
+    post:
+      tags:
+      - Sick leaves
+      summary: Отправить свою справку
+      description: Проверить загруженный файл и отправить справку с явным согласием.
+      operationId: submitSickLeave
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: sick_leave_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Sick Leave Id
+      requestBody:
+        content:
+          application/json:
+            schema:
+              anyOf:
+              - $ref: '#/components/schemas/SickLeaveSubmit'
+              - type: 'null'
+              title: Data
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SickLeaveResult'
+        '400':
+          description: Некорректные данные
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав или явного согласия
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Справка не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или не соответствует заявленным параметрам
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Файл превышает допустимый размер
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/sick-leaves/{sick_leave_id}:
+    get:
+      tags:
+      - Sick leaves
+      summary: Получить справку в своей области
+      description: Получить личную, полную сотрудническую или ограниченную преподавательскую карточку.
+      operationId: getSickLeave
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: sick_leave_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Sick Leave Id
+      - name: scope
+        in: query
+        required: false
+        schema:
+          enum:
+          - own
+          - group
+          type: string
+          default: own
+          title: Scope
+      - name: group_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 64
+            pattern: ^[^\u0000]+$
+          - type: 'null'
+          title: Group Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - $ref: '#/components/schemas/SickLeaveResult'
+                - $ref: '#/components/schemas/SickLeaveStaffFull'
+                - $ref: '#/components/schemas/SickLeaveStaffBrief'
+                title: Response Getsickleave
+        '400':
+          description: Некорректные данные
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав или явного согласия
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Справка не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или не соответствует заявленным параметрам
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Файл превышает допустимый размер
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/journal/offerings/{offering_id}/attendance/{attendance_id}/respectful:
+    post:
+      tags:
+      - Journal
+      summary: Признать пропуск уважительным по справке
+      description: Действующие права записи журнала, зачисление студента и открытая ведомость обязательны. Нужна привязанная
+        отправленная справка с файлом и согласием. Изменяется только признак уважительности, статус присутствия сохраняется.
+        Повтор не создаёт дубли аудита и событий; права и состояние проверяются заново.
+      operationId: markAttendanceRespectful
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: offering_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Offering Id
+      - name: attendance_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Attendance Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AttendanceRespectfulRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttendanceRespectfulResult'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Сервис недоступен
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Конфликт ключа идемпотентности
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Нарушено бизнес-правило
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Пропуск дисциплины не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/sick-leaves/{sick_leave_id}/absences:
+    get:
+      tags:
+      - Sick leaves
+      summary: Подобрать свои пропуски за период справки
+      description: Получить активные пропуски текущего студента и состояние их привязки.
+      operationId: listSickLeaveAbsences
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: sick_leave_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Sick Leave Id
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Cursor
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SickLeaveAbsenceList'
+        '400':
+          description: Некорректные данные
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав или явного согласия
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Справка не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или не соответствует заявленным параметрам
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Файл превышает допустимый размер
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/sick-leaves/{sick_leave_id}/file:
+    get:
+      tags:
+      - Sick leaves
+      summary: Скачать файл справки с проверкой доступа и аудитом
+      description: Выдать байты вложением только после успешного аудита, без ссылок на S3.
+      operationId: downloadSickLeaveFile
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: sick_leave_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Sick Leave Id
+      - name: scope
+        in: query
+        required: false
+        schema:
+          enum:
+          - own
+          - group
+          type: string
+          default: own
+          title: Scope
+      - name: group_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 64
+            pattern: ^[^\u0000]+$
+          - type: 'null'
+          title: Group Id
+      responses:
+        '200':
+          description: Проверенный файл отправленной справки
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
+        '400':
+          description: Некорректные данные
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав или явного согласия
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Справка не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или не соответствует заявленным параметрам
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Файл превышает допустимый размер
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
 components:
   securitySchemes:
     statementFileToken:
@@ -6187,7 +8065,7 @@ components:
             maxLength: 2000
           - type: 'null'
           title: Reason
-          description: Причина обязательна при записи позже 30 календарных дней от занятия
+          description: Необязательная причина изменения, сохраняемая в аудите независимо от даты занятия
       type: object
       required:
       - lesson_id
@@ -6238,9 +8116,9 @@ components:
           - type: boolean
           - type: 'null'
           title: Risk
-          description: Трёхзначный OR условий допуска и пропусков. null означает unknown только вместе с risk_status
-            и risk_reasons. Учитываются подтверждённые завершённые обязательные занятия без отменённых/уважительных
-            пропусков; неизвестные факты не равны false.
+          description: Риск по правилам конкретной дисциплины. Пока политика не согласована, возвращается null с risk_status=unknown
+            и причиной risk_policy_unconfirmed. Рейтинг и факты посещаемости доступны независимо от готовности политики
+            риска.
         risk_status:
           type: string
           enum:
@@ -6251,6 +8129,7 @@ components:
           items:
             type: string
             enum:
+            - risk_policy_unconfirmed
             - absence_basis_unconfirmed
             - absence_denominator_zero
             - admission_policy_unconfirmed
@@ -6975,6 +8854,26 @@ components:
             format: uuid
           - type: 'null'
           title: Local Revision Id
+        local_controls:
+          items:
+            $ref: '#/components/schemas/LocalControlElement'
+          type: array
+          title: Local Controls
+          default: []
+        archived_controls:
+          items:
+            type: string
+            format: uuid
+          type: array
+          title: Archived Controls
+          default: []
+        control_labels:
+          additionalProperties:
+            type: string
+          propertyNames:
+            format: uuid
+          type: object
+          title: Control Labels
       additionalProperties: false
       type: object
       required:
@@ -7493,6 +9392,7 @@ components:
           - approved
           - applied
           - returned
+          - recalled
           title: Status
         source_revision:
           type: string
@@ -7511,6 +9411,32 @@ components:
           type: string
           format: date-time
           title: Created At
+        source_controls:
+          items:
+            $ref: '#/components/schemas/RuleEvent'
+          type: array
+          title: Source Controls
+          default: []
+        local_controls:
+          items:
+            $ref: '#/components/schemas/LocalControlElement'
+          type: array
+          title: Local Controls
+          default: []
+        archived_controls:
+          items:
+            type: string
+            format: uuid
+          type: array
+          title: Archived Controls
+          default: []
+        control_labels:
+          additionalProperties:
+            type: string
+          propertyNames:
+            format: uuid
+          type: object
+          title: Control Labels
       type: object
       required:
       - id
@@ -7590,3 +9516,708 @@ components:
       - msg
       - type
       title: ValidationError
+    LocalControlElement:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        lesson_id:
+          type: string
+          format: uuid
+          title: Lesson Id
+        name:
+          type: string
+          maxLength: 200
+          minLength: 1
+          pattern: ^[^\u0000]*$
+          title: Name
+        module_id:
+          type: string
+          maxLength: 100
+          minLength: 1
+          title: Module Id
+        weight:
+          anyOf:
+          - type: number
+            maximum: 70.0
+            minimum: 0.0
+          - type: 'null'
+          title: Weight
+        archived:
+          type: boolean
+          title: Archived
+          default: false
+      additionalProperties: false
+      type: object
+      required:
+      - id
+      - lesson_id
+      - name
+      - module_id
+      title: LocalControlElement
+      description: Локальная контрольная работа без выдуманного идентификатора Тандема.
+    ControlElementCreate:
+      properties:
+        lesson_id:
+          type: string
+          format: uuid
+          title: Lesson Id
+        name:
+          type: string
+          maxLength: 200
+          minLength: 1
+          pattern: ^[^\u0000]*$
+          title: Name
+        module_id:
+          type: string
+          maxLength: 100
+          minLength: 1
+          title: Module Id
+        weight:
+          anyOf:
+          - type: number
+            maximum: 70.0
+            minimum: 0.0
+          - type: 'null'
+          title: Weight
+      additionalProperties: false
+      type: object
+      required:
+      - lesson_id
+      - name
+      - module_id
+      title: ControlElementCreate
+      description: Новая работа в существующем занятии своей дисциплины без начальных оценок.
+    ControlElementPatch:
+      properties:
+        name:
+          anyOf:
+          - type: string
+            maxLength: 200
+            minLength: 1
+            pattern: ^[^\u0000]*$
+          - type: 'null'
+          title: Name
+        weight:
+          anyOf:
+          - type: number
+            maximum: 70.0
+            minimum: 0.0
+          - type: 'null'
+          title: Weight
+      additionalProperties: false
+      type: object
+      title: ControlElementPatch
+      description: Название и вес работы без переназначения занятия и идентичности.
+    WorkCreate:
+      properties:
+        type:
+          type: string
+          enum:
+          - course
+          - vkr
+          title: Type
+        student_id:
+          type: string
+          format: uuid
+          title: Student Id
+        supervisor_id:
+          type: string
+          format: uuid
+          title: Supervisor Id
+      additionalProperties: false
+      type: object
+      required:
+      - type
+      - student_id
+      - supervisor_id
+      title: WorkCreate
+      description: Данные для создания работы студента.
+    WorkResult:
+      properties:
+        type:
+          type: string
+          enum:
+          - course
+          - vkr
+          title: Type
+        student_id:
+          type: string
+          format: uuid
+          title: Student Id
+        supervisor_id:
+          type: string
+          format: uuid
+          title: Supervisor Id
+        id:
+          type: string
+          format: uuid
+          title: Id
+        status:
+          type: string
+          title: Status
+        admitted_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Admitted At
+      additionalProperties: false
+      type: object
+      required:
+      - type
+      - student_id
+      - supervisor_id
+      - id
+      - status
+      title: WorkResult
+      description: Карточка работы.
+    VersionResult:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        work_id:
+          type: string
+          format: uuid
+          title: Work Id
+        n:
+          type: integer
+          title: N
+        file_id:
+          type: string
+          format: uuid
+          title: File Id
+        uploaded_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Uploaded At
+      type: object
+      required:
+      - id
+      - work_id
+      - n
+      - file_id
+      - uploaded_at
+      title: VersionResult
+      description: Запись о версии работы.
+    UploadResult:
+      properties:
+        version:
+          $ref: '#/components/schemas/VersionResult'
+        upload_url:
+          type: string
+          title: Upload Url
+        headers:
+          additionalProperties:
+            type: string
+          type: object
+          title: Headers
+        expires_in:
+          type: integer
+          title: Expires In
+      type: object
+      required:
+      - version
+      - upload_url
+      - headers
+      - expires_in
+      title: UploadResult
+      description: Версия и параметры загрузки с защитой от перезаписи.
+    DownloadResult:
+      properties:
+        download_url:
+          type: string
+          title: Download Url
+        expires_in:
+          type: integer
+          title: Expires In
+      type: object
+      required:
+      - download_url
+      - expires_in
+      title: DownloadResult
+      description: Временная ссылка на скачивание файла.
+    ReviewCreate:
+      properties:
+        body:
+          type: string
+          maxLength: 10000
+          minLength: 1
+          pattern: ^[^\x00]+$
+          title: Body
+        decision:
+          type: string
+          enum:
+          - approve
+          - rework
+          - reject
+          title: Decision
+      additionalProperties: false
+      type: object
+      required:
+      - body
+      - decision
+      title: ReviewCreate
+      description: Решение по загруженной версии.
+    ReviewResult:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        version_id:
+          type: string
+          format: uuid
+          title: Version Id
+        author_id:
+          type: string
+          format: uuid
+          title: Author Id
+        body:
+          type: string
+          title: Body
+        decision:
+          type: string
+          title: Decision
+        status:
+          type: string
+          title: Status
+      type: object
+      required:
+      - id
+      - version_id
+      - author_id
+      - body
+      - decision
+      - status
+      title: ReviewResult
+      description: Сохранённая рецензия и новое состояние работы.
+    ThesisList:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/WorkResult'
+          type: array
+          title: Items
+        next_cursor:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: string
+            pattern: ^scan:[0-9a-f]{32}$
+          - type: 'null'
+          title: Next Cursor
+          description: Передайте курсор без изменений даже после пустой страницы. null означает конец списка.
+      type: object
+      required:
+      - items
+      - next_cursor
+      title: ThesisList
+      description: Страница доступных работ.
+    ReworkFeedback:
+      properties:
+        version_id:
+          type: string
+          format: uuid
+          title: Version Id
+        decision:
+          type: string
+          const: rework
+          title: Decision
+        body:
+          type: string
+          title: Body
+      type: object
+      required:
+      - version_id
+      - decision
+      - body
+      title: ReworkFeedback
+      description: Замечания к отправленной версии при текущем возврате на доработку.
+    SickLeaveCreate:
+      properties:
+        from:
+          type: string
+          format: date
+          title: From
+        to:
+          type: string
+          format: date
+          title: To
+        media_type:
+          type: string
+          enum:
+          - application/pdf
+          - image/jpeg
+          - image/png
+          title: Media Type
+        size_bytes:
+          type: integer
+          exclusiveMinimum: 0.0
+          title: Size Bytes
+        consent:
+          type: boolean
+          title: Consent
+          default: false
+        note:
+          anyOf:
+          - type: string
+            maxLength: 2000
+            pattern: ^[^\u0000]*$
+          - type: 'null'
+          title: Note
+      additionalProperties: false
+      type: object
+      required:
+      - from
+      - to
+      - media_type
+      - size_bytes
+      title: SickLeaveCreate
+      description: Период болезни, согласие и ожидаемые параметры файла.
+    SickLeaveCreated:
+      properties:
+        sick_leave:
+          $ref: '#/components/schemas/SickLeaveResult'
+        upload:
+          $ref: '#/components/schemas/SickLeaveUploadForm'
+      type: object
+      required:
+      - sick_leave
+      - upload
+      title: SickLeaveCreated
+      description: Созданная справка и подписанная форма загрузки её файла.
+    SickLeaveList:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/SickLeaveResult'
+          type: array
+          title: Items
+        next_cursor:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Next Cursor
+      type: object
+      required:
+      - items
+      title: SickLeaveList
+      description: Страница собственных справок студента.
+    SickLeaveResult:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        student_id:
+          type: string
+          format: uuid
+          title: Student Id
+        from:
+          type: string
+          format: date
+          title: From
+        to:
+          type: string
+          format: date
+          title: To
+        file_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: File Id
+        status:
+          type: string
+          enum:
+          - draft
+          - submitted
+          title: Status
+        consent_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Consent At
+        note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Note
+      type: object
+      required:
+      - id
+      - student_id
+      - from
+      - to
+      - file_id
+      - status
+      - consent_at
+      - note
+      title: SickLeaveResult
+      description: Личная карточка справки без ключей хранилища и ссылок загрузки.
+    SickLeaveSubmit:
+      properties:
+        consent:
+          type: boolean
+          title: Consent
+          default: false
+        lesson_ids:
+          anyOf:
+          - items:
+              type: string
+              format: uuid
+            type: array
+            maxItems: 200
+          - type: 'null'
+          title: Lesson Ids
+          description: Выбранные пропуски; null — все подходящие, [] — без привязки
+      additionalProperties: false
+      type: object
+      title: SickLeaveSubmit
+      description: Явное согласие студента при отправке справки.
+    SickLeaveUploadForm:
+      properties:
+        url:
+          type: string
+          title: Url
+        fields:
+          additionalProperties:
+            type: string
+          type: object
+          title: Fields
+        expires_in:
+          type: integer
+          title: Expires In
+          default: 900
+      type: object
+      required:
+      - url
+      - fields
+      title: SickLeaveUploadForm
+      description: Параметры подписанной POST-формы S3 с фиксированным типом и размером.
+    AttendanceRespectfulRequest:
+      properties:
+        sick_leave_id:
+          type: string
+          format: uuid
+          title: Sick Leave Id
+      additionalProperties: false
+      type: object
+      required:
+      - sick_leave_id
+      title: AttendanceRespectfulRequest
+      description: Основание признания уже существующего пропуска уважительным.
+    AttendanceRespectfulResult:
+      properties:
+        attendance_id:
+          type: string
+          format: uuid
+          title: Attendance Id
+        lesson_id:
+          type: string
+          format: uuid
+          title: Lesson Id
+        sick_leave_id:
+          type: string
+          format: uuid
+          title: Sick Leave Id
+        respectful:
+          type: boolean
+          title: Respectful
+        changed:
+          type: boolean
+          title: Changed
+      type: object
+      required:
+      - attendance_id
+      - lesson_id
+      - sick_leave_id
+      - respectful
+      - changed
+      title: AttendanceRespectfulResult
+      description: Подтверждённая уважительность пропуска без изменения статуса присутствия.
+    SickLeaveAbsence:
+      properties:
+        attendance_id:
+          type: string
+          format: uuid
+          title: Attendance Id
+        lesson_id:
+          type: string
+          format: uuid
+          title: Lesson Id
+        offering_id:
+          type: string
+          format: uuid
+          title: Offering Id
+        date:
+          type: string
+          format: date
+          title: Date
+        pair_number:
+          type: integer
+          title: Pair Number
+        status:
+          type: string
+          enum:
+          - absent
+          - excused
+          - sick
+          title: Status
+        respectful:
+          type: boolean
+          title: Respectful
+        linked:
+          type: boolean
+          title: Linked
+      type: object
+      required:
+      - attendance_id
+      - lesson_id
+      - offering_id
+      - date
+      - pair_number
+      - status
+      - respectful
+      - linked
+      title: SickLeaveAbsence
+      description: Собственный пропуск в периоде справки и состояние его привязки.
+    SickLeaveAbsenceList:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/SickLeaveAbsence'
+          type: array
+          title: Items
+        next_cursor:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Next Cursor
+      type: object
+      required:
+      - items
+      title: SickLeaveAbsenceList
+      description: Страница пропусков, подходящих для собственной справки.
+    SickLeaveStaffBrief:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        from:
+          type: string
+          format: date
+          title: From
+        to:
+          type: string
+          format: date
+          title: To
+        status:
+          type: string
+          const: submitted
+          title: Status
+        lesson_ids:
+          items:
+            type: string
+            format: uuid
+          type: array
+          title: Lesson Ids
+      type: object
+      required:
+      - id
+      - from
+      - to
+      - status
+      - lesson_ids
+      title: SickLeaveStaffBrief
+      description: Ограниченная карточка для преподавателя без медицинских полей и чужих занятий.
+    SickLeaveStaffFull:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        student_id:
+          type: string
+          format: uuid
+          title: Student Id
+        from:
+          type: string
+          format: date
+          title: From
+        to:
+          type: string
+          format: date
+          title: To
+        file_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: File Id
+        status:
+          type: string
+          enum:
+          - draft
+          - submitted
+          title: Status
+        consent_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Consent At
+        note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Note
+        lesson_ids:
+          items:
+            type: string
+            format: uuid
+          type: array
+          title: Lesson Ids
+      type: object
+      required:
+      - id
+      - student_id
+      - from
+      - to
+      - file_id
+      - status
+      - consent_at
+      - note
+      - lesson_ids
+      title: SickLeaveStaffFull
+      description: Полная карточка отправленной справки в подтверждённой группе сотрудника.
+    SickLeaveStaffList:
+      properties:
+        items:
+          items:
+            anyOf:
+            - $ref: '#/components/schemas/SickLeaveStaffFull'
+            - $ref: '#/components/schemas/SickLeaveStaffBrief'
+          type: array
+          title: Items
+        next_cursor:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Next Cursor
+      type: object
+      required:
+      - items
+      title: SickLeaveStaffList
+      description: Страница карточек с индивидуальным ограничением полей по области сотрудника.

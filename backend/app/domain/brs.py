@@ -38,6 +38,18 @@ class JournalCoefficients(BaseModel):
     owners: dict[str, str] = Field(default_factory=dict)
 
 
+class LocalControlElement(BaseModel):
+    """Локальная контрольная работа без выдуманного идентификатора Тандема."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+    id: UUID
+    lesson_id: UUID
+    name: str = Field(min_length=1, max_length=200, pattern=r"^[^\u0000]*$")
+    module_id: str = Field(min_length=1, max_length=100)
+    weight: float | None = Field(default=None, ge=0, le=70)
+    archived: bool = False
+
+
 class GradingRules(BaseModel):
     """Снимок выбранного скрипта и настроек с внешней идентичностью."""
 
@@ -57,18 +69,63 @@ class GradingRules(BaseModel):
     events: tuple[RuleEvent, ...]
     origin: Literal["tandem_import", "local_draft", "local_approved"] = "tandem_import"
     local_revision_id: UUID | None = None
+    local_controls: tuple[LocalControlElement, ...] = ()
+    archived_controls: tuple[UUID, ...] = ()
+    control_labels: dict[UUID, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def validate_mapping(self) -> "GradingRules":
         """Отклонить неоднозначную идентичность занятия или колонки источника."""
         mapped = [e.lesson_id for e in self.events if e.lesson_id is not None]
+        mapped.extend(e.lesson_id for e in self.local_controls)
         if len(set(mapped)) != len(mapped):
             raise ValueError("Занятие имеет несколько событий БРС")
         if len({e.source_event_id for e in self.events}) != len(self.events):
             raise ValueError("Колонка источника связана с несколькими занятиями")
         if self.source_orgunit_id not in self.orgunit_path:
             raise ValueError("Выбранное подразделение не входит в проверенный путь настроек")
+        identifiers = [e.source_event_guid for e in self.events] + [e.id for e in self.local_controls]
+        if len(identifiers) != len(set(identifiers)):
+            raise ValueError("Идентификаторы элементов должны быть уникальны")
+        actions = {e.source_event_guid for e in self.events if e.kind == "action"}
+        if not set(self.archived_controls) <= actions or not set(self.control_labels) <= actions:
+            raise ValueError("Неизвестный исходный элемент контроля")
         return self
+
+
+@dataclass(frozen=True)
+class CalculationEvent:
+    """Колонка расчёта с явным локальным либо исходным пространством идентификаторов."""
+
+    lesson_id: UUID | None
+    event_id: str
+    module_id: str
+    kind: Literal["action", "load", "other"]
+    weight: float | None
+    archived: bool = False
+
+
+def calculation_events(rules: GradingRules) -> tuple[CalculationEvent, ...]:
+    """Сохранить все привязки занятий для посещаемости, включая архивные работы."""
+    return tuple(
+        CalculationEvent(
+            e.lesson_id,
+            e.source_event_id,
+            e.module_id,
+            e.kind,
+            e.weight,
+            e.source_event_guid in rules.archived_controls,
+        )
+        for e in rules.events
+    ) + tuple(
+        CalculationEvent(e.lesson_id, f"local:{e.id}", e.module_id, "action", e.weight, e.archived)
+        for e in rules.local_controls
+    )
+
+
+def active_events(rules: GradingRules) -> tuple[CalculationEvent, ...]:
+    """Выбрать только активные колонки оценок."""
+    return tuple(event for event in calculation_events(rules) if not event.archived)
 
 
 @dataclass(frozen=True)

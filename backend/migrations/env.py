@@ -17,9 +17,11 @@ from app.models import (  # noqa: F401
     outbox,
     schedule_dictionary,
     schedule_snapshot,
+    sick_leave,
     statement_support,
     student_requests,
     tandem_outbox,
+    thesis,
 )
 from app.models.base import Base
 
@@ -44,8 +46,24 @@ def run_migrations_offline() -> None:
 
 
 def include_name(name, type_, parent_names):  # type: ignore[no-untyped-def]
-    """Сравнивать только схему, которой управляют миграции ЛКС."""
-    return type_ != "schema" or name in {Base.metadata.schema, "app"}
+    """Сравнивать схему ЛКС и только принадлежащие ей таблицы в app."""
+    if type_ == "schema":
+        return name in {Base.metadata.schema, "app"}
+    if type_ == "table" and parent_names.get("schema_name") == "app":
+        return name in {
+            "thesis_work",
+            "thesis_version",
+            "thesis_review",
+            "sick_leave",
+            "sick_leave_lesson",
+            "sick_leave_upload",
+            "sick_leave_notification_batch",
+            "sick_leave_notification",
+            "request_template",
+            "student_request",
+            "request_attachment",
+        }
+    return True
 
 
 def do_run_migrations(connection) -> None:  # type: ignore[no-untyped-def]
