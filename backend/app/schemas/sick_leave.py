@@ -92,3 +92,27 @@ class SickLeaveAbsenceList(BaseModel):
 
     items: list[SickLeaveAbsence]
     next_cursor: UUID | None = None
+
+
+class SickLeaveStaffFull(SickLeaveResult):
+    """Полная карточка отправленной справки в подтверждённой группе сотрудника."""
+
+    lesson_ids: list[UUID]
+
+
+class SickLeaveStaffBrief(BaseModel):
+    """Ограниченная карточка для преподавателя без медицинских полей и чужих занятий."""
+
+    model_config = ConfigDict(populate_by_name=True)
+    id: UUID
+    from_date: date = Field(alias="from")
+    to_date: date = Field(alias="to")
+    status: Literal["submitted"]
+    lesson_ids: list[UUID]
+
+
+class SickLeaveStaffList(BaseModel):
+    """Страница карточек с индивидуальным ограничением полей по области сотрудника."""
+
+    items: list[SickLeaveStaffFull | SickLeaveStaffBrief]
+    next_cursor: UUID | None = None

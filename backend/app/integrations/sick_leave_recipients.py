@@ -67,3 +67,35 @@ class ConfiguredSickLeaveRecipients:
         if group is None:
             raise ApiError(503, "sick_leave_group_unconfigured", "Для группы не настроены получатели")
         return set(group.curator_ids) | set(group.deanery_ids)
+
+    async def groups_for(self, principal_id: UUID, roles: tuple[str, ...]) -> set[str]:
+        """Получить группы только по самостоятельным назначениям подтверждённых ролей."""
+        return {
+            key
+            for key, group in self._bindings.groups.items()
+            if (
+                ("curator" in roles and principal_id in group.curator_ids)
+                or ("deanery" in roles and principal_id in group.deanery_ids)
+            )
+        }
+
+
+class SickLeaveStaffDirectory(Protocol):
+    """Граница источника действующих групповых назначений сотрудников."""
+
+    async def groups_for(self, principal_id: UUID, roles: tuple[str, ...]) -> set[str]:
+        """Проверить текущие назначения сотрудника на группы."""
+        ...
+
+
+class FileSickLeaveStaffDirectory:
+    """Актуальные назначения из серверного файла с перечитыванием на каждый запрос."""
+
+    def __init__(self, path: str) -> None:
+        """Сохранить путь, не читая файл для личных операций студента."""
+        self._path = path
+
+    async def groups_for(self, principal_id: UUID, roles: tuple[str, ...]) -> set[str]:
+        """Перечитать назначения, чтобы отзыв доступа не требовал перезапуска API."""
+        source = ConfiguredSickLeaveRecipients.from_file(self._path)
+        return await source.groups_for(principal_id, roles)

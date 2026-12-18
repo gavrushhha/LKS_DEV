@@ -5311,8 +5311,8 @@ paths:
     get:
       tags:
       - Sick leaves
-      summary: Получить свои справки
-      description: Прочитать страницу собственных справок без ссылок на файлы.
+      summary: Получить справки в своей области
+      description: Прочитать личную область либо отправленные справки в области сотрудника.
       operationId: listSickLeaves
       security:
       - bearerAuth: []
@@ -5335,13 +5335,37 @@ paths:
             format: uuid
           - type: 'null'
           title: Cursor
+      - name: scope
+        in: query
+        required: false
+        schema:
+          enum:
+          - own
+          - group
+          type: string
+          default: own
+          title: Scope
+      - name: group_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 64
+            pattern: ^[^\u0000]+$
+          - type: 'null'
+          title: Group Id
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SickLeaveList'
+                anyOf:
+                - $ref: '#/components/schemas/SickLeaveList'
+                - $ref: '#/components/schemas/SickLeaveStaffList'
+                title: Response Listsickleaves
         '400':
           description: Некорректные данные
           content:
@@ -5462,8 +5486,8 @@ paths:
     get:
       tags:
       - Sick leaves
-      summary: Получить свою справку
-      description: Получить личную карточку справки.
+      summary: Получить справку в своей области
+      description: Получить личную, полную сотрудническую или ограниченную преподавательскую карточку.
       operationId: getSickLeave
       security:
       - bearerAuth: []
@@ -5475,13 +5499,38 @@ paths:
           type: string
           format: uuid
           title: Sick Leave Id
+      - name: scope
+        in: query
+        required: false
+        schema:
+          enum:
+          - own
+          - group
+          type: string
+          default: own
+          title: Scope
+      - name: group_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 64
+            pattern: ^[^\u0000]+$
+          - type: 'null'
+          title: Group Id
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SickLeaveResult'
+                anyOf:
+                - $ref: '#/components/schemas/SickLeaveResult'
+                - $ref: '#/components/schemas/SickLeaveStaffFull'
+                - $ref: '#/components/schemas/SickLeaveStaffBrief'
+                title: Response Getsickleave
         '400':
           description: Некорректные данные
           content:
@@ -5647,6 +5696,102 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SickLeaveAbsenceList'
+        '400':
+          description: Некорректные данные
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав или явного согласия
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Справка не найдена
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Файл отсутствует или не соответствует заявленным параметрам
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Файл превышает допустимый размер
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/sick-leaves/{sick_leave_id}/file:
+    get:
+      tags:
+      - Sick leaves
+      summary: Скачать файл справки с проверкой доступа и аудитом
+      description: Выдать байты вложением только после успешного аудита, без ссылок на S3.
+      operationId: downloadSickLeaveFile
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: sick_leave_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Sick Leave Id
+      - name: scope
+        in: query
+        required: false
+        schema:
+          enum:
+          - own
+          - group
+          type: string
+          default: own
+          title: Scope
+      - name: group_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 64
+            pattern: ^[^\u0000]+$
+          - type: 'null'
+          title: Group Id
+      responses:
+        '200':
+          description: Проверенный файл отправленной справки
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
         '400':
           description: Некорректные данные
           content:
@@ -8982,3 +9127,116 @@ components:
       - items
       title: SickLeaveAbsenceList
       description: Страница пропусков, подходящих для собственной справки.
+    SickLeaveStaffBrief:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        from:
+          type: string
+          format: date
+          title: From
+        to:
+          type: string
+          format: date
+          title: To
+        status:
+          type: string
+          const: submitted
+          title: Status
+        lesson_ids:
+          items:
+            type: string
+            format: uuid
+          type: array
+          title: Lesson Ids
+      type: object
+      required:
+      - id
+      - from
+      - to
+      - status
+      - lesson_ids
+      title: SickLeaveStaffBrief
+      description: Ограниченная карточка для преподавателя без медицинских полей и чужих занятий.
+    SickLeaveStaffFull:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        student_id:
+          type: string
+          format: uuid
+          title: Student Id
+        from:
+          type: string
+          format: date
+          title: From
+        to:
+          type: string
+          format: date
+          title: To
+        file_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: File Id
+        status:
+          type: string
+          enum:
+          - draft
+          - submitted
+          title: Status
+        consent_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Consent At
+        note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Note
+        lesson_ids:
+          items:
+            type: string
+            format: uuid
+          type: array
+          title: Lesson Ids
+      type: object
+      required:
+      - id
+      - student_id
+      - from
+      - to
+      - file_id
+      - status
+      - consent_at
+      - note
+      - lesson_ids
+      title: SickLeaveStaffFull
+      description: Полная карточка отправленной справки в подтверждённой группе сотрудника.
+    SickLeaveStaffList:
+      properties:
+        items:
+          items:
+            anyOf:
+            - $ref: '#/components/schemas/SickLeaveStaffFull'
+            - $ref: '#/components/schemas/SickLeaveStaffBrief'
+          type: array
+          title: Items
+        next_cursor:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Next Cursor
+      type: object
+      required:
+      - items
+      title: SickLeaveStaffList
+      description: Страница карточек с индивидуальным ограничением полей по области сотрудника.

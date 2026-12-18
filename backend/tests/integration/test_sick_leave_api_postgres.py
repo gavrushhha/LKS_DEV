@@ -1,6 +1,7 @@
 """HTTP-сценарии справок с настоящими транзакциями PostgreSQL."""
 
 import asyncio
+import json
 import os
 import subprocess
 import sys
@@ -74,6 +75,7 @@ class TestFiles:
     def __init__(self):
         self.uploaded = set()
         self.sealed = []
+        self.downloads = []
 
     async def upload_form(self, file_id, media_type, size):
         """Выдать тестовую форму без обращения к сети."""
@@ -85,6 +87,11 @@ class TestFiles:
         if file_id not in self.uploaded:
             raise ApiError(409, "sick_leave_file_missing", "Файл ещё не загружен")
         self.sealed.append(file_id)
+
+    async def download(self, file_id, media_type, size):
+        """Вернуть тестовый PDF только для ранее отправленного файла."""
+        self.downloads.append(file_id)
+        return b"%PDF-test123"
 
 
 @pytest.fixture
@@ -412,6 +419,9 @@ async def test_real_s3_upload_and_submit(api, monkeypatch, media_type, content):
                 f"/api/v1/sick-leaves/{doc['id']}/submit", json={"consent": True}
             )
             assert duplicate.status_code == 200
+            downloaded = await api.client.get(f"/api/v1/sick-leaves/{doc['id']}/file")
+            assert downloaded.status_code == 200 and downloaded.content == content
+            assert "attachment" in downloaded.headers["content-disposition"]
         stored = client.get_object(Bucket=bucket, Key=f"sick-leaves/submitted/{doc['file_id']}")
         try:
             assert stored["Body"].read() == content
@@ -810,3 +820,292 @@ async def test_statement_lock_is_checked_even_after_success(api, journal_absence
         )
     response = await api.client.post(respectful_path(journal), json={"sick_leave_id": doc["id"]})
     assert response.status_code == 403
+
+
+@pytest.fixture
+async def staff_directory(api, journal_absences, monkeypatch, tmp_path):
+    """Настроить реальные файлы назначений двух групп и отдельные личности сотрудников."""
+    curator, dean, outsider = uuid4(), uuid4(), uuid4()
+    other_group = str(uuid4().int % 10**18)
+    path = tmp_path / "recipients.json"
+    path.write_text(
+        json.dumps(
+            {
+                "groups": {
+                    journal_absences.group: {"curator_ids": [str(curator)], "deanery_ids": [str(dean)]},
+                    other_group: {"curator_ids": [str(outsider)], "deanery_ids": []},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(settings, "sick_leave_recipient_bindings_file", str(path))
+    async with api.sessions() as session, session.begin():
+        session.add(ScheduleGroup(source_id=other_group))
+        student = await session.get(JournalStudent, api.other)
+        student.group_id = other_group
+    try:
+        yield SimpleNamespace(
+            curator=curator, dean=dean, outsider=outsider, path=path, other_group=other_group
+        )
+    finally:
+        async with api.sessions() as session, session.begin():
+            await session.execute(delete(ScheduleGroup).where(ScheduleGroup.source_id == other_group))
+
+
+def reader(monkeypatch, principal, roles):
+    """Выбрать доверенную личность без передачи ролей и назначений через HTTP."""
+    monkeypatch.setitem(
+        app.dependency_overrides, get_current_user, lambda: User(str(principal), "reader", roles)
+    )
+
+
+@pytest.mark.parametrize("role", ["curator", "deanery"])
+async def test_staff_reads_assigned_group_and_downloads_with_audit(
+    api,
+    journal_absences,
+    staff_directory,
+    monkeypatch,
+    role,
+):
+    """Выдать куратору или деканату полную карточку своей группы и сохранить аудит файла."""
+    doc = await submitted(api)
+    principal = staff_directory.curator if role == "curator" else staff_directory.dean
+    reader(monkeypatch, principal, (role,))
+    response = await api.client.get("/api/v1/sick-leaves?scope=group")
+    assert response.status_code == 200, response.text
+    assert response.json()["items"][0]["note"] == PAYLOAD["note"]
+    assert len(response.json()["items"][0]["lesson_ids"]) == 3
+    card = await api.client.get(f"/api/v1/sick-leaves/{doc['id']}?scope=group")
+    assert card.status_code == 200 and card.json()["student_id"] == str(api.actor)
+    downloaded = await api.client.get(f"/api/v1/sick-leaves/{doc['id']}/file?scope=group")
+    assert downloaded.status_code == 200 and downloaded.content == b"%PDF-test123"
+    assert downloaded.headers["cache-control"] == "private, no-store"
+    assert downloaded.headers["x-content-type-options"] == "nosniff"
+    async with api.sessions() as session:
+        audit = await session.scalar(
+            select(AuditRecord).where(
+                AuditRecord.entity_id == UUID(doc["id"]),
+                AuditRecord.action == "downloaded",
+            )
+        )
+        assert audit.actor_id == principal and audit.after == {
+            "file_id": doc["file_id"],
+            "status": "submitted",
+        }
+
+
+async def test_teacher_receives_only_minimal_fields_and_own_lessons(api, journal_absences, monkeypatch):
+    """Исключить медицинские поля, чужие занятия и скачивание из области преподавателя."""
+    doc = await submitted(api)
+    journal = journal_absences
+    # Второе занятие связано со справкой, но преподаватель у него другой.
+    async with api.sessions() as session, session.begin():
+        second = Offering(
+            id=uuid4(),
+            curriculum_unit_id=uuid4(),
+            teacher_id=uuid4(),
+            group_id=journal.group,
+            period_id=journal.period,
+        )
+        session.add(second)
+        await session.flush()
+        lesson = await session.get(Lesson, journal.lessons[1].id)
+        lesson.offering_id = second.id
+    try:
+        reader(monkeypatch, journal.teacher, ("teacher",))
+        response = await api.client.get(f"/api/v1/sick-leaves/{doc['id']}?scope=group")
+        assert response.status_code == 200, response.text
+        assert set(response.json()) == {"id", "from", "to", "status", "lesson_ids"}
+        assert set(response.json()["lesson_ids"]) == {str(journal.lessons[i].id) for i in (0, 2)}
+        listing = await api.client.get("/api/v1/sick-leaves?scope=group")
+        assert set(listing.json()["items"][0]) == {"id", "from", "to", "status", "lesson_ids"}
+        assert (await api.client.get(f"/api/v1/sick-leaves/{doc['id']}/file?scope=group")).status_code == 403
+        assert api.files.downloads == []
+    finally:
+        async with api.sessions() as session, session.begin():
+            lesson = await session.get(Lesson, journal.lessons[1].id)
+            lesson.offering_id = journal.offering
+            await session.flush()
+            await session.execute(delete(Offering).where(Offering.id == second.id))
+
+
+@pytest.mark.parametrize("role", ["student", "parent", "methodist", "admin"])
+async def test_unrelated_roles_do_not_grant_staff_read(
+    api, journal_absences, staff_directory, monkeypatch, role
+):
+    """Не расширять доступ сотрудников посторонними ролями или одним разрешающим grant."""
+    doc = await submitted(api)
+    reader(monkeypatch, staff_directory.curator, (role,))
+    assert (await api.client.get("/api/v1/sick-leaves?scope=group")).status_code == 403
+    assert (await api.client.get(f"/api/v1/sick-leaves/{doc['id']}?scope=group")).status_code == 403
+    assert (await api.client.get(f"/api/v1/sick-leaves/{doc['id']}/file?scope=group")).status_code == 403
+
+
+async def test_other_group_filter_card_and_file_are_forbidden(
+    api, journal_absences, staff_directory, monkeypatch
+):
+    """Отказать в чужой группе и карточке до чтения файла или раскрытия заметки."""
+    doc = await submitted(api)
+    async with api.sessions() as session, session.begin():
+        other = SickLeave(
+            id=uuid4(),
+            student_id=api.other,
+            from_date=date(2026, 12, 1),
+            to_date=date(2026, 12, 3),
+            status="submitted",
+            file_id=uuid4(),
+            consent_at=datetime.now(UTC),
+            note="Чужая заметка",
+        )
+        session.add(other)
+        other_id = str(other.id)
+    reader(monkeypatch, staff_directory.curator, ("curator",))
+    listing = (await api.client.get("/api/v1/sick-leaves?scope=group")).json()
+    assert [row["id"] for row in listing["items"]] == [doc["id"]]
+    assert (
+        await api.client.get(
+            "/api/v1/sick-leaves", params={"scope": "group", "group_id": staff_directory.other_group}
+        )
+    ).status_code == 403
+    assert (await api.client.get(f"/api/v1/sick-leaves/{other_id}?scope=group")).status_code == 403
+    assert (await api.client.get(f"/api/v1/sick-leaves/{other_id}/file?scope=group")).status_code == 403
+    assert api.files.downloads == []
+
+
+async def test_revoked_assignment_is_rechecked_without_restart(
+    api, journal_absences, staff_directory, monkeypatch
+):
+    """Применить отзыв назначения на следующем запросе без перезапуска API."""
+    doc = await submitted(api)
+    reader(monkeypatch, staff_directory.curator, ("curator",))
+    path = f"/api/v1/sick-leaves/{doc['id']}/file?scope=group"
+    assert (await api.client.get(path)).status_code == 200
+    staff_directory.path.write_text(
+        json.dumps(
+            {
+                "groups": {
+                    journal_absences.group: {"curator_ids": [], "deanery_ids": []},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert (await api.client.get(path)).status_code == 403
+    assert len(api.files.downloads) == 1
+
+
+@pytest.mark.parametrize("action", ["sick_leave_read", "sick_leave_download"])
+async def test_file_requires_both_current_grants(api, journal_absences, staff_directory, monkeypatch, action):
+    """Проверить отдельные разрешения чтения и скачивания перед обращением к файлу."""
+    doc = await submitted(api)
+    reader(monkeypatch, staff_directory.dean, ("deanery",))
+    api.provider.has_access.side_effect = lambda user, kind, identifier, requested: requested != action
+    response = await api.client.get(f"/api/v1/sick-leaves/{doc['id']}/file?scope=group")
+    assert response.status_code == 403 and api.files.downloads == []
+
+
+async def test_owner_download_and_foreign_owner_denial(api, monkeypatch):
+    """Выдать файл владельцу и отказать другому студенту даже с разрешающим access."""
+    doc = await submitted(api)
+    path = f"/api/v1/sick-leaves/{doc['id']}/file"
+    assert (await api.client.get(path)).status_code == 200
+    reader(monkeypatch, api.other, ("student",))
+    assert (await api.client.get(path)).status_code == 403
+    assert len(api.files.downloads) == 1
+
+
+async def test_staff_cannot_read_drafts(api, journal_absences, staff_directory, monkeypatch):
+    """Сохранить черновики в личной области владельца."""
+    doc = await create(api)
+    reader(monkeypatch, staff_directory.curator, ("curator",))
+    assert (await api.client.get("/api/v1/sick-leaves?scope=group")).json()["items"] == []
+    assert (await api.client.get(f"/api/v1/sick-leaves/{doc['id']}?scope=group")).status_code == 403
+    assert (await api.client.get(f"/api/v1/sick-leaves/{doc['id']}/file?scope=group")).status_code == 403
+
+
+async def test_pagination_applies_scope_before_limit(api, journal_absences, staff_directory, monkeypatch):
+    """Получить все разрешённые карточки без потерь и повторов между страницами."""
+    docs = [await submitted(api) for _ in range(3)]
+    reader(monkeypatch, staff_directory.curator, ("curator",))
+    first = (await api.client.get("/api/v1/sick-leaves?scope=group&limit=2")).json()
+    second = (
+        await api.client.get(
+            "/api/v1/sick-leaves", params={"scope": "group", "limit": 2, "cursor": first["next_cursor"]}
+        )
+    ).json()
+    assert {row["id"] for row in first["items"] + second["items"]} == {doc["id"] for doc in docs}
+    assert second["next_cursor"] is None
+
+
+@pytest.mark.parametrize("kind", ["group", "offering"])
+async def test_teacher_resource_grants_are_mandatory(api, journal_absences, monkeypatch, kind):
+    """Требовать одновременно grants дисциплины и группы при ограниченном чтении."""
+    doc = await submitted(api)
+    reader(monkeypatch, journal_absences.teacher, ("teacher",))
+    api.provider.has_access.side_effect = lambda user, resource, ident, action: resource != kind
+    assert (await api.client.get(f"/api/v1/sick-leaves/{doc['id']}?scope=group")).status_code == 403
+
+
+async def test_missing_staff_directory_cannot_open_access(
+    api, journal_absences, staff_directory, monkeypatch
+):
+    """Не выдавать карточку при отсутствии обязательного источника назначений."""
+    doc = await submitted(api)
+    reader(monkeypatch, staff_directory.curator, ("curator",))
+    monkeypatch.setattr(settings, "sick_leave_recipient_bindings_file", "")
+    assert (await api.client.get(f"/api/v1/sick-leaves/{doc['id']}?scope=group")).status_code == 503
+    assert api.files.downloads == []
+
+
+async def test_file_storage_failure_does_not_create_success_audit(api, monkeypatch):
+    """Не фиксировать успешное скачивание, если файл не был прочитан."""
+    doc = await submitted(api)
+    monkeypatch.setattr(
+        api.files,
+        "download",
+        AsyncMock(
+            side_effect=ApiError(
+                503,
+                "sick_leave_files_unavailable",
+                "Хранилище недоступно",
+            )
+        ),
+    )
+    response = await api.client.get(f"/api/v1/sick-leaves/{doc['id']}/file")
+    assert response.status_code == 503
+    async with api.sessions() as session:
+        assert not list(
+            await session.scalars(
+                select(AuditRecord).where(
+                    AuditRecord.entity_id == UUID(doc["id"]),
+                    AuditRecord.action == "downloaded",
+                )
+            )
+        )
+
+
+async def test_audit_failure_never_returns_file_bytes(api, monkeypatch):
+    """Не вернуть байты клиенту, если обязательный аудит скачивания не сохранился."""
+    doc = await submitted(api)
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    original_flush = AsyncSession.flush
+
+    async def failed_flush(session, *args, **kwargs):
+        if any(isinstance(row, AuditRecord) and row.action == "downloaded" for row in session.new):
+            raise ApiError(503, "audit_unavailable", "Аудит недоступен")
+        await original_flush(session, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncSession, "flush", failed_flush)
+    response = await api.client.get(f"/api/v1/sick-leaves/{doc['id']}/file")
+    assert response.status_code == 503 and b"%PDF-" not in response.content
+    async with api.sessions() as session:
+        assert not list(
+            await session.scalars(
+                select(AuditRecord).where(
+                    AuditRecord.entity_id == UUID(doc["id"]),
+                    AuditRecord.action == "downloaded",
+                )
+            )
+        )

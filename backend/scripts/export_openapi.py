@@ -321,6 +321,7 @@ def verify_openapi_contract(actual: dict[str, Any]) -> None:
             "/api/v1/sick-leaves/{sick_leave_id}",
             "/api/v1/sick-leaves/{sick_leave_id}/submit",
             "/api/v1/sick-leaves/{sick_leave_id}/absences",
+            "/api/v1/sick-leaves/{sick_leave_id}/file",
             "/api/v1/journal/offerings/{offering_id}/attendance/{attendance_id}/respectful",
         ):
             if actual["paths"].get(route) != expected["paths"].get(route):

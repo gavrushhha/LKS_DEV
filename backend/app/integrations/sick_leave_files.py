@@ -27,6 +27,10 @@ class SickLeaveFiles(Protocol):
         """Проверить загруженные байты и сохранить защищённую копию."""
         ...
 
+    async def download(self, file_id: UUID, media_type: str, size: int) -> bytes:
+        """Прочитать только проверенную копию отправленного файла."""
+        ...
+
 
 class S3SickLeaveFiles:
     """Адаптер S3 с ограниченной загрузкой и отделением отправленного файла."""
@@ -74,27 +78,7 @@ class S3SickLeaveFiles:
         def store() -> None:
             client = self._client()
             try:
-                obj = client.get_object(
-                    Bucket=settings.sick_leave_s3_bucket, Key=f"sick-leaves/uploads/{file_id}"
-                )
-                body = obj["Body"]
-                try:
-                    if obj["ContentLength"] != size or obj.get("ContentType") != media_type:
-                        raise ApiError(
-                            409, "sick_leave_file_invalid", "Размер или тип файла не совпадает с заявленным"
-                        )
-                    content = body.read(size + 1)
-                finally:
-                    body.close()
-                signatures = {
-                    "application/pdf": b"%PDF-",
-                    "image/png": b"\x89PNG\r\n\x1a\n",
-                    "image/jpeg": b"\xff\xd8\xff",
-                }
-                if len(content) != size or not content.startswith(signatures[media_type]):
-                    raise ApiError(
-                        409, "sick_leave_file_invalid", "Содержимое файла не соответствует заявленному типу"
-                    )
+                content = self._read(client, f"sick-leaves/uploads/{file_id}", media_type, size)
                 client.put_object(
                     Bucket=settings.sick_leave_s3_bucket,
                     Key=f"sick-leaves/submitted/{file_id}",
@@ -105,6 +89,45 @@ class S3SickLeaveFiles:
                 client.close()
 
         await self._execute(store)
+
+    def _read(self, client: Any, key: str, media_type: str, size: int) -> bytes:
+        obj = client.get_object(Bucket=settings.sick_leave_s3_bucket, Key=key)
+        body = obj["Body"]
+        try:
+            if obj["ContentLength"] != size or obj.get("ContentType") != media_type:
+                raise ApiError(
+                    409, "sick_leave_file_invalid", "Размер или тип файла не совпадает с заявленным"
+                )
+            content: bytes = body.read(size + 1)
+        finally:
+            body.close()
+        signatures = {
+            "application/pdf": b"%PDF-",
+            "image/png": b"\x89PNG\r\n\x1a\n",
+            "image/jpeg": b"\xff\xd8\xff",
+        }
+        if len(content) != size or not content.startswith(signatures[media_type]):
+            raise ApiError(
+                409, "sick_leave_file_invalid", "Содержимое файла не соответствует заявленному типу"
+            )
+        return content
+
+    async def download(self, file_id: UUID, media_type: str, size: int) -> bytes:
+        """Прочитать отправленный файл без выдачи клиенту ключа или S3-ссылки."""
+
+        def read() -> bytes:
+            client = self._client()
+            try:
+                return self._read(client, f"sick-leaves/submitted/{file_id}", media_type, size)
+            finally:
+                client.close()
+
+        try:
+            return await self._execute(read)
+        except ApiError as exc:
+            if exc.code == "sick_leave_file_missing":
+                raise ApiError(404, "sick_leave_file_missing", "Файл справки не найден") from exc
+            raise
 
     async def _execute(self, operation: Callable[[], T]) -> T:
         try:

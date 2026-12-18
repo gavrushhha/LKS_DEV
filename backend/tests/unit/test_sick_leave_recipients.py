@@ -31,6 +31,10 @@ async def test_actual_config_file_deduplicates_roles_and_isolates_groups(tmp_pat
     with pytest.raises(ApiError) as error:
         await source.for_group("404")
     assert error.value.code == "sick_leave_group_unconfigured"
+    assert await source.groups_for(curator, ("curator",)) == {"101"}
+    assert await source.groups_for(dean, ("deanery",)) == {"101"}
+    assert await source.groups_for(curator, ("admin",)) == set()
+    assert await source.groups_for(dean, ("curator",)) == set()
 
 
 @pytest.mark.parametrize(
