@@ -25,7 +25,7 @@ from app.models.schedule_snapshot import (
     SnapshotScheduleEntry,
 )
 from app.models.statement_support import StatementImportRequest
-from app.models.teacher_docs import DocApprovalTask, DocAttachment, DocItem, DocRouteStep
+from app.models.teacher_docs import DocApprovalTask, DocAttachment, DocItem, DocRouteStep, DocSedRegistration
 
 BACKEND = Path(__file__).resolve().parents[2]
 VERSIONS = BACKEND / "migrations" / "versions"
@@ -64,7 +64,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
     config = Config(str(BACKEND / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND / "migrations"))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["20261218_04"]
+    assert scripts.get_heads() == ["20261218_05"]
 
     first = load_revision("20261127_01_schedule_snapshot.py")
     second = load_revision("7b44e6b809df_add_grading_scales.py")
@@ -86,6 +86,8 @@ def test_migrations_create_expected_columns_and_are_reversible():
     teacher_docs = load_revision("20261218_02_teacher_docs.py")
     doc_attachments = load_revision("20261218_03_doc_attachments.py")
     route_assignees = load_revision("20261218_04_route_assignees.py")
+    sed_registration = load_revision("20261218_05_doc_sed_registration.py")
+    assert sed_registration.down_revision == route_assignees.revision
     assert route_assignees.down_revision == doc_attachments.revision
     assert doc_attachments.down_revision == teacher_docs.revision
     assert teacher_docs.down_revision == sick_leave.revision
@@ -226,7 +228,8 @@ def test_migrations_create_expected_columns_and_are_reversible():
             teacher_docs.upgrade()
             doc_attachments.upgrade()
             route_assignees.upgrade()
-        for model in (DocItem, DocRouteStep, DocApprovalTask, DocAttachment):
+            sed_registration.upgrade()
+        for model in (DocItem, DocRouteStep, DocApprovalTask, DocAttachment, DocSedRegistration):
             columns = inspect(connection).get_columns(model.__tablename__)
             assert {column["name"] for column in columns} == set(model.__table__.columns.keys())
         assert {"sick_leave_notification", "sick_leave_notification_batch"} <= set(
@@ -265,6 +268,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
         assert "tandem_outbox" in inspect(connection).get_table_names()
         assert "attendance_bulk_request" in inspect(connection).get_table_names()
         with Operations.context(context):
+            sed_registration.downgrade()
             route_assignees.downgrade()
             doc_attachments.downgrade()
             teacher_docs.downgrade()

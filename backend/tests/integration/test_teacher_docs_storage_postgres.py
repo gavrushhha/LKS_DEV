@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.models.sick_leave import SickLeave
-from app.models.teacher_docs import DocApprovalTask, DocItem, DocRouteStep
+from app.models.teacher_docs import DocApprovalTask, DocItem, DocRouteStep, DocSedRegistration
 
 pytestmark = pytest.mark.integration
 BACKEND = Path(__file__).resolve().parents[2]
@@ -220,7 +220,7 @@ async def test_constraints_apply_to_direct_sql_updates(storage):
 async def test_migration_matches_models_and_indexes(storage):
     """Сверить таблицы и индексы с моделями, сохранив прежние схемы приложения."""
     connection = await storage.connection()
-    for model in (DocItem, DocRouteStep, DocApprovalTask):
+    for model in (DocItem, DocRouteStep, DocApprovalTask, DocSedRegistration):
         columns = await connection.run_sync(
             lambda conn, model=model: inspect(conn).get_columns(model.__tablename__, schema="app")
         )

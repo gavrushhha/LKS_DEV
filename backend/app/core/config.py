@@ -66,6 +66,7 @@ class Settings(BaseSettings):
     statement_pdf_font_path: str = ""
     thesis_s3_bucket: str = ""
     teacher_docs_s3_bucket: str = ""
+    sed_provider: Literal["stub", "real"] = "stub"
     teacher_docs_assignees_file: str = ""
     teacher_docs_s3_endpoint_url: str = ""
     teacher_docs_s3_region: str = "us-east-1"
