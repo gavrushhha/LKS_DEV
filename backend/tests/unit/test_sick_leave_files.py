@@ -124,3 +124,37 @@ async def test_missing_storage_configuration(monkeypatch):
     with pytest.raises(ApiError) as error:
         await S3SickLeaveFiles().upload_form(uuid4(), "application/pdf", 12)
     assert error.value.status_code == 503
+
+
+@pytest.mark.parametrize(
+    "media_type,content",
+    [
+        ("application/pdf", b"%PDF-test123"),
+        ("image/png", b"\x89PNG\r\n\x1a\ntest"),
+        ("image/jpeg", b"\xff\xd8\xfftest"),
+    ],
+)
+async def test_download_reads_only_sealed_object(files, media_type, content):
+    """Скачивать только проверенную копию с точными ожидаемыми метаданными."""
+    adapter, client = files
+    file_id = uuid4()
+    body = StreamingBody(io.BytesIO(content), len(content))
+    with Stubber(client) as stub:
+        stub.add_response(
+            "get_object",
+            {"Body": body, "ContentLength": len(content), "ContentType": media_type},
+            {"Bucket": "sick-leaves-test", "Key": f"sick-leaves/submitted/{file_id}"},
+        )
+        assert await adapter.download(file_id, media_type, len(content)) == content
+        stub.assert_no_pending_responses()
+    assert body._raw_stream.closed
+
+
+async def test_missing_submitted_file_returns_not_found(files):
+    """Не выдавать ссылку и не подменять отсутствие отправленного файла ошибкой черновика."""
+    adapter, client = files
+    with Stubber(client) as stub:
+        stub.add_client_error("get_object", service_error_code="NoSuchKey", http_status_code=404)
+        with pytest.raises(ApiError) as error:
+            await adapter.download(uuid4(), "application/pdf", 12)
+        assert error.value.status_code == 404
