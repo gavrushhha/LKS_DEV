@@ -27,7 +27,7 @@ from app.events.types import NOTIFICATION_REQUESTED, SICK_LEAVE_SUBMITTED
 from app.integrations.access import AccessClient
 from app.integrations.access_stub import StubAccessProvider, StubGrant, StubPolicy, StubPrincipal
 from app.integrations.sick_leave_files import S3SickLeaveFiles, get_sick_leave_files
-from app.integrations.sick_leave_recipients import ConfiguredSickLeaveRecipients
+from app.integrations.sick_leave_recipients import FileSickLeaveDirectory
 from app.main import app
 from app.models.journal import Attendance, AuditRecord
 from app.models.outbox import OutboxEvent
@@ -216,7 +216,7 @@ async def test_upload_link_notify_and_staff_access(acceptance, media_type, conte
         respectful, headers=_headers("teacher"), json={"sick_leave_id": doc["id"]}
     )
     assert confirmed.status_code == 200 and confirmed.json()["changed"] is True
-    source = ConfiguredSickLeaveRecipients.from_file(str(case.directory.path))
+    source = FileSickLeaveDirectory(str(case.directory.path))
     assert await prepare_one(case.sessions, source)
 
     async def write_log(event):
@@ -305,5 +305,5 @@ async def test_no_consent_has_no_submission_links_or_notifications(acceptance, c
         ] == ["created"]
         marks = [await session.get(Attendance, mark.id) for mark in case.journal.marks]
         assert all(not mark.absence_valid for mark in marks)
-    source = ConfiguredSickLeaveRecipients.from_file(str(case.directory.path))
+    source = FileSickLeaveDirectory(str(case.directory.path))
     assert not await prepare_one(case.sessions, source)

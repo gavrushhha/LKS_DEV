@@ -88,12 +88,17 @@ class SickLeaveStaffDirectory(Protocol):
         ...
 
 
-class FileSickLeaveStaffDirectory:
-    """Актуальные назначения из серверного файла с перечитыванием на каждый запрос."""
+class FileSickLeaveDirectory:
+    """Актуальные назначения из серверного файла для чтения справок и уведомлений."""
 
     def __init__(self, path: str) -> None:
         """Сохранить путь, не читая файл для личных операций студента."""
         self._path = path
+
+    async def for_group(self, group_id: str) -> set[UUID]:
+        """Получить актуальных адресатов при каждой подготовке задания."""
+        source = ConfiguredSickLeaveRecipients.from_file(self._path)
+        return await source.for_group(group_id)
 
     async def groups_for(self, principal_id: UUID, roles: tuple[str, ...]) -> set[str]:
         """Перечитать назначения, чтобы отзыв доступа не требовал перезапуска API."""
