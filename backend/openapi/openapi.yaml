@@ -6413,6 +6413,275 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/teacher-docs/{doc_id}/route:
+    post:
+      tags:
+      - Teacher documents
+      summary: Запустить согласование своего документа
+      description: Запустить маршрут из черновика или вернуть результат прежнего запуска.
+      operationId: startTeacherDocRoute
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: doc_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Doc Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RouteStart'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RouteResult'
+        '400':
+          description: Некорректный маршрут
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав на операцию
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Документ или задача не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Состояние не допускает операцию
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Задача назначена другому пользователю или указан сам согласующий
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Проверка прав или назначений недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    get:
+      tags:
+      - Teacher documents
+      summary: Прочитать маршрут своего документа
+      description: Прочитать последовательность шагов и созданные задачи владельцу.
+      operationId: getTeacherDocRoute
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: doc_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Doc Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RouteResult'
+        '400':
+          description: Некорректный маршрут
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав на операцию
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Документ или задача не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Состояние не допускает операцию
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Задача назначена другому пользователю или указан сам согласующий
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Проверка прав или назначений недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/teacher-docs/tasks/{task_id}/approve:
+    post:
+      tags:
+      - Teacher documents
+      summary: Одобрить текущий шаг документа
+      description: Зафиксировать одобрение назначенного согласующего и перейти к следующему шагу.
+      operationId: approveTeacherDocTask
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Task Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskDecisionResult'
+        '400':
+          description: Некорректный маршрут
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав на операцию
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Документ или задача не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Состояние не допускает операцию
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Задача назначена другому пользователю или указан сам согласующий
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Проверка прав или назначений недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/teacher-docs/tasks/{task_id}/reject:
+    post:
+      tags:
+      - Teacher documents
+      summary: Отклонить текущий шаг документа
+      description: Зафиксировать отказ согласующего и завершить документ отклонением.
+      operationId: rejectTeacherDocTask
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Task Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskDecisionResult'
+        '400':
+          description: Некорректный маршрут
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав на операцию
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Документ или задача не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Состояние не допускает операцию
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Задача назначена другому пользователю или указан сам согласующий
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Проверка прав или назначений недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
 components:
   securitySchemes:
     statementFileToken:
@@ -10005,3 +10274,163 @@ components:
       - fields
       title: UploadForm
       description: Подписанная форма S3, ограниченная одним вложением.
+    ApprovalTaskResult:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        doc_id:
+          type: string
+          format: uuid
+          title: Doc Id
+        step_id:
+          type: string
+          format: uuid
+          title: Step Id
+        assignee_user_id:
+          type: string
+          format: uuid
+          title: Assignee User Id
+        status:
+          type: string
+          enum:
+          - pending
+          - approved
+          - rejected
+          title: Status
+      type: object
+      required:
+      - id
+      - doc_id
+      - step_id
+      - assignee_user_id
+      - status
+      title: ApprovalTaskResult
+      description: Задача конкретного согласующего.
+    RouteResult:
+      properties:
+        doc_id:
+          type: string
+          format: uuid
+          title: Doc Id
+        status:
+          type: string
+          enum:
+          - draft
+          - in_review
+          - approved
+          - rejected
+          - archived
+          title: Status
+        steps:
+          items:
+            $ref: '#/components/schemas/RouteStepResult'
+          type: array
+          title: Steps
+      type: object
+      required:
+      - doc_id
+      - status
+      - steps
+      title: RouteResult
+      description: Состояние документа и последовательность согласования.
+    RouteStart:
+      properties:
+        steps:
+          items:
+            $ref: '#/components/schemas/RouteStepCreate'
+          type: array
+          maxItems: 20
+          minItems: 1
+          title: Steps
+      additionalProperties: false
+      type: object
+      required:
+      - steps
+      title: RouteStart
+      description: Упорядоченный список шагов нового маршрута.
+    RouteStepCreate:
+      properties:
+        assignee_user_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Assignee User Id
+        assignee_role:
+          anyOf:
+          - type: string
+            maxLength: 64
+            minLength: 1
+            pattern: ^[^\u0000]+$
+          - type: 'null'
+          title: Assignee Role
+      additionalProperties: false
+      type: object
+      title: RouteStepCreate
+      description: Единственный адресат одного шага маршрута.
+    RouteStepResult:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        order:
+          type: integer
+          title: Order
+        assignee_role:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Assignee Role
+        assignee_user_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Assignee User Id
+        task:
+          anyOf:
+          - $ref: '#/components/schemas/ApprovalTaskResult'
+          - type: 'null'
+      type: object
+      required:
+      - id
+      - order
+      - assignee_role
+      - assignee_user_id
+      - task
+      title: RouteStepResult
+      description: Шаг маршрута и его созданная задача.
+    TaskDecisionResult:
+      properties:
+        doc_id:
+          type: string
+          format: uuid
+          title: Doc Id
+        status:
+          type: string
+          enum:
+          - draft
+          - in_review
+          - approved
+          - rejected
+          - archived
+          title: Status
+        task:
+          $ref: '#/components/schemas/ApprovalTaskResult'
+        next_task_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Next Task Id
+      type: object
+      required:
+      - doc_id
+      - status
+      - task
+      - next_task_id
+      title: TaskDecisionResult
+      description: Результат решения текущего шага и UUID следующей задачи.

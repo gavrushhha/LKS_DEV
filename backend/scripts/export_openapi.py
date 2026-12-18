@@ -320,9 +320,10 @@ def verify_openapi_contract(actual: dict[str, Any]) -> None:
             if route.startswith("/api/v1/teacher-docs") and definition != expected["paths"].get(route):
                 raise ValueError(f"{route}: контракт документов преподавателя не соответствует спецификации")
         for name, schema in actual["components"]["schemas"].items():
-            if (name.startswith(("Doc", "Attachment")) or name == "UploadForm") and schema != expected[
-                "components"
-            ]["schemas"].get(name):
+            if (
+                name.startswith(("Doc", "Attachment", "Route", "ApprovalTask", "TaskDecision"))
+                or name == "UploadForm"
+            ) and schema != expected["components"]["schemas"].get(name):
                 raise ValueError(f"{name}: схема документов преподавателя не соответствует спецификации")
         for route in (
             "/api/v1/sick-leaves",

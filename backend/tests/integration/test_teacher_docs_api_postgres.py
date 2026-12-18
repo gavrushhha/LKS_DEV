@@ -24,7 +24,7 @@ from app.integrations.teacher_doc_files import S3TeacherDocFiles, get_teacher_do
 from app.main import app
 from app.models.journal import AuditRecord
 from app.models.outbox import OutboxEvent
-from app.models.teacher_docs import DocAttachment, DocItem
+from app.models.teacher_docs import DocApprovalTask, DocAttachment, DocItem, DocRouteStep
 from app.schemas.teacher_docs import UploadForm
 from app.services.teacher_docs import TeacherDocsService
 
@@ -86,6 +86,8 @@ async def api(docs_dsn, monkeypatch):
                 await session.scalars(select(DocItem.id).where(DocItem.owner_teacher_id.in_([actor, other])))
             )
             await session.execute(delete(DocAttachment).where(DocAttachment.doc_id.in_(ids)))
+            await session.execute(delete(DocApprovalTask).where(DocApprovalTask.doc_id.in_(ids)))
+            await session.execute(delete(DocRouteStep).where(DocRouteStep.doc_id.in_(ids)))
             await session.execute(delete(DocItem).where(DocItem.id.in_(ids)))
             await session.execute(delete(AuditRecord).where(AuditRecord.entity_id.in_(ids)))
             await session.execute(
