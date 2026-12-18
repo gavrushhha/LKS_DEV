@@ -286,6 +286,28 @@ jobs:
           name: gradebook-api-e2e
           path: backend/gradebook-e2e.xml
           if-no-files-found: error
+      - name: Sick-leave API e2e without skips
+        id: sick_leave_e2e
+        run: |
+          python -m pytest -o addopts='' -q -m e2e tests/integration/test_sick_leave_api_e2e.py --junitxml=sick-leave-e2e.xml
+          python - <<'PY'
+          from xml.etree import ElementTree
+
+          report = ElementTree.parse("sick-leave-e2e.xml").getroot()
+          suites = [report] if report.tag == "testsuite" else list(report.findall("testsuite"))
+          tests = sum(int(suite.attrib.get("tests", "0")) for suite in suites)
+          skipped = sum(int(suite.attrib.get("skipped", "0")) for suite in suites)
+          if not tests or skipped:
+              raise SystemExit("Обязательные HTTP-сценарии справок не должны пропускаться")
+          print(f"HTTP справок: {tests} сценариев, {skipped} пропусков")
+          PY
+      - name: Upload sick-leave API acceptance
+        if: ${{ always() && steps.sick_leave_e2e.outcome != 'skipped' && steps.sick_leave_e2e.outcome != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: sick-leave-api-e2e
+          path: backend/sick-leave-e2e.xml
+          if-no-files-found: error
       - name: Grade bulk p95 (500 rows, 20 samples, limit 1.5 s)
         run: pytest -q -s tests/integration/test_t8_http_postgres.py::test_bulk_500_p95
       - name: Seed T5.2 search p95 data
