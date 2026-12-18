@@ -1,7 +1,6 @@
 """Чтение справок сотрудниками с разделением областей и медицинских полей."""
 
 from dataclasses import dataclass
-from typing import Any, cast
 from uuid import UUID
 
 from sqlalchemy import Select, or_, select
@@ -86,7 +85,7 @@ class SickLeaveStaffService:
         return StaffScope(frozenset(groups), frozenset(offerings))
 
     @staticmethod
-    def _query(scope: StaffScope) -> Select[Any]:
+    def _query(scope: StaffScope) -> Select[SickLeave, str | None]:
         own_lessons = (
             select(1)
             .select_from(SickLeaveLesson)
@@ -115,7 +114,7 @@ class SickLeaveStaffService:
                 SickLeave.status == "submitted", or_(JournalStudent.group_id.in_(scope.groups), own_lessons)
             )
         )
-        return cast(Select[Any], query)
+        return query
 
     async def _document(self, doc_id: UUID, scope: StaffScope) -> tuple[SickLeave, str]:
         row = (await self.session.execute(self._query(scope).where(SickLeave.id == doc_id))).one_or_none()
