@@ -1,4 +1,4 @@
-"""Справки о болезни, согласие и связи с занятиями журнала."""
+"""Справки о болезни, параметры файлов, связи с журналом и уведомления."""
 
 import sqlalchemy as sa
 from alembic import op
@@ -10,7 +10,7 @@ depends_on = None
 
 
 def upgrade() -> None:
-    """Создать справки с проверками периода, согласия и файла при отправке."""
+    """Создать справки, связи с журналом, параметры загрузки и очередь уведомлений."""
     if op.get_context().dialect.name != "sqlite":
         op.execute(sa.schema.CreateSchema("app", if_not_exists=True))
     op.create_table(
@@ -41,9 +41,51 @@ def upgrade() -> None:
         schema="app",
     )
     op.create_index("ix_sick_leave_lesson_lesson_id", "sick_leave_lesson", ["lesson_id"], schema="app")
+    op.create_table(
+        "sick_leave_upload",
+        sa.Column("file_id", sa.Uuid(), primary_key=True),
+        sa.Column(
+            "sick_leave_id", sa.Uuid(), sa.ForeignKey("app.sick_leave.id"), nullable=False, unique=True
+        ),
+        sa.Column("media_type", sa.String(32), nullable=False),
+        sa.Column("size_bytes", sa.BigInteger(), nullable=False),
+        sa.CheckConstraint("size_bytes > 0", name="ck_sick_leave_upload_size"),
+        sa.CheckConstraint(
+            "media_type IN ('application/pdf', 'image/jpeg', 'image/png')", name="ck_sick_leave_upload_type"
+        ),
+        schema="app",
+    )
+    op.create_table(
+        "sick_leave_notification_batch",
+        sa.Column("sick_leave_id", sa.Uuid(), sa.ForeignKey("app.sick_leave.id"), primary_key=True),
+        sa.Column("group_id", sa.String(64), nullable=True),
+        sa.Column("queued_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("planned_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("next_attempt_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("attempts", sa.Integer(), nullable=False, server_default="0"),
+        sa.Column("last_error_code", sa.String(64), nullable=True),
+        sa.CheckConstraint("attempts >= 0", name="ck_sick_leave_notification_attempts"),
+        schema="app",
+    )
+    op.create_index(
+        "ix_sick_leave_notification_pending",
+        "sick_leave_notification_batch",
+        ["planned_at", "next_attempt_at", "queued_at"],
+        schema="app",
+    )
+    op.create_table(
+        "sick_leave_notification",
+        sa.Column("sick_leave_id", sa.Uuid(), sa.ForeignKey("app.sick_leave.id"), primary_key=True),
+        sa.Column("recipient_id", sa.Uuid(), primary_key=True),
+        sa.Column("event_id", sa.Uuid(), nullable=False, unique=True),
+        schema="app",
+    )
 
 
 def downgrade() -> None:
-    """Удалить связи и справки, сохранив общие схемы и журнал."""
+    """Удалить таблицы справок, сохранив общие схемы, журнал и outbox."""
+    op.drop_table("sick_leave_notification", schema="app")
+    op.drop_table("sick_leave_notification_batch", schema="app")
+    op.drop_table("sick_leave_upload", schema="app")
     op.drop_table("sick_leave_lesson", schema="app")
     op.drop_table("sick_leave", schema="app")
