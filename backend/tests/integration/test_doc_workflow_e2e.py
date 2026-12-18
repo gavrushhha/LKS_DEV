@@ -13,6 +13,7 @@ from test_teacher_docs_api_postgres import api as api
 from test_teacher_docs_api_postgres import docs_dsn as docs_dsn
 
 from app.core.access_deps import get_access_client
+from app.core.config import settings
 from app.core.deps import get_current_user
 from app.integrations.access import AccessClient
 from app.integrations.access_stub import StubAccessProvider, StubGrant, StubPolicy, StubPrincipal
@@ -24,6 +25,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.e2e]
 @pytest.fixture
 async def acceptance(api, monkeypatch, unused_tcp_port):
     """Открыть HTTP-порт и заменить только внешний identity/access серверной политикой."""
+    monkeypatch.setattr(settings, "sed_provider", "stub")
     actors = [api.actor, uuid4(), uuid4(), uuid4()]
     tokens = [f"workflow-{index}" for index in range(len(actors))]
     principals = tuple(
@@ -35,7 +37,7 @@ async def acceptance(api, monkeypatch, unused_tcp_port):
             user_id=api.actor,
             resource="teacher",
             resource_id=str(api.actor),
-            actions=("doc_create", "doc_read", "doc_write", "doc_submit"),
+            actions=("doc_create", "doc_read", "doc_write", "doc_submit", "doc_sed_register"),
         )
     ]
 
@@ -97,7 +99,7 @@ async def acceptance(api, monkeypatch, unused_tcp_port):
 
 
 @pytest.mark.parametrize("count,reject", [(2, False), (3, False), (3, True)])
-async def test_real_http_linear_route(acceptance, count, reject):
+async def test_real_http_linear_route(acceptance, monkeypatch, count, reject):
     """Пройти согласование двумя или тремя сотрудниками и остановить маршрут при отказе."""
     client, actors, tokens = acceptance.client, acceptance.actors, acceptance.tokens
 
@@ -144,6 +146,20 @@ async def test_real_http_linear_route(acceptance, count, reject):
     assert result.status_code == 200 and result.json()["status"] == ("rejected" if reject else "approved")
     tasks = [step["task"] for step in result.json()["steps"]]
     assert sum(task is not None for task in tasks) == (2 if reject else count)
+    sed_path = f"{ROOT}/{doc['id']}/sed"
+    registration = await client.post(sed_path + "/register", headers=headers(0))
+    if reject:
+        assert registration.status_code == 409
+    else:
+        assert registration.status_code == 200 and registration.json()["provider"] == "stub"
+        assert registration.json()["status"] == "registered"
+        read = await client.get(sed_path, headers=headers(0))
+        repeated = await client.post(sed_path + "/register", headers=headers(0))
+        assert read.json() == repeated.json() == registration.json()
+        assert (await client.get(sed_path, headers=headers(1))).status_code == 403
+        monkeypatch.setattr(settings, "sed_provider", "real")
+        assert (await client.post(sed_path + "/register", headers=headers(0))).status_code == 501
+        assert (await client.get(sed_path, headers=headers(0))).status_code == 501
     assert (
         await client.patch(f"{ROOT}/{doc['id']}", json={"title": "Поздняя правка"}, headers=headers(0))
     ).status_code == 409

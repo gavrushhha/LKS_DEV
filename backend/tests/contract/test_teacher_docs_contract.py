@@ -10,7 +10,18 @@ from scripts.export_openapi import verify_openapi_contract
 
 @pytest.mark.parametrize(
     "change",
-    ["route", "schema", "workflow_route", "workflow_schema", "tasks_route", "tasks_schema", "tasks_missing"],
+    [
+        "route",
+        "schema",
+        "workflow_route",
+        "workflow_schema",
+        "tasks_route",
+        "tasks_schema",
+        "tasks_missing",
+        "sed_route",
+        "sed_schema",
+        "sed_missing",
+    ],
 )
 def test_teacher_documents_contract_detects_drift(change):
     """Отклонить расхождение маршрута или разрешённых полей создания документа."""
@@ -29,7 +40,13 @@ def test_teacher_documents_contract_detects_drift(change):
         )
     elif change == "tasks_schema":
         actual["components"]["schemas"]["ApprovalTaskList"]["properties"]["title"] = {"type": "string"}
-    else:
+    elif change == "tasks_missing":
         actual["paths"].pop("/api/v1/teacher-docs/tasks")
+    elif change == "sed_route":
+        actual["paths"]["/api/v1/teacher-docs/{doc_id}/sed/register"]["post"]["responses"].pop("501")
+    elif change == "sed_schema":
+        actual["components"]["schemas"]["DocSedResult"]["properties"].pop("provider")
+    else:
+        actual["paths"].pop("/api/v1/teacher-docs/{doc_id}/sed")
     with pytest.raises(ValueError, match="документов преподавателя"):
         verify_openapi_contract(actual)
