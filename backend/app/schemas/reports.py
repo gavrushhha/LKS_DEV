@@ -27,6 +27,15 @@ class ReportParameters(BaseModel):
         return self
 
 
+class ReportExportRequest(BaseModel):
+    """Вид, параметры и формат синхронного отчёта."""
+
+    model_config = ConfigDict(extra="forbid")
+    type: ReportType
+    params: ReportParameters
+    format: ReportFormat
+
+
 class ReportTemplate(BaseModel):
     """Шаблон заголовка и табличной части отчёта."""
 

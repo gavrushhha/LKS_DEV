@@ -68,6 +68,44 @@ security:
   - bearerAuth: []
 
 paths:
+  /api/v1/reports/export:
+    post:
+      operationId: exportReport
+      summary: Сформировать отчёт
+      tags: [Reports]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type, params, format]
+              additionalProperties: false
+              properties:
+                type: {type: string, enum: [grades, attendance, workload]}
+                format: {type: string, enum: [xlsx, pdf]}
+                params:
+                  type: object
+                  required: [offering_id]
+                  properties:
+                    offering_id: {type: string, format: uuid}
+                    from: {type: string, format: date}
+                    to: {type: string, format: date}
+      responses:
+        '200':
+          description: Файл отчёта
+          content:
+            application/pdf:
+              schema: {type: string, format: binary}
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema: {type: string, format: binary}
+        '401': {description: Требуется аутентификация}
+        '403': {description: Недостаточно прав}
+        '422': {description: Неподдерживаемые параметры}
+        '503': {description: Источник или фоновая выгрузка недоступны}
+        '504': {description: Превышено время ожидания}
   /api/v1/reports/types:
     get:
       operationId: listReportTypes
