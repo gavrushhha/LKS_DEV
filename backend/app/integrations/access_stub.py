@@ -62,6 +62,7 @@ class StubGrant(BaseModel):
             "doc_write",
             "doc_download",
             "doc_submit",
+            "doc_sed_register",
             "doc_approve",
             "doc_reject",
             "sick_leave_read",

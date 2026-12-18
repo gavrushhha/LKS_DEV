@@ -63,6 +63,7 @@ def include_name(name, type_, parent_names):  # type: ignore[no-untyped-def]
             "doc_attachment",
             "doc_route_step",
             "doc_approval_task",
+            "doc_sed_registration",
         }
     return True
 

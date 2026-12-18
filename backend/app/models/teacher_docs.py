@@ -3,6 +3,7 @@
 import uuid
 
 from sqlalchemy import (
+    JSON,
     CheckConstraint,
     ForeignKey,
     ForeignKeyConstraint,
@@ -105,3 +106,22 @@ class DocAttachment(Base):
     media_type: Mapped[str] = mapped_column(String(127))
     size_bytes: Mapped[int] = mapped_column()
     ready: Mapped[bool] = mapped_column(default=False, server_default="false")
+
+
+class DocSedRegistration(Base):
+    """Сохранённая регистрация документа и состояние локального провайдера СЭД."""
+
+    __tablename__ = "doc_sed_registration"
+    __table_args__ = (
+        CheckConstraint("provider IN ('stub', 'real')", name="ck_doc_sed_provider"),
+        CheckConstraint("status IN ('registered', 'completed', 'rejected')", name="ck_doc_sed_status"),
+        CheckConstraint("length(trim(external_id)) > 0", name="ck_doc_sed_external_id"),
+        UniqueConstraint("provider", "external_id", name="uq_doc_sed_external_id"),
+        {"schema": "app"},
+    )
+
+    doc_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app.doc_item.id"), primary_key=True)
+    provider: Mapped[str] = mapped_column(String(16), primary_key=True)
+    external_id: Mapped[str] = mapped_column(String(128))
+    status: Mapped[str] = mapped_column(String(16))
+    payload: Mapped[dict[str, object]] = mapped_column(JSON)
