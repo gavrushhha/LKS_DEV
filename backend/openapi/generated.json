@@ -2415,6 +2415,110 @@
         }
       }
     },
+    "/api/v1/reports/dev/schedules/{schedule_id}/run": {
+      "post": {
+        "tags": [
+          "Reports"
+        ],
+        "summary": "Run Report Schedule",
+        "description": "Вручную запустить принадлежащее пользователю расписание в dev.",
+        "operationId": "runReportSchedule",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "schedule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Schedule Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Runreportschedule"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Некорректные параметры запроса",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/reports/dev/schedules": {
+      "post": {
+        "tags": [
+          "Reports"
+        ],
+        "summary": "Create Report Schedule",
+        "description": "Сохранить расписание владельца для ручного запуска в dev.",
+        "operationId": "createReportSchedule",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportScheduleCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object",
+                  "title": "Response Createreportschedule"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Некорректные параметры запроса",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/reports/jobs/{job_id}/download": {
       "get": {
         "tags": [
@@ -13080,6 +13184,27 @@
         ],
         "title": "ReportParameters",
         "description": "Область отчёта и необязательные границы периода."
+      },
+      "ReportScheduleCreate": {
+        "properties": {
+          "cron_expression": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 9,
+            "title": "Cron Expression"
+          },
+          "request": {
+            "$ref": "#/components/schemas/ReportExportRequest"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "cron_expression",
+          "request"
+        ],
+        "title": "ReportScheduleCreate",
+        "description": "Параметры ручного расписания без автоматического запуска."
       },
       "ReportType": {
         "type": "string",

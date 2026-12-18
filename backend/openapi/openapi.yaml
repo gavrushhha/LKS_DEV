@@ -68,6 +68,33 @@ security:
   - bearerAuth: []
 
 paths:
+  /api/v1/reports/dev/schedules:
+    post:
+      operationId: createReportSchedule
+      summary: Создать расписание отчёта в dev
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [cron_expression, request]
+              properties:
+                cron_expression: {type: string, maxLength: 128}
+                request: {type: object}
+      responses:
+        '201': {description: Расписание создано}
+        '400': {description: Некорректные параметры}
+        '422': {description: Некорректные параметры}
+  /api/v1/reports/dev/schedules/{schedule_id}/run:
+    post:
+      operationId: runReportSchedule
+      summary: Вручную запустить расписание отчёта в dev
+      parameters:
+        - {name: schedule_id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '202': {description: Задание создано или уже выполняется}
+        '422': {description: Некорректный идентификатор}
   /api/v1/reports/jobs/{job_id}:
     get:
       operationId: getReportJob

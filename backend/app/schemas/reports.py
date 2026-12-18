@@ -1,5 +1,6 @@
 """Схемы параметров и каталога отчётов."""
 
+import re
 from datetime import date
 from uuid import UUID
 
@@ -34,6 +35,33 @@ class ReportExportRequest(BaseModel):
     type: ReportType
     params: ReportParameters
     format: ReportFormat
+
+
+class ReportScheduleCreate(BaseModel):
+    """Параметры ручного расписания без автоматического запуска."""
+
+    model_config = ConfigDict(extra="forbid")
+    cron_expression: str = Field(min_length=9, max_length=128)
+    request: ReportExportRequest
+
+    @field_validator("cron_expression")
+    @classmethod
+    def validate_cron(cls, value: str) -> str:
+        """Проверить пять числовых полей cron с диапазонами и шагами."""
+        fields = value.split()
+        if len(fields) != 5:
+            raise ValueError("Cron должен содержать пять полей")
+        for field, (low, high) in zip(fields, ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7)), strict=True):
+            for item in field.split(","):
+                match = re.fullmatch(r"(\*|\d+)(?:-(\d+))?(?:/(\d+))?", item)
+                if match is None or (match.group(1) == "*" and match.group(2)):
+                    raise ValueError("Некорректное поле cron")
+                start = low if match.group(1) == "*" else int(match.group(1))
+                end = int(match.group(2)) if match.group(2) else (high if match.group(1) == "*" else start)
+                step = int(match.group(3)) if match.group(3) else 1
+                if not low <= start <= end <= high or step < 1:
+                    raise ValueError("Значение поля cron вне допустимого диапазона")
+        return " ".join(fields)
 
 
 class ReportTemplate(BaseModel):

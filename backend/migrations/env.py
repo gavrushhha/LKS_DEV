@@ -16,6 +16,7 @@ from app.models import (  # noqa: F401
     journal,
     outbox,
     report_job,
+    report_schedule,
     schedule_dictionary,
     schedule_snapshot,
     sick_leave,
@@ -60,6 +61,7 @@ def include_name(name, type_, parent_names):  # type: ignore[no-untyped-def]
             "sick_leave_notification_batch",
             "sick_leave_notification",
             "report_job",
+            "report_schedule",
         }
     return True
 

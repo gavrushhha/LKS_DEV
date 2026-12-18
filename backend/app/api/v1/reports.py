@@ -3,21 +3,23 @@
 import asyncio
 from datetime import UTC, datetime
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
 
 from app.core.access_deps import AccessClientDep
+from app.core.config import settings
 from app.core.deps import CurrentUser, require_roles
 from app.core.errors import PROBLEM_CONTENT_TYPE, ApiError
 from app.core.lks_db import LksSessionDep
 from app.core.report_deps import ReportDataServiceDep
 from app.domain.report_types import ReportFormat
 from app.models.report_job import ReportJob
+from app.models.report_schedule import ReportSchedule
 from app.repositories.report_jobs import ReportJobRepository
-from app.schemas.reports import ReportExportRequest, ReportTypeInfo
+from app.schemas.reports import ReportExportRequest, ReportScheduleCreate, ReportTypeInfo
 from app.services.report_catalog import list_report_types
 from app.services.report_export import render_report
 
@@ -113,6 +115,53 @@ async def get_report_job(job_id: UUID, user: CurrentUser, session: LksSessionDep
     """Показать владельцу состояние и срок хранения результата."""
     job = await _owned_job(job_id, user.id, session)
     return {"id": job.id, "status": job.status, "error_code": job.error_code, "expires_at": job.expires_at}
+
+
+@router.post("/dev/schedules/{schedule_id}/run", operation_id="runReportSchedule", status_code=202)
+async def run_report_schedule(
+    schedule_id: UUID, user: CurrentUser, session: LksSessionDep, service: ReportDataServiceDep, http: Request
+) -> dict[str, str]:
+    """Вручную запустить принадлежащее пользователю расписание в dev."""
+    if settings.app_env != "dev":
+        raise ApiError(404, "not_found", "Маршрут недоступен")
+    try:
+        owner_id = UUID(user.id)
+    except ValueError as exc:
+        raise ApiError(503, "authentication_unavailable", "Личность владельца не подтверждена") from exc
+    schedule = await session.scalar(
+        select(ReportSchedule).where(ReportSchedule.id == schedule_id, ReportSchedule.owner_id == owner_id)
+    )
+    if schedule is None:
+        raise ApiError(404, "report_schedule_not_found", "Расписание не найдено")
+    request = ReportExportRequest.model_validate(schedule.request)
+    await service.build(user, request.type, request.params)
+    sessions = getattr(http.app.state, "db_sessions", None)
+    if sessions is None or not getattr(http.app.state, "report_worker_available", False):
+        raise ApiError(503, "report_async_unavailable", "Фоновая выгрузка пока недоступна")
+    async with sessions() as job_session:
+        job = await ReportJobRepository(job_session).enqueue(owner_id, request)
+    return {"job_id": str(job.id), "status": job.status}
+
+
+@router.post("/dev/schedules", operation_id="createReportSchedule", status_code=201)
+async def create_report_schedule(
+    body: ReportScheduleCreate, user: CurrentUser, session: LksSessionDep, service: ReportDataServiceDep
+) -> dict[str, str]:
+    """Сохранить расписание владельца для ручного запуска в dev."""
+    if settings.app_env != "dev":
+        raise ApiError(404, "not_found", "Маршрут недоступен")
+    try:
+        owner_id = UUID(user.id)
+    except ValueError as exc:
+        raise ApiError(503, "authentication_unavailable", "Личность владельца не подтверждена") from exc
+    await service.build(user, body.request.type, body.request.params)
+    schedule = ReportSchedule(
+        id=uuid4(), owner_id=owner_id, cron_expression=body.cron_expression,
+        request=body.request.model_dump(mode="json", by_alias=True, exclude_none=True),
+    )
+    session.add(schedule)
+    await session.commit()
+    return {"id": str(schedule.id)}
 
 
 @router.get("/jobs/{job_id}/download", operation_id="downloadReportJob", summary="Скачать готовый отчёт")
