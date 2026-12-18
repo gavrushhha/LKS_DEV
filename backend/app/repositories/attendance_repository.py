@@ -51,10 +51,11 @@ class AttendanceRepository:
                 "teacher" in roles and actor_id == offering.teacher_id
             ):
                 raise ApiError(403, "insufficient_scope", "Нет прав на дисциплину")
-            if self._access is not None:
-                for kind, identifier in (("offering", str(offering.id)), ("group", offering.group_id)):
-                    if not await self._access.has_access(str(actor_id), kind, identifier, "write"):
-                        raise ApiError(403, "insufficient_scope", "Нет доступа к дисциплине или группе")
+            if self._access is None:
+                raise ApiError(503, "access_unavailable", "Проверка прав недоступна")
+            for kind, identifier in (("offering", str(offering.id)), ("group", offering.group_id)):
+                if not await self._access.has_access(str(actor_id), kind, identifier, "write", fresh=True):
+                    raise ApiError(403, "insufficient_scope", "Нет доступа к дисциплине или группе")
             lesson = await self._session.scalar(
                 select(Lesson)
                 .join(

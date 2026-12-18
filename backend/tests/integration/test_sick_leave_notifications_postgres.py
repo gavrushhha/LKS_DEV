@@ -20,7 +20,7 @@ from app.core.errors import ApiError
 from app.events.outbox import publish
 from app.events.relay import cloud_event, relay_one
 from app.events.types import NOTIFICATION_REQUESTED, SICK_LEAVE_SUBMITTED
-from app.integrations.sick_leave_recipients import ConfiguredSickLeaveRecipients
+from app.integrations.sick_leave_recipients import ConfiguredSickLeaveRecipients, FileSickLeaveDirectory
 from app.models.journal import JournalStudent, Lesson, Offering
 from app.models.outbox import OutboxEvent
 from app.models.schedule_dictionary import ScheduleGroup
@@ -123,6 +123,8 @@ async def notifications(notification_dsn, tmp_path):
             group=group,
             other_group=other_group,
             expected={curator, dean, teacher},
+            curator=curator,
+            teacher=teacher,
             outsider=outsider,
             lessons=lessons,
         )
@@ -223,7 +225,10 @@ async def test_missing_group_bindings_defer_whole_batch_then_retry(notifications
         assert batch.planned_at is not None and batch.last_error_code is None and batch.attempts == 2
 
 
-async def test_failure_after_first_event_rolls_back_all_recipients(notifications, monkeypatch):
+@pytest.mark.parametrize("database_failure", [False, True])
+async def test_failure_after_first_event_rolls_back_all_recipients(
+    notifications, monkeypatch, database_failure
+):
     """Откатить первый записанный адресат и все события при сбое в середине подготовки."""
     fixture = notifications
     calls = 0
@@ -232,6 +237,8 @@ async def test_failure_after_first_event_rolls_back_all_recipients(notifications
         nonlocal calls
         calls += 1
         if calls == 2:
+            if database_failure:
+                raise IntegrityError("test", {}, Exception("test"))
             raise ApiError(503, "notification_outbox_unavailable", "Очередь недоступна")
         await publish(*args, **kwargs)
 
@@ -239,6 +246,10 @@ async def test_failure_after_first_event_rolls_back_all_recipients(notifications
     assert await prepare_one(fixture.sessions, fixture.source)
     assert await notification_rows(fixture) == []
     async with fixture.sessions() as session:
+        batch = await session.get(SickLeaveNotificationBatch, fixture.doc)
+        assert (
+            batch.last_error_code == "notification_outbox_unavailable" and batch.next_attempt_at is not None
+        )
         assert not list(
             await session.scalars(
                 select(SickLeaveNotification).where(
@@ -250,6 +261,29 @@ async def test_failure_after_first_event_rolls_back_all_recipients(notifications
     await due_again(fixture)
     assert await prepare_one(fixture.sessions, fixture.source)
     assert len(await notification_rows(fixture)) == 3
+
+
+async def test_worker_reloads_assignments_and_recovers_without_restart(notifications):
+    """Отложить задание при недоступном файле и затем использовать изменённые назначения."""
+    fixture = notifications
+    source = FileSickLeaveDirectory(str(fixture.path))
+    fixture.path.unlink()
+    assert await prepare_one(fixture.sessions, source)
+    assert await notification_rows(fixture) == []
+    async with fixture.sessions() as session:
+        batch = await session.get(SickLeaveNotificationBatch, fixture.doc)
+        assert batch.last_error_code == "sick_leave_recipients_unavailable"
+    new_curator = uuid4()
+    fixture.path.write_text(
+        json.dumps({"groups": {fixture.group: {"curator_ids": [str(new_curator)], "deanery_ids": []}}}),
+        encoding="utf-8",
+    )
+    await due_again(fixture)
+    assert await prepare_one(fixture.sessions, source)
+    # Прежний куратор остаётся адресатом только потому, что также преподаёт.
+    assert {row.data["recipient_id"] for row in await notification_rows(fixture)} == {
+        str(uid) for uid in (fixture.curator, fixture.teacher, new_curator)
+    }
 
 
 async def test_group_is_frozen_at_submission(notifications):

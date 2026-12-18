@@ -11,7 +11,7 @@ from app.core.deps import CurrentUser
 from app.core.errors import PROBLEM_CONTENT_TYPE, ApiError
 from app.core.lks_db import LksSessionDep
 from app.integrations.sick_leave_files import SickLeaveFiles, get_sick_leave_files
-from app.integrations.sick_leave_recipients import FileSickLeaveStaffDirectory
+from app.integrations.sick_leave_recipients import FileSickLeaveDirectory
 from app.schemas.sick_leave import (
     SickLeaveAbsenceList,
     SickLeaveCreate,
@@ -43,7 +43,16 @@ _ERRORS: dict[int | str, dict[str, Any]] = {
         (503, "Зависимость недоступна"),
     )
 }
-router = APIRouter(prefix="/sick-leaves", tags=["Sick leaves"], responses=_ERRORS)
+
+
+async def _prevent_caching(response: Response) -> None:
+    """Не сохранять медицинские карточки и подписанные формы в HTTP-кэше."""
+    response.headers["Cache-Control"] = "private, no-store"
+
+
+router = APIRouter(
+    prefix="/sick-leaves", tags=["Sick leaves"], responses=_ERRORS, dependencies=[Depends(_prevent_caching)]
+)
 
 
 def get_sick_leave_service(
@@ -65,7 +74,7 @@ def get_sick_leave_staff_service(
 ) -> SickLeaveStaffService:
     """Собрать сотрудническую область без загрузки назначений в личных запросах."""
     return SickLeaveStaffService(
-        session, access, files, FileSickLeaveStaffDirectory(settings.sick_leave_recipient_bindings_file)
+        session, access, files, FileSickLeaveDirectory(settings.sick_leave_recipient_bindings_file)
     )
 
 

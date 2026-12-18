@@ -419,6 +419,16 @@ async def test_real_s3_upload_and_submit(api, monkeypatch, media_type, content):
                 f"/api/v1/sick-leaves/{doc['id']}/submit", json={"consent": True}
             )
             assert duplicate.status_code == 200
+            # Запоздалая запись от отменённой попытки не должна перезаписать отправленный объект.
+            changed = content[:-1] + b"X"
+            assert (
+                await uploader.post(
+                    form["url"], data=form["fields"], files={"file": ("test", changed, media_type)}
+                )
+            ).status_code in {200, 201, 204}
+            with pytest.raises(ApiError) as failure:
+                await adapter.seal(UUID(doc["file_id"]), media_type, len(content))
+            assert failure.value.code == "sick_leave_file_conflict"
             downloaded = await api.client.get(f"/api/v1/sick-leaves/{doc['id']}/file")
             assert downloaded.status_code == 200 and downloaded.content == content
             assert "attachment" in downloaded.headers["content-disposition"]
@@ -1013,6 +1023,69 @@ async def test_owner_download_and_foreign_owner_denial(api, monkeypatch):
     reader(monkeypatch, api.other, ("student",))
     assert (await api.client.get(path)).status_code == 403
     assert len(api.files.downloads) == 1
+
+
+@pytest.mark.parametrize("role", ["student", "curator", "teacher"])
+async def test_revoked_access_cannot_use_cached_allow(
+    api, journal_absences, staff_directory, monkeypatch, role
+):
+    """Не выдавать файл или менять пропуск по положительному решению до отзыва доступа."""
+    doc = await submitted(api)
+    principal = {
+        "student": api.actor,
+        "curator": staff_directory.curator,
+        "teacher": journal_absences.teacher,
+    }[role]
+    reader(monkeypatch, principal, (role,))
+    redis = AsyncMock()
+    redis.get.return_value = b"true"
+    access = AccessClient(api.provider, redis)
+    monkeypatch.setitem(app.dependency_overrides, get_access_client, lambda: access)
+    if role == "teacher":
+
+        async def request():
+            return await api.client.post(respectful_path(journal_absences), json={"sick_leave_id": doc["id"]})
+    else:
+
+        async def request():
+            suffix = "?scope=group" if role == "curator" else ""
+            return await api.client.get(f"/api/v1/sick-leaves/{doc['id']}/file" + suffix)
+
+    assert (await request()).status_code == 200
+    api.provider.has_access.return_value = False
+    assert (await request()).status_code == 403
+    assert len(api.files.downloads) == (0 if role == "teacher" else 1)
+
+
+@pytest.mark.parametrize("change", ["teacher", "group"])
+async def test_teacher_scope_rechecks_offering_assignment(
+    api, journal_absences, staff_directory, monkeypatch, change
+):
+    """Не использовать прежнюю область, если дисциплину передали во время запроса access."""
+    doc = await submitted(api)
+    reader(monkeypatch, journal_absences.teacher, ("teacher",))
+
+    async def decision(user, resource, ident, action):
+        if resource == "offering":
+            async with api.sessions() as session, session.begin():
+                offering = await session.get(Offering, journal_absences.offering)
+                if change == "teacher":
+                    offering.teacher_id = uuid4()
+                else:
+                    offering.group_id = staff_directory.other_group
+                    student = await session.get(JournalStudent, api.actor)
+                    student.group_id = staff_directory.other_group
+        return True
+
+    api.provider.has_access.side_effect = decision
+    try:
+        response = await api.client.get(f"/api/v1/sick-leaves/{doc['id']}?scope=group")
+        assert response.status_code == 403
+    finally:
+        async with api.sessions() as session, session.begin():
+            offering = await session.get(Offering, journal_absences.offering)
+            offering.group_id = journal_absences.group
+            offering.teacher_id = journal_absences.teacher
 
 
 async def test_staff_cannot_read_drafts(api, journal_absences, staff_directory, monkeypatch):

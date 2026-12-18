@@ -105,12 +105,14 @@ async def prepare_one(
                 batch.next_attempt_at = None
                 batch.last_error_code = None
                 await session.flush()
-        except ApiError as exc:
+        except (ApiError, SQLAlchemyError) as exc:
             batch.next_attempt_at = datetime.now(UTC) + timedelta(
                 seconds=settings.sick_leave_notification_retry_seconds
             )
-            batch.last_error_code = exc.code
-            logger.warning("sick_leave_notifications_deferred", error_code=exc.code)
+            batch.last_error_code = (
+                exc.code if isinstance(exc, ApiError) else "notification_outbox_unavailable"
+            )
+            logger.warning("sick_leave_notifications_deferred", error_code=batch.last_error_code)
         else:
             logger.info("sick_leave_notifications_prepared", recipients_count=len(targets))
     return True

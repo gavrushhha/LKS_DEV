@@ -10,14 +10,14 @@ from app.core.config import settings
 from app.core.errors import ApiError
 from app.core.lks_db import create_lks_engine
 from app.core.logging import configure_logging
-from app.integrations.sick_leave_recipients import ConfiguredSickLeaveRecipients
+from app.integrations.sick_leave_recipients import FileSickLeaveDirectory
 from app.services.sick_leave_notifications import prepare_one, run_notifications
 from scripts._common import validate_lks_write_dsn
 
 
 async def run(once: bool, interval: float) -> None:
     """Открыть общий пул процесса и обработать очередь с серверными назначениями."""
-    recipients = ConfiguredSickLeaveRecipients.from_file(settings.sick_leave_recipient_bindings_file)
+    recipients = FileSickLeaveDirectory(settings.sick_leave_recipient_bindings_file)
     engine = create_lks_engine(validate_lks_write_dsn(settings.lks_db_dsn.get_secret_value()))
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     try:
