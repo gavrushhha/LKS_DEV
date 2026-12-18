@@ -24,6 +24,7 @@ class StubPrincipal(BaseModel):
             "reviewer",
             "parent",
             "curator",
+            "deanery",
             "methodist",
             "admin",
             "operator",
@@ -52,6 +53,10 @@ class StubGrant(BaseModel):
     resource_id: str
     actions: tuple[
         Literal[
+            "sick_leave_create",
+            "sick_leave_read",
+            "sick_leave_download",
+            "sick_leave_submit",
             "thesis_create",
             "thesis_review",
             "thesis_admit",

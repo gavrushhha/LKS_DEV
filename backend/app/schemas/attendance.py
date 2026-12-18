@@ -3,7 +3,7 @@
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, SkipValidation, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SkipValidation, field_validator
 
 AttendanceStatus = Literal["present", "absent", "late", "excused", "sick"]
 
@@ -36,3 +36,20 @@ class AttendanceBulkRequest(BaseModel):
                 raise ValueError("Причина не должна содержать NUL")
             return value.strip()
         return None
+
+
+class AttendanceRespectfulRequest(BaseModel):
+    """Основание признания уже существующего пропуска уважительным."""
+
+    model_config = ConfigDict(extra="forbid")
+    sick_leave_id: UUID
+
+
+class AttendanceRespectfulResult(BaseModel):
+    """Подтверждённая уважительность пропуска без изменения статуса присутствия."""
+
+    attendance_id: UUID
+    lesson_id: UUID
+    sick_leave_id: UUID
+    respectful: bool
+    changed: bool
