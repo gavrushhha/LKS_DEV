@@ -42,9 +42,9 @@ class TeacherDocsService:
             raise ApiError(403, "insufficient_scope", "Нет прав на документы преподавателя")
         return actor
 
-    async def _own(self, actor: UUID, doc_id: UUID, *, write: bool = False) -> DocItem:
+    async def _own(self, actor: UUID, doc_id: UUID, *, write: bool = False, lock: bool = False) -> DocItem:
         query = select(DocItem).where(DocItem.id == doc_id)
-        if write:
+        if write or lock:
             query = query.with_for_update()
         doc = await self.session.scalar(query.execution_options(populate_existing=True))
         if doc is None:
@@ -73,7 +73,15 @@ class TeacherDocsService:
             for doc in docs
         ]
 
-    def _audit(self, doc: DocItem, actor: UUID, action: str, file_id: UUID | None = None) -> None:
+    def _audit(
+        self,
+        doc: DocItem,
+        actor: UUID,
+        action: str,
+        file_id: UUID | None = None,
+        *,
+        task_id: UUID | None = None,
+    ) -> None:
         self.session.add(
             AuditRecord(
                 entity="teacher_doc",
@@ -82,12 +90,22 @@ class TeacherDocsService:
                 action=action,
                 created_at=datetime.now(UTC),
                 before=None,
-                after={"status": doc.status} | ({"file_id": str(file_id)} if file_id else {}),
+                after={"status": doc.status}
+                | ({"file_id": str(file_id)} if file_id else {})
+                | ({"task_id": str(task_id)} if task_id else {}),
             )
         )
 
-    async def _changed(self, doc: DocItem, actor: UUID, action: str, file_id: UUID | None = None) -> None:
-        self._audit(doc, actor, action, file_id)
+    async def _changed(
+        self,
+        doc: DocItem,
+        actor: UUID,
+        action: str,
+        file_id: UUID | None = None,
+        *,
+        task_id: UUID | None = None,
+    ) -> None:
+        self._audit(doc, actor, action, file_id, task_id=task_id)
         await publish(
             self.session,
             DOC_CREATED if action == "created" else DOC_UPDATED,
@@ -97,7 +115,8 @@ class TeacherDocsService:
                 "owner_teacher_id": str(doc.owner_teacher_id),
                 "status": doc.status,
                 "action": action,
-            },
+            }
+            | ({"task_id": str(task_id)} if task_id else {}),
         )
         await self.session.flush()
 
