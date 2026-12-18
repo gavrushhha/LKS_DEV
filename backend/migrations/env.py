@@ -19,6 +19,7 @@ from app.models import (  # noqa: F401
     schedule_snapshot,
     sick_leave,
     statement_support,
+    student_requests,
     tandem_outbox,
     thesis,
 )
@@ -30,7 +31,7 @@ config.set_main_option("sqlalchemy.url", settings.lks_db_dsn.get_secret_value().
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-target_metadata = Base.metadata
+target_metadata = [Base.metadata, student_requests.RequestBase.metadata]
 
 
 def run_migrations_offline() -> None:
@@ -58,6 +59,9 @@ def include_name(name, type_, parent_names):  # type: ignore[no-untyped-def]
             "sick_leave_upload",
             "sick_leave_notification_batch",
             "sick_leave_notification",
+            "request_template",
+            "student_request",
+            "request_attachment",
         }
     return True
 

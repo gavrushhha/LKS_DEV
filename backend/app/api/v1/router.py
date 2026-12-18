@@ -12,6 +12,7 @@ from app.api.v1 import (
     schedule,
     sick_leaves,
     statements,
+    student_requests,
     theses,
 )
 
@@ -27,3 +28,4 @@ api_router.include_router(sick_leaves.router)
 api_router.include_router(dictionaries.router)
 api_router.include_router(grading_scales.router)
 api_router.include_router(grading_management.router)
+api_router.include_router(student_requests.router)

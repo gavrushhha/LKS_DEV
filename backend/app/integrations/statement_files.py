@@ -24,6 +24,10 @@ class S3Client(Protocol):
         """Прочитать закрытый объект через служебный SDK."""
         ...
 
+    def delete_object(self, *, Bucket: str, Key: str) -> object:
+        """Удалить объект при откате его регистрации."""
+        ...
+
     def close(self) -> None:
         """Закрыть HTTP-пул SDK."""
         ...
@@ -65,6 +69,14 @@ class S3StatementFiles:
             logger.warning("statement_file_read_failed", error_type=type(exc).__name__)
             raise ApiError(503, "statement_files_unavailable", "Хранилище ведомостей недоступно") from exc
 
+    async def delete(self, key: str) -> None:
+        """Удалить закрытый объект при ошибке фиксации метаданных."""
+        try:
+            await asyncio.to_thread(self._client.delete_object, Bucket=self._bucket, Key=key)
+        except Exception as exc:
+            logger.warning("statement_file_delete_failed", error_type=type(exc).__name__)
+            raise ApiError(503, "statement_files_unavailable", "Хранилище ведомостей недоступно") from exc
+
 
 class LocalStatementFiles:
     """Долговременное dev-хранилище для проверки сохранности выгрузок."""
@@ -104,4 +116,15 @@ class LocalStatementFiles:
             return await asyncio.to_thread(path.read_bytes)
         except (OSError, ValueError) as exc:
             logger.warning("statement_local_read_failed", error_type=type(exc).__name__)
+            raise ApiError(503, "statement_files_unavailable", "Локальный файл недоступен") from exc
+
+    async def delete(self, key: str) -> None:
+        """Удалить локальный объект при ошибке фиксации метаданных."""
+        try:
+            path = self._root.joinpath(*key.split("/")).resolve()
+            if ".." in key.split("/") or not path.is_relative_to(self._root):
+                raise ValueError("Ключ файла выходит за пределы хранилища")
+            await asyncio.to_thread(path.unlink, missing_ok=True)
+        except (OSError, ValueError) as exc:
+            logger.warning("statement_local_delete_failed", error_type=type(exc).__name__)
             raise ApiError(503, "statement_files_unavailable", "Локальный файл недоступен") from exc
