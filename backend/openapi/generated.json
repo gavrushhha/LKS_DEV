@@ -2225,6 +2225,67 @@
         }
       }
     },
+    "/api/v1/reports/types": {
+      "get": {
+        "tags": [
+          "Reports"
+        ],
+        "summary": "Каталог видов отчётов",
+        "description": "Проверить разрешение на каталог и вернуть его содержимое.",
+        "operationId": "listReportTypes",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ReportTypeInfo"
+                  },
+                  "type": "array",
+                  "title": "Response Listreporttypes"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Требуется аутентификация",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Недостаточно прав",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Проверка доступа недоступна",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/gradebook/{student_id}/semesters": {
       "get": {
         "tags": [
@@ -12770,6 +12831,62 @@
           "name"
         ],
         "title": "Ref"
+      },
+      "ReportFormat": {
+        "type": "string",
+        "enum": [
+          "xlsx",
+          "pdf"
+        ],
+        "title": "ReportFormat",
+        "description": "Форматы файлов отчётов."
+      },
+      "ReportType": {
+        "type": "string",
+        "enum": [
+          "grades",
+          "attendance",
+          "workload"
+        ],
+        "title": "ReportType",
+        "description": "Виды отчётов по учебной деятельности."
+      },
+      "ReportTypeInfo": {
+        "properties": {
+          "type": {
+            "$ref": "#/components/schemas/ReportType"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "formats": {
+            "items": {
+              "$ref": "#/components/schemas/ReportFormat"
+            },
+            "type": "array",
+            "title": "Formats"
+          },
+          "parameters_schema": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Parameters Schema"
+          },
+          "template_version": {
+            "type": "integer",
+            "title": "Template Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "type",
+          "name",
+          "formats",
+          "parameters_schema",
+          "template_version"
+        ],
+        "title": "ReportTypeInfo",
+        "description": "Описание вида отчёта в каталоге."
       },
       "RetakeList": {
         "properties": {
