@@ -79,12 +79,23 @@ class S3SickLeaveFiles:
             client = self._client()
             try:
                 content = self._read(client, f"sick-leaves/uploads/{file_id}", media_type, size)
-                client.put_object(
-                    Bucket=settings.sick_leave_s3_bucket,
-                    Key=f"sick-leaves/submitted/{file_id}",
-                    Body=content,
-                    ContentType=media_type,
-                )
+                key = f"sick-leaves/submitted/{file_id}"
+                try:
+                    client.put_object(
+                        Bucket=settings.sick_leave_s3_bucket,
+                        Key=key,
+                        Body=content,
+                        ContentType=media_type,
+                        IfNoneMatch="*",
+                    )
+                except ClientError as exc:
+                    # Отмена HTTP-запроса или потеря ответа S3 не отменяет уже начатую запись.
+                    if exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") != 412:
+                        raise
+                    if self._read(client, key, media_type, size) != content:
+                        raise ApiError(
+                            409, "sick_leave_file_conflict", "Файл уже сохранён с другим содержимым"
+                        ) from None
             finally:
                 client.close()
 

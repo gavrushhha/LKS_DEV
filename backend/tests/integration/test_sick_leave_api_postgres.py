@@ -419,6 +419,16 @@ async def test_real_s3_upload_and_submit(api, monkeypatch, media_type, content):
                 f"/api/v1/sick-leaves/{doc['id']}/submit", json={"consent": True}
             )
             assert duplicate.status_code == 200
+            # Запоздалая запись от отменённой попытки не должна перезаписать отправленный объект.
+            changed = content[:-1] + b"X"
+            assert (
+                await uploader.post(
+                    form["url"], data=form["fields"], files={"file": ("test", changed, media_type)}
+                )
+            ).status_code in {200, 201, 204}
+            with pytest.raises(ApiError) as failure:
+                await adapter.seal(UUID(doc["file_id"]), media_type, len(content))
+            assert failure.value.code == "sick_leave_file_conflict"
             downloaded = await api.client.get(f"/api/v1/sick-leaves/{doc['id']}/file")
             assert downloaded.status_code == 200 and downloaded.content == content
             assert "attachment" in downloaded.headers["content-disposition"]

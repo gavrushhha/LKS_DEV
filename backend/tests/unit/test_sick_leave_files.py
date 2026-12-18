@@ -74,11 +74,48 @@ async def test_verified_bytes_are_copied_to_separate_key(files, media_type, cont
                 "Key": f"sick-leaves/submitted/{file_id}",
                 "Body": content,
                 "ContentType": media_type,
+                "IfNoneMatch": "*",
             },
         )
         await adapter.seal(file_id, media_type, len(content))
         stub.assert_no_pending_responses()
     assert body._raw_stream.closed
+
+
+@pytest.mark.parametrize("same_content", [True, False])
+async def test_retry_after_storage_write_cannot_replace_verified_file(files, same_content):
+    """После неоднозначного результата записи повторять только те же байты."""
+    adapter, client = files
+    file_id = uuid4()
+    content = b"%PDF-1.7\ntest"
+    stored = content if same_content else b"%PDF-1.7\nother"[: len(content)]
+    with Stubber(client) as stub:
+        stub.add_response(
+            "get_object",
+            {
+                "Body": StreamingBody(io.BytesIO(content), len(content)),
+                "ContentLength": len(content),
+                "ContentType": "application/pdf",
+            },
+            {"Bucket": "sick-leaves-test", "Key": f"sick-leaves/uploads/{file_id}"},
+        )
+        stub.add_client_error("put_object", service_error_code="PreconditionFailed", http_status_code=412)
+        stub.add_response(
+            "get_object",
+            {
+                "Body": StreamingBody(io.BytesIO(stored), len(stored)),
+                "ContentLength": len(stored),
+                "ContentType": "application/pdf",
+            },
+            {"Bucket": "sick-leaves-test", "Key": f"sick-leaves/submitted/{file_id}"},
+        )
+        if same_content:
+            await adapter.seal(file_id, "application/pdf", len(content))
+        else:
+            with pytest.raises(ApiError) as error:
+                await adapter.seal(file_id, "application/pdf", len(content))
+            assert error.value.code == "sick_leave_file_conflict"
+        stub.assert_no_pending_responses()
 
 
 @pytest.mark.parametrize(
