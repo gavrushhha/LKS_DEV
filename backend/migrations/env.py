@@ -60,6 +60,7 @@ def include_name(name, type_, parent_names):  # type: ignore[no-untyped-def]
             "sick_leave_notification_batch",
             "sick_leave_notification",
             "doc_item",
+            "doc_attachment",
             "doc_route_step",
             "doc_approval_task",
         }

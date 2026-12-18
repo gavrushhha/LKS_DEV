@@ -85,3 +85,22 @@ class DocApprovalTask(Base):
     step_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     assignee_user_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+
+
+class DocAttachment(Base):
+    """Вложение документа с параметрами загрузки и признаком подтверждённой копии."""
+
+    __tablename__ = "doc_attachment"
+    __table_args__ = (
+        CheckConstraint("size_bytes > 0", name="ck_doc_attachment_size"),
+        CheckConstraint("length(trim(filename)) > 0", name="ck_doc_attachment_filename"),
+        Index("ix_doc_attachment_document", "doc_id"),
+        {"schema": "app"},
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    doc_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app.doc_item.id"))
+    filename: Mapped[str] = mapped_column(String(255))
+    media_type: Mapped[str] = mapped_column(String(127))
+    size_bytes: Mapped[int] = mapped_column()
+    ready: Mapped[bool] = mapped_column(default=False, server_default="false")
