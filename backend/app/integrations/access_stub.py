@@ -58,6 +58,7 @@ class StubGrant(BaseModel):
             "sick_leave_create",
             "doc_create",
             "doc_read",
+            "doc_task_read",
             "doc_write",
             "doc_download",
             "doc_submit",
