@@ -68,6 +68,24 @@ security:
   - bearerAuth: []
 
 paths:
+  /api/v1/reports/jobs/{job_id}:
+    get:
+      operationId: getReportJob
+      summary: Состояние задания отчёта
+      parameters:
+        - {name: job_id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: Состояние задания}
+        '422': {description: Некорректный идентификатор}
+  /api/v1/reports/jobs/{job_id}/download:
+    get:
+      operationId: downloadReportJob
+      summary: Скачать готовый отчёт
+      parameters:
+        - {name: job_id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: Файл отчёта}
+        '422': {description: Некорректный идентификатор}
   /api/v1/reports/export:
     post:
       operationId: exportReport
@@ -101,6 +119,7 @@ paths:
               schema: {type: string, format: binary}
             application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
               schema: {type: string, format: binary}
+        '202': {description: Фоновое задание создано, возвращаются job_id и status}
         '401': {description: Требуется аутентификация}
         '403': {description: Недостаточно прав}
         '422': {description: Неподдерживаемые параметры}

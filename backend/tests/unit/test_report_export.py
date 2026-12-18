@@ -1,6 +1,7 @@
 """Проверки синхронного экспорта отчётов."""
 
 from io import BytesIO
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
@@ -14,6 +15,7 @@ from app.core.errors import ApiError
 from app.core.report_deps import get_report_data_service
 from app.domain.report_types import ReportType
 from app.main import app
+from app.repositories.report_jobs import ReportJobRepository
 from app.services.journal_read_access import JournalReadAccess
 from app.services.journal_summary import JournalSummaryService
 from app.services.report_data import ReportDataService, SummaryReportAdapter
@@ -93,3 +95,30 @@ async def test_large_report_returns_explicit_error(monkeypatch):
         )
     assert response.status_code == 503
     assert response.json()["code"] == "report_async_unavailable"
+
+
+async def test_large_report_creates_job_when_worker_available(monkeypatch):
+    """Крупный отчёт ставится в очередь и возвращает идентификатор."""
+    job = SimpleNamespace(id=uuid4(), status="queued")
+    enqueue = AsyncMock(return_value=job)
+    monkeypatch.setattr(ReportJobRepository, "enqueue", enqueue)
+    service = AsyncMock()
+    service.build.return_value = [{}] * 2001
+    session = AsyncMock()
+    factory = MagicMock()
+    factory.return_value.__aenter__ = AsyncMock(return_value=session)
+    factory.return_value.__aexit__ = AsyncMock(return_value=False)
+    monkeypatch.setattr(app.state, "db_sessions", factory, raising=False)
+    monkeypatch.setattr(app.state, "report_worker_available", True, raising=False)
+    monkeypatch.setitem(
+        app.dependency_overrides, get_current_user, lambda: User(str(uuid4()), "t", ("teacher",))
+    )
+    monkeypatch.setitem(app.dependency_overrides, get_report_data_service, lambda: service)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/reports/export",
+            json={"type": "grades", "params": {"offering_id": str(uuid4())}, "format": "xlsx"},
+        )
+    assert response.status_code == 202
+    assert response.json()["job_id"] == str(job.id)
+    enqueue.assert_awaited_once()
