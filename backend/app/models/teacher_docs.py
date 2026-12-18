@@ -61,6 +61,7 @@ class DocRouteStep(Base):
     order: Mapped[int] = mapped_column()
     assignee_role: Mapped[str | None] = mapped_column(String(64))
     assignee_user_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    resolved_user_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
 
 
 class DocApprovalTask(Base):

@@ -66,6 +66,7 @@ class Settings(BaseSettings):
     statement_pdf_font_path: str = ""
     thesis_s3_bucket: str = ""
     teacher_docs_s3_bucket: str = ""
+    teacher_docs_assignees_file: str = ""
     teacher_docs_s3_endpoint_url: str = ""
     teacher_docs_s3_region: str = "us-east-1"
     teacher_docs_s3_access_key: SecretStr = Field(default=SecretStr(""), repr=False)
