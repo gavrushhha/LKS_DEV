@@ -125,6 +125,7 @@ jobs:
       LKS_STATEMENTS_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_statements_test
       LKS_T21_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_t21_test
       LKS_SICK_LEAVE_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_sick_leave_test
+      LKS_TEACHER_DOCS_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_teacher_docs_test
       LKS_OUTBOX_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_outbox_test
       LKS_T21_RABBITMQ_TEST_DSN: amqp://lks:lks@localhost:5672/lks_t21_test
       LKS_T21_S3_TEST_ENDPOINT: http://127.0.0.1:9000
@@ -163,6 +164,7 @@ jobs:
                   await connection.execute("CREATE DATABASE lks_statements_test")
                   await connection.execute("CREATE DATABASE lks_t21_test")
                   await connection.execute("CREATE DATABASE lks_sick_leave_test")
+                  await connection.execute("CREATE DATABASE lks_teacher_docs_test")
                   await connection.execute("CREATE DATABASE lks_outbox_test")
               finally:
                   await connection.close()

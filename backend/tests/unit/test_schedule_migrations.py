@@ -25,6 +25,7 @@ from app.models.schedule_snapshot import (
     SnapshotScheduleEntry,
 )
 from app.models.statement_support import StatementImportRequest
+from app.models.teacher_docs import DocApprovalTask, DocItem, DocRouteStep
 
 BACKEND = Path(__file__).resolve().parents[2]
 VERSIONS = BACKEND / "migrations" / "versions"
@@ -63,7 +64,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
     config = Config(str(BACKEND / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND / "migrations"))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["20261218_01"]
+    assert scripts.get_heads() == ["20261218_02"]
 
     first = load_revision("20261127_01_schedule_snapshot.py")
     second = load_revision("7b44e6b809df_add_grading_scales.py")
@@ -82,6 +83,8 @@ def test_migrations_create_expected_columns_and_are_reversible():
     journal_plan = load_revision("20261214_01_gradebook_journal_plan.py")
     thesis = load_revision("20261215_01_thesis.py")
     sick_leave = load_revision("20261218_01_sick_leave.py")
+    teacher_docs = load_revision("20261218_02_teacher_docs.py")
+    assert teacher_docs.down_revision == sick_leave.revision
     assert sick_leave.down_revision == thesis.revision
     assert thesis.down_revision == journal_plan.revision
     assert journal_plan.down_revision == retakes.revision
@@ -216,6 +219,10 @@ def test_migrations_create_expected_columns_and_are_reversible():
             journal_plan.upgrade()
             thesis.upgrade()
             sick_leave.upgrade()
+            teacher_docs.upgrade()
+        for model in (DocItem, DocRouteStep, DocApprovalTask):
+            columns = inspect(connection).get_columns(model.__tablename__)
+            assert {column["name"] for column in columns} == set(model.__table__.columns.keys())
         assert {"sick_leave_notification", "sick_leave_notification_batch"} <= set(
             inspect(connection).get_table_names()
         )
@@ -252,6 +259,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
         assert "tandem_outbox" in inspect(connection).get_table_names()
         assert "attendance_bulk_request" in inspect(connection).get_table_names()
         with Operations.context(context):
+            teacher_docs.downgrade()
             sick_leave.downgrade()
             thesis.downgrade()
             journal_plan.downgrade()
