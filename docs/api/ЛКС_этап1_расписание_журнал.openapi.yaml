@@ -68,6 +68,46 @@ security:
   - bearerAuth: []
 
 paths:
+  /api/v1/reports/types:
+    get:
+      operationId: listReportTypes
+      summary: Каталог видов отчётов
+      description: Доступен teacher, methodist и admin при наличии права reports/catalog/read.
+      tags: [Reports]
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Виды отчётов, форматы и общая схема параметров
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [type, name, formats, parameters_schema, template_version]
+                  properties:
+                    type:
+                      type: string
+                      enum: [grades, attendance, workload]
+                    name:
+                      type: string
+                    formats:
+                      type: array
+                      items:
+                        type: string
+                        enum: [xlsx, pdf]
+                    parameters_schema:
+                      type: object
+                    template_version:
+                      type: integer
+                      minimum: 1
+        '401':
+          description: Требуется аутентификация
+        '403':
+          description: Недостаточно прав
+        '503':
+          description: Проверка доступа недоступна
   /api/v1/grading-scales:
     get:
       tags:
