@@ -65,6 +65,14 @@ class Settings(BaseSettings):
     statement_rating_bindings_file: str | None = None
     statement_pdf_font_path: str = ""
     thesis_s3_bucket: str = ""
+    sick_leave_s3_bucket: str = ""
+    sick_leave_s3_endpoint_url: str = ""
+    sick_leave_s3_region: str = "us-east-1"
+    sick_leave_s3_access_key: SecretStr = Field(default=SecretStr(""), repr=False)
+    sick_leave_s3_secret_key: SecretStr = Field(default=SecretStr(""), repr=False)
+    sick_leave_max_file_bytes: int = Field(default=10 * 1024 * 1024, ge=1)
+    sick_leave_recipient_bindings_file: str = ""
+    sick_leave_notification_retry_seconds: int = Field(default=30, ge=1, le=3600)
     thesis_s3_endpoint_url: str = ""
     thesis_s3_region: str = "us-east-1"
     thesis_s3_access_key: SecretStr = Field(default=SecretStr(""), repr=False)

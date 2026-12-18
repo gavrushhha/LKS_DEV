@@ -124,6 +124,7 @@ jobs:
       LKS_M3_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_journal_test
       LKS_STATEMENTS_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_statements_test
       LKS_T21_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_t21_test
+      LKS_SICK_LEAVE_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_sick_leave_test
       LKS_OUTBOX_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_outbox_test
       LKS_T21_RABBITMQ_TEST_DSN: amqp://lks:lks@localhost:5672/lks_t21_test
       LKS_T21_S3_TEST_ENDPOINT: http://127.0.0.1:9000
@@ -161,6 +162,7 @@ jobs:
                   await connection.execute("CREATE DATABASE lks_journal_test")
                   await connection.execute("CREATE DATABASE lks_statements_test")
                   await connection.execute("CREATE DATABASE lks_t21_test")
+                  await connection.execute("CREATE DATABASE lks_sick_leave_test")
                   await connection.execute("CREATE DATABASE lks_outbox_test")
               finally:
                   await connection.close()
@@ -222,6 +224,23 @@ jobs:
               raise SystemExit("Интеграционные проверки работ должны пройти без пропусков")
           print(f"Интеграционные проверки работ: {tests}, пропущено: {skipped}")
           PY
+      - name: Sick leave PostgreSQL and S3 scenarios without skips
+        run: |
+          python -m pytest -o addopts='' -q \
+            tests/integration/test_sick_leave_storage_postgres.py \
+            tests/integration/test_sick_leave_notifications_postgres.py \
+            tests/integration/test_sick_leave_api_postgres.py --junitxml=sick-leave-integration.xml
+          python - <<'PY'
+          from xml.etree import ElementTree
+
+          report = ElementTree.parse("sick-leave-integration.xml").getroot()
+          suites = [report] if report.tag == "testsuite" else list(report.findall("testsuite"))
+          tests = sum(int(suite.attrib.get("tests", "0")) for suite in suites)
+          skipped = sum(int(suite.attrib.get("skipped", "0")) for suite in suites)
+          if not tests or skipped:
+              raise SystemExit("Проверки справок PostgreSQL/S3 должны пройти без пропусков")
+          print(f"Проверки справок: {tests}, пропущено: {skipped}")
+          PY
       - name: Statements PostgreSQL scenarios without skips
         run: |
           python -m pytest -o addopts='' -q tests/integration/test_statements_postgres.py tests/integration/test_statement_t11_postgres.py tests/integration/test_statement_workflow_postgres.py --junitxml=statement-postgres.xml
@@ -266,6 +285,28 @@ jobs:
         with:
           name: gradebook-api-e2e
           path: backend/gradebook-e2e.xml
+          if-no-files-found: error
+      - name: Sick-leave API e2e without skips
+        id: sick_leave_e2e
+        run: |
+          python -m pytest -o addopts='' -q -m e2e tests/integration/test_sick_leave_api_e2e.py --junitxml=sick-leave-e2e.xml
+          python - <<'PY'
+          from xml.etree import ElementTree
+
+          report = ElementTree.parse("sick-leave-e2e.xml").getroot()
+          suites = [report] if report.tag == "testsuite" else list(report.findall("testsuite"))
+          tests = sum(int(suite.attrib.get("tests", "0")) for suite in suites)
+          skipped = sum(int(suite.attrib.get("skipped", "0")) for suite in suites)
+          if not tests or skipped:
+              raise SystemExit("Обязательные HTTP-сценарии справок не должны пропускаться")
+          print(f"HTTP справок: {tests} сценариев, {skipped} пропусков")
+          PY
+      - name: Upload sick-leave API acceptance
+        if: ${{ always() && steps.sick_leave_e2e.outcome != 'skipped' && steps.sick_leave_e2e.outcome != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: sick-leave-api-e2e
+          path: backend/sick-leave-e2e.xml
           if-no-files-found: error
       - name: Grade bulk p95 (500 rows, 20 samples, limit 1.5 s)
         run: pytest -q -s tests/integration/test_t8_http_postgres.py::test_bulk_500_p95
