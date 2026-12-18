@@ -15,7 +15,7 @@ import httpx
 import pytest
 from httpx import ASGITransport, AsyncClient
 from pydantic import SecretStr
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -27,7 +27,15 @@ from app.core.lks_db import get_lks_session
 from app.integrations.access import AccessClient
 from app.integrations.sick_leave_files import S3SickLeaveFiles, get_sick_leave_files
 from app.main import app
-from app.models.journal import Attendance, AuditRecord, JournalStudent, Lesson, Offering, Statement
+from app.models.journal import (
+    Attendance,
+    AttendanceBulkRequestRecord,
+    AuditRecord,
+    JournalStudent,
+    Lesson,
+    Offering,
+    Statement,
+)
 from app.models.outbox import OutboxEvent
 from app.models.schedule_dictionary import ScheduleGroup
 from app.models.sick_leave import (
@@ -503,6 +511,9 @@ async def journal_absences(api):
         lesson_ids, mark_ids = [lesson.id for lesson in lessons], [mark.id for mark in marks]
         async with api.sessions() as session, session.begin():
             await session.execute(delete(SickLeaveLesson).where(SickLeaveLesson.lesson_id.in_(lesson_ids)))
+            await session.execute(
+                delete(AttendanceBulkRequestRecord).where(AttendanceBulkRequestRecord.offering_id == offering)
+            )
             await session.execute(delete(Attendance).where(Attendance.id.in_(mark_ids)))
             await session.execute(delete(Statement).where(Statement.offering_id == offering))
             await session.execute(delete(Lesson).where(Lesson.id.in_(lesson_ids)))
@@ -573,6 +584,70 @@ async def test_propose_absences_and_submit_links_once(api, journal_absences):
         assert len(links) == 3
         batch = await session.get(SickLeaveNotificationBatch, UUID(doc["id"]))
         assert batch.group_id == journal.group
+
+
+async def _wait_for_journal_lock(api):
+    """Дождаться реального ожидания блокировки в выделенной тестовой базе."""
+    async with asyncio.timeout(10):
+        while True:
+            async with api.sessions() as session:
+                if await session.scalar(
+                    text(
+                        "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() "
+                        "AND cardinality(pg_blocking_pids(pid)) > 0)"
+                    )
+                ):
+                    return
+            await asyncio.sleep(0.01)
+
+
+async def test_submit_and_bulk_update_do_not_deadlock(api, journal_absences, monkeypatch):
+    """Сохранить отправку и смену статуса при конкуренции за одно занятие."""
+    journal = journal_absences
+    seal = api.files.seal
+    sealing = asyncio.Event()
+
+    async def delayed_seal(*args):
+        sealing.set()
+        await _wait_for_journal_lock(api)
+        await seal(*args)
+
+    monkeypatch.setattr(api.files, "seal", delayed_seal)
+    async with asyncio.timeout(20), asyncio.TaskGroup() as tasks:
+        submit = tasks.create_task(submitted(api))
+        await sealing.wait()
+        as_staff(api, journal, monkeypatch)
+        bulk = await api.client.post(
+            f"/api/v1/journal/offerings/{journal.offering}/attendance:bulk",
+            headers={"Idempotency-Key": str(uuid4())},
+            json={
+                "lesson_id": str(journal.lessons[0].id),
+                "items": [{"student_id": str(api.actor), "status": "present"}],
+            },
+        )
+    assert bulk.status_code == 200 and bulk.json()["updated"] == 1
+    async with api.sessions() as session:
+        assert (await session.get(Attendance, journal.marks[0].id)).status == "present"
+        assert await session.get(SickLeaveLesson, (UUID(submit.result()["id"]), journal.lessons[0].id))
+
+
+async def test_submit_rechecks_absence_after_waiting_for_lesson(api, journal_absences):
+    """Исключить отметку, которая перестала быть пропуском за время ожидания."""
+    journal = journal_absences
+    async with asyncio.timeout(20), asyncio.TaskGroup() as tasks:
+        async with api.sessions() as session, session.begin():
+            await session.get(Lesson, journal.lessons[0].id, with_for_update=True)
+            submit = tasks.create_task(submitted(api))
+            await _wait_for_journal_lock(api)
+            mark = await session.get(Attendance, journal.marks[0].id, with_for_update=True)
+            mark.status = "present"
+    async with api.sessions() as session:
+        linked = await session.scalars(
+            select(SickLeaveLesson.lesson_id).where(
+                SickLeaveLesson.sick_leave_id == UUID(submit.result()["id"])
+            )
+        )
+        assert set(linked) == {lesson.id for lesson in journal.lessons[1:3]}
 
 
 async def test_selected_lessons_are_deduplicated_and_fixed_after_submit(api, journal_absences):

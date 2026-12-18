@@ -188,7 +188,7 @@ class SickLeaveService:
 
     async def _link_absences(self, doc: SickLeave, selected: list[UUID] | None) -> list[UUID]:
         query = (
-            select(Attendance)
+            select(Attendance.lesson_id)
             .join(Lesson, Lesson.id == Attendance.lesson_id)
             .where(
                 Attendance.student_id == doc.student_id,
@@ -199,9 +199,16 @@ class SickLeaveService:
         )
         if selected is not None:
             query = query.where(Lesson.id.in_(set(selected)))
-        # Один порядок блокировок для пересекающихся справок одного студента.
-        marks = list(await self.session.scalars(query.order_by(Attendance.id).with_for_update(of=Attendance)))
-        found = {mark.lesson_id for mark in marks}
+        # Журнал блокирует занятие до отметок. Сначала защищаем занятия от изменений
+        # в порядке UUID, затем повторно проверяем пропуски после возможного ожидания.
+        lessons = list(
+            await self.session.scalars(query.order_by(Lesson.id).with_for_update(of=Lesson, read=True))
+        )
+        found = set(
+            await self.session.scalars(
+                query.where(Lesson.id.in_(lessons)).order_by(Attendance.id).with_for_update(of=Attendance)
+            )
+        )
         if selected is not None and set(selected) != found:
             raise ApiError(
                 400, "invalid_sick_leave_lessons", "Выберите собственные пропуски в периоде справки"
