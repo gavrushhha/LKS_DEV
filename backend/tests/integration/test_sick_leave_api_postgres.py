@@ -1058,13 +1058,17 @@ async def test_other_group_filter_card_and_file_are_forbidden(
     assert api.files.downloads == []
 
 
+@pytest.mark.parametrize("role", ["curator", "deanery"])
 async def test_revoked_assignment_is_rechecked_without_restart(
-    api, journal_absences, staff_directory, monkeypatch
+    api, journal_absences, staff_directory, monkeypatch, role
 ):
     """Применить отзыв назначения на следующем запросе без перезапуска API."""
     doc = await submitted(api)
-    reader(monkeypatch, staff_directory.curator, ("curator",))
+    principal = staff_directory.curator if role == "curator" else staff_directory.dean
+    reader(monkeypatch, principal, (role,))
+    card = f"/api/v1/sick-leaves/{doc['id']}?scope=group"
     path = f"/api/v1/sick-leaves/{doc['id']}/file?scope=group"
+    assert (await api.client.get(card)).status_code == 200
     assert (await api.client.get(path)).status_code == 200
     staff_directory.path.write_text(
         json.dumps(
@@ -1076,6 +1080,7 @@ async def test_revoked_assignment_is_rechecked_without_restart(
         ),
         encoding="utf-8",
     )
+    assert (await api.client.get(card)).status_code == 403
     assert (await api.client.get(path)).status_code == 403
     assert len(api.files.downloads) == 1
 

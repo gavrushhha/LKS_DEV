@@ -324,10 +324,14 @@ python -m scripts.sick_leave_notifications
 
 `--once` обрабатывает одно готовое задание; непрерывный режим опрашивает очередь
 раз в 5 секунд (`--interval` от 0 до 60 секунд, не включая 0). Для Docker задать
-`SICK_LEAVE_RECIPIENT_BINDINGS_HOST_DIR` — папку с `recipients.json`:
+`SICK_LEAVE_RECIPIENT_BINDINGS_HOST_DIR` — папку с `recipients.json`
+(по умолчанию `./secrets/sick-leave`). Compose подключает её только на чтение
+в `/bindings` для API и обработчика уведомлений. Оба процесса читают
+`/bindings/recipients.json`. Изменение содержимого файла не требует перезапуска.
+При изменении пути на хосте пересоздать оба контейнера:
 
 ```powershell
-docker compose --profile sick-leave-notifications up -d sick-leave-notifications
+docker compose --profile sick-leave-notifications up -d api sick-leave-notifications
 ```
 
 Файл подключается только на чтение. Нужна служебная учётная запись БД ЛКС;

@@ -43,6 +43,9 @@ services:
       LKS_DB_DSN: postgresql+asyncpg://lks:lks@postgres:5432/lks
       REDIS_DSN: redis://redis:6379/0
       RABBITMQ_DSN: amqp://lks:lks@rabbitmq:5672/
+      SICK_LEAVE_RECIPIENT_BINDINGS_FILE: /bindings/recipients.json
+    volumes:
+      - ${SICK_LEAVE_RECIPIENT_BINDINGS_HOST_DIR:-./secrets/sick-leave}:/bindings:ro
     ports: ["8000:8000"]
     depends_on:
       postgres: {condition: service_healthy}

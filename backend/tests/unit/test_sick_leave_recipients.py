@@ -1,9 +1,11 @@
 """Проверки явных групповых назначений адресатов без расширения области."""
 
 import json
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
+import yaml
 
 from app.core.errors import ApiError
 from app.integrations.sick_leave_recipients import ConfiguredSickLeaveRecipients
@@ -65,3 +67,16 @@ def test_missing_configuration_is_unavailable(path):
     with pytest.raises(ApiError) as error:
         ConfiguredSickLeaveRecipients.from_file(path)
     assert error.value.status_code == 503
+
+
+def test_compose_shares_read_only_directory_with_api_and_worker():
+    """Подключить общий файл назначений к API и обработчику только на чтение."""
+    compose = Path(__file__).resolve().parents[3] / "docker-compose.yml"
+    services = yaml.safe_load(compose.read_text(encoding="utf-8"))["services"]
+    for name in ("api", "sick-leave-notifications"):
+        service = services[name]
+        assert service["environment"]["SICK_LEAVE_RECIPIENT_BINDINGS_FILE"] == "/bindings/recipients.json"
+        assert (
+            "${SICK_LEAVE_RECIPIENT_BINDINGS_HOST_DIR:-./secrets/sick-leave}:/bindings:ro"
+            in service["volumes"]
+        )
