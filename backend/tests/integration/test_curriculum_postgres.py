@@ -434,6 +434,67 @@ async def test_bound_offering_cannot_use_unbound_access(client, sessions, snapsh
     assert (await client.get(f"{url}/{created.json()['id']}/progress", headers=teacher)).status_code == 403
 
 
+async def test_progress_reads_topics_and_marks_from_one_plan_revision(
+    client, sessions, snapshot, bound_offering
+) -> None:
+    """Вернуть темы и отметки из редакции, зафиксированной до блокировки чтения."""
+    snapshot.items[0].offering_id = bound_offering.id
+    snapshot.items[0].topics = {"first": "Прежняя тема"}
+    plan_id, items = await _plan(sessions, snapshot)
+    provider, denied = _auth(sessions, snapshot.student_id, bound_offering.teacher_id)
+    teacher = {"Authorization": "Bearer teacher"}
+    url = "/api/v1/trajectories/assignments"
+    item_id = items["base"]
+    created = await client.post(
+        url, json={"plan_id": str(plan_id), "item_id": str(item_id), "kind": "topic"}, headers=teacher
+    )
+    assert created.status_code == 201
+    assignment_id = created.json()["id"]
+    progress_url = f"{url}/{assignment_id}/progress"
+    scope_started = asyncio.Event()
+    scope_can_finish = asyncio.Event()
+
+    async def has_access(user_id, resource, resource_id, action):
+        if (resource, resource_id, action) == ("trajectory_assignment", assignment_id, "read"):
+            scope_started.set()
+            await scope_can_finish.wait()
+        return resource != "gradebook" and action not in denied
+
+    provider.side_effect = has_access
+    newer = snapshot.model_copy(deep=True)
+    newer.source_revision = "updated-topics"
+    newer.source_updated_at += timedelta(seconds=1)
+    newer.items[0].topics = {"first": "Уточнённая тема", "second": "Новая тема"}
+    async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+        progress = tasks.create_task(client.get(progress_url, headers=teacher))
+        await scope_started.wait()
+        async with sessions.begin() as session:
+            assert await import_confirmed_plan(session, newer) == plan_id
+        async with sessions.begin() as session:
+            marks = [
+                await complete_topic(session, plan_id, item_id, topic_id) for topic_id in ("first", "second")
+            ]
+        scope_can_finish.set()
+
+    response = progress.result()
+    assert response.status_code == 200
+    payload = response.json()
+    assert [
+        (topic["topic_id"], topic["title"], datetime.fromisoformat(topic["done_at"]))
+        for topic in payload["topics"]
+    ] == [(mark.topic_id, mark.title, mark.done_at) for mark in marks]
+    assert payload["gradebook"] is None
+    provider.assert_any_await(str(bound_offering.teacher_id), "gradebook", str(snapshot.student_id), "read")
+
+    provider.reset_mock()
+    denied.add("read")
+    response = await client.get(progress_url, headers=teacher)
+    assert response.status_code == 403 and response.json()["code"] == "insufficient_scope"
+    provider.assert_awaited_once_with(
+        str(bound_offering.teacher_id), "trajectory_assignment", assignment_id, "read"
+    )
+
+
 @pytest.mark.parametrize("schema", ["education", "public"])
 async def test_cached_bound_plan_checks_current_discipline(
     client, sessions, snapshot, bound_offering, monkeypatch, schema

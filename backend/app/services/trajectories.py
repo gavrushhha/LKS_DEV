@@ -163,6 +163,7 @@ async def trajectory_progress(
     """Получить состояние согласования и темы только выделенного элемента."""
     await require_plan(session, assignment.plan_id)
     await session.refresh(assignment)
+    await session.refresh(item, attribute_names=["topics"])
     done = {
         mark.topic_id: mark.done_at
         for mark in await session.scalars(select(TopicProgress).where(TopicProgress.plan_item_id == item.id))
