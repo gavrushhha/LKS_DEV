@@ -68,24 +68,39 @@ class IndividualPlan(Base):
 
 
 class PlanItem(Base):
-    """Обязательная дисциплина или вариант электива в снимке учебного плана."""
+    """Дисциплина, практика, НИР, аттестация или факультатив в снимке плана."""
 
     __tablename__ = "plan_item"
     __table_args__ = (
         UniqueConstraint("plan_id", "source_item_id", name="uq_plan_item_source"),
         UniqueConstraint("plan_id", "id", name="uq_plan_item_plan_id"),
         CheckConstraint("hours >= 0 AND credits >= 0", name="ck_plan_item_load"),
+        CheckConstraint(
+            "(kind IN ('discipline', 'facultative') AND discipline_id IS NOT NULL "
+            "AND source_registry_id IS NULL) "
+            "OR (kind IN ('practice', 'research', 'attestation') AND discipline_id IS NULL "
+            "AND source_registry_id IS NOT NULL AND offering_id IS NULL)",
+            name="ck_plan_item_registry",
+        ),
+        CheckConstraint(
+            "(elective_group IS NULL OR kind = 'discipline') AND "
+            "(elective_option IS NULL OR elective_group IS NOT NULL)",
+            name="ck_plan_item_elective_option",
+        ),
         {"schema": "app"},
     )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     plan_id: Mapped[UUID] = mapped_column(ForeignKey("app.individual_plan.id"))
     source_item_id: Mapped[str] = mapped_column(String(128))
-    discipline_id: Mapped[str] = mapped_column(String(64))
+    discipline_id: Mapped[str | None] = mapped_column(String(64))
+    kind: Mapped[str] = mapped_column(String(16), default="discipline", server_default="discipline")
+    source_registry_id: Mapped[str | None] = mapped_column(String(128))
     title: Mapped[str] = mapped_column(String(500))
     hours: Mapped[int] = mapped_column(Integer)
     credits: Mapped[Decimal] = mapped_column(Numeric(8, 2))
     elective_group: Mapped[str | None] = mapped_column(String(128))
+    elective_option: Mapped[str | None] = mapped_column(String(128))
     topics: Mapped[dict[str, str]] = mapped_column(JSONB().with_variant(JSON(), "sqlite"))
     earned: Mapped[bool | None]
     offering_id: Mapped[UUID | None] = mapped_column(ForeignKey("education.offering.id"))

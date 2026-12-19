@@ -223,6 +223,85 @@ async def test_elective_write_without_plan_read(client, sessions, snapshot) -> N
         }
 
 
+async def test_whole_elective_packages_and_facultative_load(client, sessions, snapshot) -> None:
+    """Выбрать и удалить комплект атомарно, считая его целиком и не начисляя факультатив."""
+    initial = snapshot.items[0]
+    candidates = [
+        CurriculumItemSnapshot(
+            source_item_id=f"{option}-{index}",
+            discipline_id=initial.discipline_id,
+            title=f"{option}-{index}",
+            hours=hours,
+            credits=Decimal("0.50"),
+            elective_group="electives",
+            elective_option=option,
+        )
+        for option, hours in (("first", 10), ("second", 5), ("large", 20))
+        for index in (1, 2)
+    ]
+    faculty = CurriculumItemSnapshot(
+        source_item_id="extra",
+        discipline_id=initial.discipline_id,
+        title="Факультатив",
+        hours=50,
+        credits=Decimal(2),
+        kind="facultative",
+        earned=True,
+    )
+    snapshot.items = [initial, faculty, *candidates]
+    plan_id, items = await _plan(sessions, snapshot)
+    _auth(sessions, snapshot.student_id, uuid4())
+    student = {"Authorization": "Bearer student"}
+    api = f"/api/v1/curriculum/me/{plan_id}"
+
+    heavy = await client.post(f"{api}/electives/{items['large-1']}/choose", headers=student)
+    assert heavy.status_code == 400 and heavy.json()["code"] == "curriculum_hours_exceeded"
+    chosen = await client.post(f"{api}/electives/{items['first-2']}/choose", headers=student)
+    assert chosen.status_code == 200 and chosen.json() == {
+        "plan_id": str(plan_id),
+        "item_id": str(items["first-2"]),
+        "selected": True,
+    }
+    assert (
+        await client.post(f"{api}/electives/{items['first-1']}/choose", headers=student)
+    ).status_code == 200
+    blocked = await client.post(f"{api}/electives/{items['second-1']}/choose", headers=student)
+    assert blocked.status_code == 400 and blocked.json()["code"] == "elective_count_out_of_range"
+    async with sessions.begin() as session:
+        plan = await get_plan(session, plan_id)
+        assert {item.title for item in plan.items if item.included} == {"base", "first-1", "first-2"}
+        assert (plan.workload.planned_hours, plan.workload.earned_hours) == (60, 40)
+        assert (plan.workload.planned_credits, plan.workload.earned_credits) == (Decimal(3), Decimal(2))
+        newer = snapshot.model_copy(
+            update={
+                "items": [
+                    *snapshot.items,
+                    candidates[0].model_copy(
+                        update={"source_item_id": "extra-component", "credits": Decimal(0)}
+                    ),
+                ],
+                "source_revision": "new-variant-members",
+                "source_updated_at": datetime.now(UTC),
+            }
+        )
+        with pytest.raises(ApiError) as incompatible:
+            await import_confirmed_plan(session, newer)
+        assert incompatible.value.code == "curriculum_snapshot_conflict"
+
+    assert (
+        await client.post(f"{api}/electives/{items['first-1']}/cancel", headers=student)
+    ).status_code == 200
+    assert (
+        await client.post(f"{api}/electives/{items['first-2']}/cancel", headers=student)
+    ).status_code == 200
+    async with sessions.begin() as session:
+        assert {item.title for item in (await get_plan(session, plan_id)).items if item.included} == {"base"}
+        assert await _events(session, plan_id) == {
+            "curriculum.plan.imported": 1,
+            "curriculum.electives.changed": 2,
+        }
+
+
 async def test_trajectory_workflow_and_scope_without_offering(client, sessions, snapshot) -> None:
     """Проверить назначение без offering, переходы, отражение и актуальность области."""
     plan_id, items = await _plan(sessions, snapshot)

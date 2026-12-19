@@ -88,7 +88,7 @@ async def cancel_elective(
 @router.post(
     "/{plan_id}/items/{item_id}/topics/complete",
     summary="Отметить выполнение темы",
-    responses=problem_docs({409: "Электив не включён в план"}),
+    responses=problem_docs({409: "Элемент плана недоступен для отметки темы"}),
 )
 async def mark_topic_complete(
     session: LksSessionDep,

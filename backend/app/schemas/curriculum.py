@@ -1,7 +1,7 @@
 """Контракты учебных планов, источника и траекторий."""
 
 import json
-from collections import Counter
+from collections import defaultdict
 from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Literal, Self
@@ -34,6 +34,7 @@ ReviewComment = Annotated[
 ]
 TrajectoryStatus = Literal["draft", "proposed", "accepted", "rejected", "active", "closed"]
 CurriculumSourceKind = Literal["view", "native"]
+PlanItemKind = Literal["discipline", "practice", "research", "attestation", "facultative"]
 
 
 class CurriculumInput(BaseModel):
@@ -60,14 +61,35 @@ class CurriculumItemSnapshot(CurriculumInput):
     """Подтверждённая строка плана с нагрузкой и перечнем тем."""
 
     source_item_id: SourceKey
-    discipline_id: DisciplineKey
+    discipline_id: DisciplineKey | None = None
+    kind: PlanItemKind = "discipline"
+    source_registry_id: SourceKey | None = None
     title: Title
     hours: Hours
     credits: Credits
     elective_group: SourceKey | None = None
+    elective_option: SourceKey | None = None
     topics: dict[SourceKey, Title] = Field(default_factory=dict)
     earned: bool | None = None
     offering_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def check_references(self) -> Self:
+        """Проверить, что категория элемента и его источник согласованы."""
+        if self.kind in {"discipline", "facultative"}:
+            if self.discipline_id is None or self.source_registry_id is not None:
+                raise ValueError("Для дисциплины требуется связь со справочником")
+        elif (
+            self.discipline_id is not None or self.source_registry_id is None or self.offering_id is not None
+        ):
+            raise ValueError(
+                "Для практики, НИР и аттестации требуется запись профильного реестра без offering"
+            )
+        if self.elective_group is not None and self.kind != "discipline":
+            raise ValueError("Вариант выбора должен быть дисциплиной")
+        if self.elective_option is not None and self.elective_group is None:
+            raise ValueError("Связанный вариант должен принадлежать группе элективов")
+        return self
 
 
 class CurriculumSnapshot(CurriculumInput):
@@ -91,10 +113,15 @@ class CurriculumSnapshot(CurriculumInput):
         """Проверить правила выбора, окно записи и нагрузку обязательной части."""
         if len({item.source_item_id for item in self.items}) != len(self.items):
             raise ValueError("Строки плана повторяются")
-        groups = Counter(item.elective_group for item in self.items if item.elective_group is not None)
+        groups: dict[str, set[tuple[bool, str]]] = defaultdict(set)
+        for item in self.items:
+            if item.elective_group is not None:
+                groups[item.elective_group].add(
+                    (item.elective_option is not None, item.elective_option or item.source_item_id)
+                )
         if groups.keys() != self.elective_rules.keys():
             raise ValueError("Правила выбора должны покрывать все группы элективов")
-        if any(groups[group] < rule.maximum for group, rule in self.elective_rules.items()):
+        if any(len(groups[group]) < rule.maximum for group, rule in self.elective_rules.items()):
             raise ValueError("Максимум выбора больше числа вариантов в группе")
         if (self.electives_open_at is None) != (self.electives_close_at is None) or (
             self.electives_open_at is not None
@@ -102,7 +129,9 @@ class CurriculumSnapshot(CurriculumInput):
             and self.electives_open_at >= self.electives_close_at
         ):
             raise ValueError("Нужно корректное окно записи")
-        mandatory = [item for item in self.items if item.elective_group is None]
+        mandatory = [
+            item for item in self.items if item.elective_group is None and item.kind != "facultative"
+        ]
         if sum(item.hours for item in mandatory) > self.max_hours:
             raise ValueError("Обязательные дисциплины превышают лимит часов")
         if sum(item.credits for item in mandatory) > self.max_credits:
@@ -176,11 +205,14 @@ class PlanItemView(BaseModel):
     """Строка ИУП с включением, темами и согласованными траекториями."""
 
     id: UUID
-    discipline_id: str
+    discipline_id: str | None
+    kind: PlanItemKind
+    source_registry_id: str | None
     title: str
     hours: int
     credits: Decimal
     elective_group: str | None
+    elective_option: str | None
     topics: list[TopicProgressView]
     offering_id: UUID | None
     included: bool

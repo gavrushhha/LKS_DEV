@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ApiError
@@ -31,9 +31,14 @@ from app.schemas.curriculum import (
 REFLECTED_TRAJECTORY_STATES = ("accepted", "active", "closed")
 
 
+def is_included(item: PlanItem, selected: set[UUID]) -> bool:
+    """Проверить, учитывается ли элемент в текущем плане студента."""
+    return item.kind != "facultative" and (item.elective_group is None or item.id in selected)
+
+
 def plan_workload(items: list[PlanItem], selected: set[UUID]) -> PlanWorkload:
     """Сложить нагрузку включённых и независимо подтверждённых завершённых элементов."""
-    included = [item for item in items if item.elective_group is None or item.id in selected]
+    included = [item for item in items if is_included(item, selected)]
     earned = [item for item in included if item.earned is True]
     return PlanWorkload(
         planned_hours=sum(item.hours for item in included),
@@ -83,12 +88,15 @@ async def _view(
                 PlanItemView(
                     id=item.id,
                     discipline_id=item.discipline_id,
+                    kind=item.kind,
+                    source_registry_id=item.source_registry_id,
                     title=item.title,
                     hours=item.hours,
                     credits=item.credits,
                     elective_group=item.elective_group,
+                    elective_option=item.elective_option,
                     offering_id=item.offering_id,
-                    included=item.elective_group is None or item.id in selected,
+                    included=is_included(item, selected),
                     earned=item.earned,
                     trajectory_ids=trajectories[item.id],
                     trajectory_proposals=proposals[item.id],
@@ -135,14 +143,26 @@ async def change_elective(
     if item.elective_group is None:
         raise ApiError(400, "invalid_elective_choice", "Элемент плана не является элективом")
 
+    items = await plan_items(session, plan.id)
+    option = {item.id}
+    if item.elective_option is not None:
+        option = {
+            part.id
+            for part in items
+            if (part.elective_group, part.elective_option) == (item.elective_group, item.elective_option)
+        }
     selected = await selected_item_ids(session, plan.id)
+    proposed = selected | option if choose else selected - option
     result = ElectiveChoiceView(plan_id=plan.id, item_id=item.id, selected=choose)
-    if choose == (item.id in selected):
+    if proposed == selected:
         return result
     if choose:
-        items = await plan_items(session, plan.id)
-        proposed = selected | {item.id}
-        count = sum(part.id in proposed and part.elective_group == item.elective_group for part in items)
+        options = {
+            (part.elective_option is not None, part.elective_option or str(part.id))
+            for part in items
+            if part.id in proposed and part.elective_group == item.elective_group
+        }
+        count = len(options)
         if count > plan.elective_rules[item.elective_group]["maximum"]:
             raise ApiError(400, "elective_count_out_of_range", "Превышено количество элективов в группе")
         workload = plan_workload(items, proposed)
@@ -150,11 +170,15 @@ async def change_elective(
             raise ApiError(400, "curriculum_hours_exceeded", "Превышен лимит учебных часов")
         if workload.planned_credits > plan.max_credits:
             raise ApiError(400, "curriculum_credits_exceeded", "Превышен лимит зачётных единиц")
-        session.add(ElectiveChoice(plan_id=plan.id, plan_item_id=item.id))
+        session.add_all(
+            ElectiveChoice(plan_id=plan.id, plan_item_id=part_id) for part_id in proposed - selected
+        )
     else:
-        choice = await session.get(ElectiveChoice, (plan.id, item.id))
-        if choice is not None:
-            await session.delete(choice)
+        await session.execute(
+            delete(ElectiveChoice).where(
+                ElectiveChoice.plan_id == plan.id, ElectiveChoice.plan_item_id.in_(selected - proposed)
+            )
+        )
 
     plan.updated_at = now
     await publish(
@@ -172,6 +196,8 @@ async def complete_topic(
     """Зафиксировать первое время выполнения темы включённого элемента."""
     plan = await require_plan(session, plan_id, write=True)
     item = await require_item(session, plan.id, item_id)
+    if item.kind == "facultative":
+        raise ApiError(409, "curriculum_facultative_read_only", "Факультатив доступен для просмотра")
     if item.elective_group is not None and item.id not in await selected_item_ids(session, plan.id):
         raise ApiError(409, "curriculum_elective_not_selected", "Электив не включён в учебный план")
     title = item.topics.get(topic_id)

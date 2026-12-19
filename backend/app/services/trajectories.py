@@ -57,6 +57,8 @@ def _view(assignment: TrajectoryAssignment, history: list[TrajectoryHistoryView]
 
 
 async def _require_included(session: AsyncSession, item: PlanItem) -> None:
+    if item.kind == "facultative":
+        raise ApiError(422, "curriculum_facultative_read_only", "Факультатив доступен для просмотра")
     if item.elective_group is not None and item.id not in await selected_item_ids(session, item.plan_id):
         raise ApiError(422, "curriculum_elective_not_selected", "Электив не включён в учебный план")
 

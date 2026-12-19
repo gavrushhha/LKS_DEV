@@ -1,6 +1,6 @@
 """Загрузка и обновление подтверждённого учебного плана."""
 
-from collections import Counter
+from collections import defaultdict
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
@@ -25,13 +25,16 @@ from app.schemas.curriculum import (
 
 
 async def _check_catalog(session: AsyncSession, snapshot: CurriculumSnapshot) -> None:
-    discipline_ids = {item.discipline_id for item in snapshot.items}
-    discipline = dictionary_model(ScheduleDiscipline, settings.dictionary_db_schema)
-    disciplines = await session.scalars(
-        select(discipline.source_id).where(discipline.source_id.in_(discipline_ids))
-    )
-    if set(disciplines) != discipline_ids:
-        raise ApiError(422, "invalid_curriculum_discipline", "Дисциплина отсутствует в локальном справочнике")
+    discipline_ids = {item.discipline_id for item in snapshot.items if item.discipline_id is not None}
+    if discipline_ids:
+        discipline = dictionary_model(ScheduleDiscipline, settings.dictionary_db_schema)
+        disciplines = await session.scalars(
+            select(discipline.source_id).where(discipline.source_id.in_(discipline_ids))
+        )
+        if set(disciplines) != discipline_ids:
+            raise ApiError(
+                422, "invalid_curriculum_discipline", "Дисциплина отсутствует в локальном справочнике"
+            )
     offering_ids = {item.offering_id for item in snapshot.items if item.offering_id is not None}
     if offering_ids:
         offerings = await session.scalars(select(Offering.id).where(Offering.id.in_(offering_ids)))
@@ -190,12 +193,31 @@ def _check_updated_workload(
     selected_keys = {key for key, item in existing.items() if item.id in selected}
     if not selected_keys <= incoming.keys():
         raise _snapshot_conflict()
-    included = [item for key, item in incoming.items() if item.elective_group is None or key in selected_keys]
-    counts = Counter(item.elective_group for item in included)
+    included = [
+        item
+        for key, item in incoming.items()
+        if item.kind != "facultative" and (item.elective_group is None or key in selected_keys)
+    ]
+    options: dict[str, set[tuple[bool, str]]] = defaultdict(set)
+    for item in included:
+        if item.elective_group is not None:
+            options[item.elective_group].add(
+                (item.elective_option is not None, item.elective_option or item.source_item_id)
+            )
     if (
         sum(item.hours for item in included) > snapshot.max_hours
         or sum(item.credits for item in included) > snapshot.max_credits
-        or any(counts[group] > rule.maximum for group, rule in snapshot.elective_rules.items())
+        or any(len(options[group]) > rule.maximum for group, rule in snapshot.elective_rules.items())
+    ):
+        raise _snapshot_conflict()
+    chosen_packages = {
+        (item.elective_group, item.elective_option)
+        for item in existing.values()
+        if item.id in selected and item.elective_option is not None
+    }
+    if any(
+        (item.elective_group, item.elective_option) in chosen_packages and key not in selected_keys
+        for key, item in incoming.items()
     ):
         raise _snapshot_conflict()
 
@@ -224,10 +246,20 @@ async def _check_retained_links(
     incoming_by_id = {item.id: incoming[key] for key, item in existing.items() if key in incoming}
     for key in existing.keys() & incoming.keys():
         current, update = existing[key], incoming[key]
-        if (current.discipline_id, current.offering_id, current.elective_group) != (
+        if (
+            current.discipline_id,
+            current.offering_id,
+            current.kind,
+            current.source_registry_id,
+            current.elective_group,
+            current.elective_option,
+        ) != (
             update.discipline_id,
             update.offering_id,
+            update.kind,
+            update.source_registry_id,
             update.elective_group,
+            update.elective_option,
         ):
             raise _snapshot_conflict()
     marks = await session.scalars(

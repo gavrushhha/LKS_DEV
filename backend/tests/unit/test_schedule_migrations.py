@@ -79,7 +79,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
     config = Config(str(BACKEND / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND / "migrations"))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["20261219_02"]
+    assert scripts.get_heads() == ["20261219_03"]
 
     first = load_revision("20261127_01_schedule_snapshot.py")
     second = load_revision("7b44e6b809df_add_grading_scales.py")
@@ -100,6 +100,8 @@ def test_migrations_create_expected_columns_and_are_reversible():
     sick_leave = load_revision("20261218_01_sick_leave.py")
     curriculum = load_revision("20261219_01_curriculum.py")
     curriculum_source = load_revision("20261219_02_curriculum_source.py")
+    curriculum_activities = load_revision("20261219_03_curriculum_activities.py")
+    assert curriculum_activities.down_revision == curriculum_source.revision
     assert curriculum_source.down_revision == curriculum.revision
     assert curriculum.down_revision == sick_leave.revision
     assert sick_leave.down_revision == thesis.revision
@@ -249,6 +251,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
         )
         with Operations.context(context):
             curriculum_source.upgrade()
+            curriculum_activities.upgrade()
         assert connection.execute(text("SELECT source_kind FROM individual_plan")).scalar_one() == "view"
         inspector = inspect(connection)
         curriculum_tables = {model.__tablename__ for model in CURRICULUM_MODELS}
@@ -300,6 +303,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
         assert "tandem_outbox" in inspect(connection).get_table_names()
         assert "attendance_bulk_request" in inspect(connection).get_table_names()
         with Operations.context(context):
+            curriculum_activities.downgrade()
             curriculum_source.downgrade()
         assert (
             connection.execute(text("SELECT source_revision FROM individual_plan")).scalar_one()

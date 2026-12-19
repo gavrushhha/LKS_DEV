@@ -6148,7 +6148,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '409':
-          description: Электив не включён в план
+          description: Элемент плана недоступен для отметки темы
           content:
             application/problem+json:
               schema:
@@ -6673,8 +6673,24 @@ components:
           format: uuid
           title: Id
         discipline_id:
-          type: string
+          anyOf:
+          - type: string
+          - type: 'null'
           title: Discipline Id
+        kind:
+          type: string
+          enum:
+          - discipline
+          - practice
+          - research
+          - attestation
+          - facultative
+          title: Kind
+        source_registry_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Source Registry Id
         title:
           type: string
           title: Title
@@ -6689,6 +6705,11 @@ components:
           - type: string
           - type: 'null'
           title: Elective Group
+        elective_option:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Elective Option
         topics:
           items:
             $ref: '#/components/schemas/TopicProgressView'
@@ -6723,10 +6744,13 @@ components:
       required:
       - id
       - discipline_id
+      - kind
+      - source_registry_id
       - title
       - hours
       - credits
       - elective_group
+      - elective_option
       - topics
       - offering_id
       - included
