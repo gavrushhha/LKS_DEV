@@ -17,7 +17,11 @@ from app.models.journal import Offering
 from app.models.schedule_dictionary import ScheduleDiscipline
 from app.repositories.curriculum import plan_items, selected_item_ids
 from app.repositories.dictionary_read import dictionary_model
-from app.schemas.curriculum import CurriculumItemSnapshot, CurriculumSnapshot
+from app.schemas.curriculum import (
+    NATIVE_CURRICULUM_REVISION_PREFIX,
+    CurriculumItemSnapshot,
+    CurriculumSnapshot,
+)
 
 
 async def _check_catalog(session: AsyncSession, snapshot: CurriculumSnapshot) -> None:
@@ -96,6 +100,10 @@ async def _existing_snapshot(
 ) -> UUID:
     if (plan.program_id, plan.source_plan_id) != (snapshot.program_id, snapshot.source_plan_id):
         raise _snapshot_conflict()
+    if snapshot.source_revision.startswith(
+        NATIVE_CURRICULUM_REVISION_PREFIX
+    ) and not plan.source_revision.startswith(NATIVE_CURRICULUM_REVISION_PREFIX):
+        raise _snapshot_conflict()
     items = {item.source_item_id: item for item in await plan_items(session, plan.id)}
     incoming = {item.source_item_id: item for item in snapshot.items}
     existing = CurriculumSnapshot.model_validate(
@@ -116,9 +124,15 @@ async def _existing_snapshot(
             ],
         }
     )
-    if existing.model_dump(exclude={"items"}) == snapshot.model_dump(exclude={"items"}) and incoming == {
-        item.source_item_id: item for item in existing.items
-    }:
+    compared_fields = {"items", "source_updated_at"}
+    if existing.model_dump(exclude=compared_fields) == snapshot.model_dump(
+        exclude=compared_fields
+    ) and incoming == {item.source_item_id: item for item in existing.items}:
+        # Подтверждение той же редакции отсекает более ранние конкурирующие наблюдения.
+        if snapshot.source_updated_at is not None and (
+            plan.source_updated_at is None or snapshot.source_updated_at > plan.source_updated_at
+        ):
+            plan.source_updated_at = snapshot.source_updated_at
         return plan.id
     if (
         plan.source_revision == snapshot.source_revision
