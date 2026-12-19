@@ -446,6 +446,41 @@ async def _link_work_row(source, row_id, workplan_id):
     await source.execute("INSERT INTO epp_wprow_regel_t VALUES ($1, $1)", row_id)
 
 
+async def test_cli_rejects_wrong_term_with_complete_annual_plan(two_databases, tmp_path) -> None:
+    """Проверить рабочую строку даже при полном годовом объёме из исходных строк."""
+    source, sessions, source_url, target_url = two_databases
+    base, student, rules = await _seed(source, sessions)
+    rules |= {"expected_hours": 72, "expected_credits": "3.50"}
+    rules_file = tmp_path / "curriculum-rules.json"
+    rules_file.write_text(json.dumps(rules), encoding="utf-8")
+    wrong_term_row = base + 55
+    async with source.transaction():
+        await _tandem_row(
+            source,
+            row_id=wrong_term_row,
+            block=base,
+            term=base + 3,
+            credits=1,
+            load_type=base,
+            code="eppRegistryDiscipline",
+        )
+        await _link_work_row(source, wrong_term_row, base + 1)
+
+    refused = await _invoke(student, rules_file, source_url, target_url)
+    assert refused.returncode == 1 and "curriculum_source_unavailable" in refused.stderr
+    async with sessions.begin() as session:
+        assert (
+            await session.scalar(select(IndividualPlan.id).where(IndividualPlan.student_id == student))
+            is None
+        )
+
+    await source.execute("DELETE FROM epp_wprow_t WHERE id=$1", wrong_term_row)
+    complete = await _invoke(student, rules_file, source_url, target_url)
+    assert complete.returncode == 0 and complete.stdout.strip() == "current", complete.stderr
+    _, item, _, _ = await _read_target(sessions, student)
+    assert (item.hours, item.credits) == (72, Decimal("3.50"))
+
+
 async def _shared_block(source, base):
     regular = base + 50
     await source.execute("DELETE FROM epp_eduplan_verblock_r_t WHERE id=$1", base)
