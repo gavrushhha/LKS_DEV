@@ -20,6 +20,7 @@ from app.models import (  # noqa: F401
     sick_leave,
     statement_support,
     tandem_outbox,
+    teacher_docs,
     thesis,
 )
 from app.models.base import Base
@@ -58,6 +59,11 @@ def include_name(name, type_, parent_names):  # type: ignore[no-untyped-def]
             "sick_leave_upload",
             "sick_leave_notification_batch",
             "sick_leave_notification",
+            "doc_item",
+            "doc_attachment",
+            "doc_route_step",
+            "doc_approval_task",
+            "doc_sed_registration",
         }
     return True
 
