@@ -5,11 +5,15 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.deps import User, grade_actor_id
 from app.core.errors import ApiError
 from app.integrations.access import AccessClient
 from app.models.curriculum import IndividualPlan, PlanItem, TrajectoryAssignment
 from app.models.journal import JournalStudent, Offering
+from app.models.schedule_dictionary import ScheduleDiscipline
+from app.repositories.curriculum import offering_matches_discipline
+from app.repositories.dictionary_read import dictionary_model
 
 
 def _denied() -> ApiError:
@@ -54,21 +58,29 @@ async def _require_teaching_scope(
     teacher_id: UUID,
     student_id: UUID,
     offering_id: UUID | None,
+    discipline_id: str | None,
 ) -> None:
     if offering_id is None:
         await _require_grant(access, user, "student", student_id, "trajectory_teach")
         return
-    confirmed = await session.scalar(
-        select(Offering.id)
-        .join(JournalStudent, JournalStudent.group_id == Offering.group_id)
-        .where(
-            Offering.id == offering_id,
-            Offering.teacher_id == teacher_id,
-            JournalStudent.id == student_id,
+    if discipline_id is None:
+        raise _denied()
+    discipline = dictionary_model(ScheduleDiscipline, settings.dictionary_db_schema)
+    scope = (
+        await session.execute(
+            select(Offering.curriculum_unit_id, discipline.source_guid)
+            .select_from(Offering)
+            .join(JournalStudent, JournalStudent.group_id == Offering.group_id)
+            .join(discipline, discipline.source_id == discipline_id)
+            .where(
+                Offering.id == offering_id,
+                Offering.teacher_id == teacher_id,
+                JournalStudent.id == student_id,
+            )
+            .with_for_update(read=True, of=(Offering, JournalStudent, discipline))
         )
-        .with_for_update(read=True, of=(Offering, JournalStudent))
-    )
-    if confirmed is None:
+    ).one_or_none()
+    if scope is None or not offering_matches_discipline(scope.source_guid, scope.curriculum_unit_id):
         raise _denied()
 
 
@@ -87,14 +99,16 @@ async def require_teacher_write(
         raise _denied()
     scope = (
         await session.execute(
-            select(PlanItem.offering_id).where(PlanItem.plan_id == plan_id, PlanItem.id == item_id)
+            select(PlanItem.offering_id, PlanItem.discipline_id).where(
+                PlanItem.plan_id == plan_id, PlanItem.id == item_id
+            )
         )
     ).one_or_none()
     if scope is None:
         raise _denied()
-    (offering_id,) = scope
+    offering_id, discipline_id = scope
     await _require_grant(access, user, "student", student_id, "trajectory_write")
-    await _require_teaching_scope(session, access, user, teacher_id, student_id, offering_id)
+    await _require_teaching_scope(session, access, user, teacher_id, student_id, offering_id, discipline_id)
     return teacher_id
 
 
@@ -143,6 +157,12 @@ async def require_teacher_progress(
     assignment, item = await require_assignment(session, user, assignment_id, role="teacher")
     await _require_grant(access, user, "trajectory_assignment", assignment.id, "read")
     await _require_teaching_scope(
-        session, access, user, assignment.teacher_id, assignment.student_id, item.offering_id
+        session,
+        access,
+        user,
+        assignment.teacher_id,
+        assignment.student_id,
+        item.offering_id,
+        item.discipline_id,
     )
     return assignment, item

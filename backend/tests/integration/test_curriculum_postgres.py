@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from pydantic import SecretStr
-from sqlalchemy import func, insert, select, text
+from sqlalchemy import func, insert, select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.config import settings
@@ -432,6 +432,80 @@ async def test_bound_offering_cannot_use_unbound_access(client, sessions, snapsh
         student = await session.get(JournalStudent, snapshot.student_id)
         student.group_id = None
     assert (await client.get(f"{url}/{created.json()['id']}/progress", headers=teacher)).status_code == 403
+
+
+@pytest.mark.parametrize("schema", ["education", "public"])
+async def test_cached_bound_plan_checks_current_discipline(
+    client, sessions, snapshot, bound_offering, monkeypatch, schema
+) -> None:
+    """Использовать сохранённый план только при подтверждённой связке с дисциплиной."""
+    snapshot.items[0].offering_id = bound_offering.id
+    discipline_id = snapshot.items[0].discipline_id
+    schema_options = {"schema_translate_map": {"education": schema}}
+    if schema == "public":
+        async with sessions.begin() as session:
+            await session.execute(
+                text(
+                    "CREATE TABLE IF NOT EXISTS public.schedule_discipline "
+                    "(LIKE education.schedule_discipline INCLUDING ALL)"
+                )
+            )
+            await session.execute(
+                insert(ScheduleDiscipline).values(
+                    source_id=discipline_id,
+                    source_guid=str(bound_offering.curriculum_unit_id),
+                    title="Публичный справочник",
+                ),
+                execution_options=schema_options,
+            )
+    monkeypatch.setattr(settings, "dictionary_db_schema", schema)
+    plan_id, items = await _plan(sessions, snapshot)
+    provider, _ = _auth(sessions, snapshot.student_id, bound_offering.teacher_id)
+    teacher = {"Authorization": "Bearer teacher"}
+    url = "/api/v1/trajectories/assignments"
+    body = {"plan_id": str(plan_id), "item_id": str(items["base"]), "kind": "topic"}
+    source = SimpleNamespace(kind="view", read_curriculum=AsyncMock(return_value=None))
+    async with sessions.begin() as session:
+        cached = await sync_curriculum_plan(session, source, snapshot.student_id, snapshot.year)
+        assert (cached.status, cached.plan_id) == ("cached", plan_id)
+    created = await client.post(url, json=body, headers=teacher)
+    assert created.status_code == 201
+    assignment_id = UUID(created.json()["id"])
+    assert (await client.get(f"{url}/{assignment_id}/progress", headers=teacher)).status_code == 200
+
+    source.read_curriculum.return_value = snapshot
+    for source_guid in (None, str(uuid4())):
+        async with sessions.begin() as session:
+            await session.execute(
+                update(ScheduleDiscipline)
+                .where(ScheduleDiscipline.source_id == discipline_id)
+                .values(source_guid=source_guid),
+                execution_options=schema_options,
+            )
+        async with sessions.begin() as session:
+            assert await sync_curriculum_plan(session, source, snapshot.student_id, snapshot.year) == cached
+        provider.reset_mock()
+        for response in (
+            await client.post(url, json=body, headers=teacher),
+            await client.post(f"{url}/{assignment_id}/propose", headers=teacher),
+            await client.get(f"{url}/{assignment_id}/progress", headers=teacher),
+        ):
+            assert response.status_code == 403 and response.json()["code"] == "insufficient_scope"
+        assert all(call.args[-1] != "trajectory_teach" for call in provider.call_args_list)
+
+    async with sessions.begin() as session:
+        plan = await session.get(IndividualPlan, plan_id)
+        item = await session.get(PlanItem, items["base"])
+        assigned = await session.scalars(
+            select(TrajectoryAssignment).where(TrajectoryAssignment.plan_id == plan_id)
+        )
+        assert plan.source_revision == snapshot.source_revision
+        assert item.offering_id == bound_offering.id
+        assert [(assignment.id, assignment.status) for assignment in assigned] == [(assignment_id, "draft")]
+        assert await _events(session, plan_id, assignment_id) == {
+            "curriculum.plan.imported": 1,
+            "curriculum.trajectory.assigned": 1,
+        }
 
 
 async def test_import_rejects_mismatched_offering(sessions, snapshot, bound_offering) -> None:

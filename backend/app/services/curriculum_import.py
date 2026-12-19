@@ -15,7 +15,7 @@ from app.events.types import CURRICULUM_PLAN_IMPORTED, CURRICULUM_PLAN_REFRESHED
 from app.models.curriculum import IndividualPlan, PlanItem, TopicProgress, TrajectoryAssignment
 from app.models.journal import Offering
 from app.models.schedule_dictionary import ScheduleDiscipline
-from app.repositories.curriculum import plan_items, selected_item_ids
+from app.repositories.curriculum import offering_matches_discipline, plan_items, selected_item_ids
 from app.repositories.dictionary_read import dictionary_model
 from app.schemas.curriculum import (
     CurriculumItemSnapshot,
@@ -26,7 +26,7 @@ from app.schemas.curriculum import (
 
 async def _check_catalog(session: AsyncSession, snapshot: CurriculumSnapshot) -> None:
     discipline_ids = {item.discipline_id for item in snapshot.items if item.discipline_id is not None}
-    discipline_guids: dict[str, str] = {}
+    discipline_guids: dict[str, str | None] = {}
     if discipline_ids:
         discipline = dictionary_model(ScheduleDiscipline, settings.dictionary_db_schema)
         disciplines = await session.execute(
@@ -34,9 +34,7 @@ async def _check_catalog(session: AsyncSession, snapshot: CurriculumSnapshot) ->
                 discipline.source_id.in_(discipline_ids)
             )
         )
-        discipline_guids = {
-            source_id: (source_guid or "").lower().replace("-", "") for source_id, source_guid in disciplines
-        }
+        discipline_guids = {row.source_id: row.source_guid for row in disciplines}
         if discipline_guids.keys() != discipline_ids:
             raise ApiError(
                 422, "invalid_curriculum_discipline", "Дисциплина отсутствует в локальном справочнике"
@@ -51,9 +49,14 @@ async def _check_catalog(session: AsyncSession, snapshot: CurriculumSnapshot) ->
             Offering.id.in_({offering_id for _, offering_id in linked_items})
         )
     )
-    offering_guids = {offering_id: unit_id.hex for offering_id, unit_id in offerings}
+    offering_units: dict[UUID, UUID] = {row.id: row.curriculum_unit_id for row in offerings}
     for discipline_id, offering_id in linked_items:
-        if discipline_id is None or discipline_guids[discipline_id] != offering_guids.get(offering_id):
+        unit_id = offering_units.get(offering_id)
+        if (
+            discipline_id is None
+            or unit_id is None
+            or not offering_matches_discipline(discipline_guids[discipline_id], unit_id)
+        ):
             raise ApiError(
                 422, "invalid_curriculum_offering", "Связь реализации с дисциплиной не подтверждена"
             )

@@ -9,6 +9,11 @@ from app.core.errors import ApiError
 from app.models.curriculum import ElectiveChoice, IndividualPlan, PlanItem
 
 
+def offering_matches_discipline(source_guid: str | None, curriculum_unit_id: UUID) -> bool:
+    """Сопоставить GUID дисциплины с учебной единицей реализации."""
+    return source_guid is not None and source_guid.lower().replace("-", "") == curriculum_unit_id.hex
+
+
 async def find_plan_id(session: AsyncSession, student_id: UUID, year: int) -> UUID | None:
     """Найти активный ИУП по владельцу и учебному году."""
     return await session.scalar(
