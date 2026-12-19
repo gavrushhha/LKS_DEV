@@ -5973,7 +5973,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/IndividualPlanView'
+                $ref: '#/components/schemas/ElectiveChoiceView'
         '400':
           description: Некорректный запрос или превышение лимита
           content:
@@ -6040,7 +6040,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/IndividualPlanView'
+                $ref: '#/components/schemas/ElectiveChoiceView'
         '400':
           description: Некорректный запрос или превышение лимита
           content:
@@ -6566,6 +6566,26 @@ components:
       - kind
       title: CreateTrajectory
       description: Запрос создать назначение для элемента учебного плана.
+    ElectiveChoiceView:
+      properties:
+        plan_id:
+          type: string
+          format: uuid
+          title: Plan Id
+        item_id:
+          type: string
+          format: uuid
+          title: Item Id
+        selected:
+          type: boolean
+          title: Selected
+      type: object
+      required:
+      - plan_id
+      - item_id
+      - selected
+      title: ElectiveChoiceView
+      description: Результат выбора или отмены одного электива.
     ElectiveRule:
       properties:
         minimum:

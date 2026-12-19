@@ -145,6 +145,14 @@ class PlanWorkload(BaseModel):
     earned_complete: bool
 
 
+class ElectiveChoiceView(BaseModel):
+    """Результат выбора или отмены одного электива."""
+
+    plan_id: UUID
+    item_id: UUID
+    selected: bool
+
+
 class TopicProgressView(BaseModel):
     """Название темы и время её выполнения."""
 

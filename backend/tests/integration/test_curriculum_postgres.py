@@ -156,7 +156,8 @@ async def test_student_curriculum_http(client, sessions, snapshot: CurriculumSna
     assert foreign.status_code == 403
     selected = await client.post(f"{chosen_url}/choose", headers=student)
     assert selected.status_code == 200
-    assert selected.json()["workload"] == {
+    assert selected.json() == {"plan_id": str(plan_id), "item_id": str(items["valid"]), "selected": True}
+    assert (await client.get(f"{base}/summary", headers=student)).json() == {
         "planned_hours": 60,
         "planned_credits": "3.00",
         "earned_hours": 40,
@@ -165,7 +166,8 @@ async def test_student_curriculum_http(client, sessions, snapshot: CurriculumSna
     }
     assert (await client.post(f"{chosen_url}/choose", headers=student)).json() == selected.json()
     cancelled = await client.post(f"{chosen_url}/cancel", headers=student)
-    assert cancelled.json()["workload"]["planned_hours"] == 40
+    assert cancelled.json() == {"plan_id": str(plan_id), "item_id": str(items["valid"]), "selected": False}
+    assert (await client.get(f"{base}/summary", headers=student)).json()["planned_hours"] == 40
     assert (await client.post(f"{chosen_url}/choose", headers=student)).status_code == 200
 
     complete = f"{base}/items/{items['valid']}/topics/complete"
@@ -194,6 +196,31 @@ async def test_student_curriculum_http(client, sessions, snapshot: CurriculumSna
         }
     closed = await client.post(f"{chosen_url}/choose", headers=student)
     assert closed.status_code == 409 and closed.json()["code"] == "elective_window_closed"
+
+
+async def test_elective_write_without_plan_read(client, sessions, snapshot) -> None:
+    """Исполнить выбор и отмену без раскрытия плана, тем, предложений и сводки."""
+    plan_id, items = await _plan(sessions, snapshot)
+    _, denied = _auth(sessions, snapshot.student_id, uuid4())
+    denied.add("read")
+    student = {"Authorization": "Bearer student"}
+    path = f"/api/v1/curriculum/me/{plan_id}"
+    assert (await client.get(f"/api/v1/curriculum/me?year={USER_YEAR}", headers=student)).status_code == 403
+    assert (await client.get(f"{path}/summary", headers=student)).status_code == 403
+
+    item_id = items["valid"]
+    for action, selected in (("choose", True), ("cancel", False)):
+        url = f"{path}/electives/{item_id}/{action}"
+        for _ in range(2):
+            response = await client.post(url, headers=student)
+            assert response.status_code == 200
+            assert response.json() == {"plan_id": str(plan_id), "item_id": str(item_id), "selected": selected}
+
+    async with sessions.begin() as session:
+        assert await _events(session, plan_id) == {
+            "curriculum.plan.imported": 1,
+            "curriculum.electives.changed": 2,
+        }
 
 
 async def test_trajectory_workflow_and_scope_without_offering(client, sessions, snapshot) -> None:

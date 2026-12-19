@@ -337,6 +337,7 @@ def verify_openapi_contract(actual: dict[str, Any]) -> None:
                     raise ValueError(f"{route}: контракт ИУП и траекторий не соответствует спецификации")
         for name in (
             "CreateTrajectory",
+            "ElectiveChoiceView",
             "ElectiveRule",
             "IndividualPlanView",
             "JsonValue",

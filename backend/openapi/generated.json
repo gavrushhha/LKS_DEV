@@ -8039,7 +8039,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/IndividualPlanView"
+                  "$ref": "#/components/schemas/ElectiveChoiceView"
                 }
               }
             }
@@ -8148,7 +8148,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/IndividualPlanView"
+                  "$ref": "#/components/schemas/ElectiveChoiceView"
                 }
               }
             }
@@ -12143,6 +12143,32 @@
         ],
         "title": "DownloadResult",
         "description": "Временная ссылка на скачивание файла."
+      },
+      "ElectiveChoiceView": {
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Plan Id"
+          },
+          "item_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Item Id"
+          },
+          "selected": {
+            "type": "boolean",
+            "title": "Selected"
+          }
+        },
+        "type": "object",
+        "required": [
+          "plan_id",
+          "item_id",
+          "selected"
+        ],
+        "title": "ElectiveChoiceView",
+        "description": "Результат выбора или отмены одного электива."
       },
       "ElectiveRule": {
         "properties": {

@@ -20,6 +20,7 @@ from app.models.curriculum import (
 )
 from app.repositories.curriculum import plan_items, require_item, require_plan, selected_item_ids
 from app.schemas.curriculum import (
+    ElectiveChoiceView,
     IndividualPlanView,
     PlanItemView,
     PlanWorkload,
@@ -120,7 +121,7 @@ async def calculate_plan_workload(session: AsyncSession, plan_id: UUID) -> PlanW
 
 async def change_elective(
     session: AsyncSession, plan_id: UUID, item_id: UUID, *, choose: bool
-) -> IndividualPlanView:
+) -> ElectiveChoiceView:
     """Выбрать или отменить вариант в действующем окне записи."""
     plan = await require_plan(session, plan_id, write=True)
     now = datetime.now(UTC)
@@ -134,11 +135,12 @@ async def change_elective(
     if item.elective_group is None:
         raise ApiError(400, "invalid_elective_choice", "Элемент плана не является элективом")
 
-    items = await plan_items(session, plan.id)
     selected = await selected_item_ids(session, plan.id)
+    result = ElectiveChoiceView(plan_id=plan.id, item_id=item.id, selected=choose)
     if choose == (item.id in selected):
-        return await _view(session, plan, items, selected)
+        return result
     if choose:
+        items = await plan_items(session, plan.id)
         proposed = selected | {item.id}
         count = sum(part.id in proposed and part.elective_group == item.elective_group for part in items)
         if count > plan.elective_rules[item.elective_group]["maximum"]:
@@ -148,22 +150,20 @@ async def change_elective(
             raise ApiError(400, "curriculum_hours_exceeded", "Превышен лимит учебных часов")
         if workload.planned_credits > plan.max_credits:
             raise ApiError(400, "curriculum_credits_exceeded", "Превышен лимит зачётных единиц")
-        selected = proposed
         session.add(ElectiveChoice(plan_id=plan.id, plan_item_id=item.id))
     else:
         choice = await session.get(ElectiveChoice, (plan.id, item.id))
         if choice is not None:
             await session.delete(choice)
-        selected.remove(item.id)
 
     plan.updated_at = now
     await publish(
         session,
         CURRICULUM_ELECTIVES_CHANGED,
         str(plan.id),
-        {"plan_id": str(plan.id), "item_id": str(item.id), "selected": choose},
+        result.model_dump(mode="json"),
     )
-    return await _view(session, plan, items, selected)
+    return result
 
 
 async def complete_topic(

@@ -10,7 +10,14 @@ from app.core.deps import CurrentUser
 from app.core.errors import ApiError, problem_docs
 from app.core.lks_db import LksSessionDep
 from app.repositories.curriculum import find_plan_id
-from app.schemas.curriculum import IndividualPlanView, PlanWorkload, SourceKey, TopicProgressView, Year
+from app.schemas.curriculum import (
+    ElectiveChoiceView,
+    IndividualPlanView,
+    PlanWorkload,
+    SourceKey,
+    TopicProgressView,
+    Year,
+)
 from app.services.curriculum import calculate_plan_workload, change_elective, complete_topic, get_plan
 
 router = APIRouter(
@@ -57,7 +64,7 @@ async def read_plan_summary(
 )
 async def choose_elective(
     session: LksSessionDep, access: AccessClientDep, user: CurrentUser, plan_id: UUID, item_id: UUID
-) -> IndividualPlanView:
+) -> ElectiveChoiceView:
     """Записать студента на электив своего плана."""
     async with session.begin():
         await require_student_plan(session, access, user, plan_id, "elective_write")
@@ -71,7 +78,7 @@ async def choose_elective(
 )
 async def cancel_elective(
     session: LksSessionDep, access: AccessClientDep, user: CurrentUser, plan_id: UUID, item_id: UUID
-) -> IndividualPlanView:
+) -> ElectiveChoiceView:
     """Отменить запись студента на электив своего плана."""
     async with session.begin():
         await require_student_plan(session, access, user, plan_id, "elective_write")
