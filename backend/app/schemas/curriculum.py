@@ -139,6 +139,16 @@ class CurriculumSnapshot(CurriculumInput):
         return self
 
 
+def _contains_nul(value: JsonValue) -> bool:
+    if isinstance(value, str):
+        return "\x00" in value
+    if isinstance(value, list):
+        return any(_contains_nul(item) for item in value)
+    if isinstance(value, dict):
+        return any("\x00" in key or _contains_nul(item) for key, item in value.items())
+    return False
+
+
 class CreateTrajectory(CurriculumInput):
     """Запрос создать назначение для элемента учебного плана."""
 
@@ -152,9 +162,10 @@ class CreateTrajectory(CurriculumInput):
         """Отклонить несовместимый с PostgreSQL JSON назначения."""
         try:
             encoded = json.dumps(self.payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            invalid = len(encoded) > 65536 or _contains_nul(self.payload)
         except (ValueError, RecursionError) as exc:
             raise ValueError("Некорректные данные назначения") from exc
-        if b"\\u0000" in encoded or len(encoded) > 65536:
+        if invalid:
             raise ValueError("Данные назначения слишком велики или содержат NUL")
         return self
 

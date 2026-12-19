@@ -316,7 +316,7 @@ async def test_trajectory_workflow_and_scope_without_offering(client, sessions, 
         "plan_id": str(plan_id),
         "item_id": str(items["base"]),
         "kind": "topic",
-        "payload": {"title": "Проект"},
+        "payload": {"title": "Проект", r"\u0000": [{r"\u0000": r"\u0000"}]},
     }
 
     denied.add("trajectory_teach")
@@ -329,8 +329,14 @@ async def test_trajectory_workflow_and_scope_without_offering(client, sessions, 
         resource != "gradebook" and action not in denied
     )
 
+    for invalid in ({"nested": [{"\0": "тема"}]}, {"nested": ["\0"]}, {"text": "а" * 32768}):
+        response = await client.post(base, json={**body, "payload": invalid}, headers=teacher)
+        assert response.status_code == 400
+        assert response.json()["code"] == "validation_error"
+
     draft = await client.post(base, json=body, headers=teacher)
     assert draft.status_code == 201 and draft.json()["status"] == "draft"
+    assert draft.json()["payload"] == body["payload"]
     assignment_id = UUID(draft.json()["id"])
     path = f"{base}/{assignment_id}"
     assert (await client.post(f"{path}/accept", headers=student)).status_code == 422
@@ -342,6 +348,7 @@ async def test_trajectory_workflow_and_scope_without_offering(client, sessions, 
         if item["title"] == "base"
     )
     assert before["trajectory_proposals"][0]["id"] == str(assignment_id)
+    assert before["trajectory_proposals"][0]["payload"] == body["payload"]
     assert before["trajectory_ids"] == []
     assert (await client.post(f"{path}/accept", headers=stranger)).status_code == 403
     accepted = await client.post(f"{path}/accept", headers=student)
