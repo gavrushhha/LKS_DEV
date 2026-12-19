@@ -265,7 +265,29 @@ jobs:
             -e RABBITMQ_DSN=amqp://unused:unused@127.0.0.1:1/ \
             lks-worker-smoke -m scripts.statement_worker --status
       - name: Integration tests
-        run: pytest -q -m integration -k "not test_bulk_500_p95" --ignore=tests/integration/test_statements_postgres.py --ignore=tests/integration/test_statement_t11_postgres.py --ignore=tests/integration/test_statement_workflow_postgres.py --ignore=tests/integration/test_gradebook_reconciliation_postgres.py
+        run: pytest -q -m integration -k "not test_bulk_500_p95" --ignore=tests/integration/test_statements_postgres.py --ignore=tests/integration/test_statement_t11_postgres.py --ignore=tests/integration/test_statement_workflow_postgres.py --ignore=tests/integration/test_gradebook_reconciliation_postgres.py --ignore=tests/integration/test_teacher_docs_acceptance.py
+      - name: Teacher documents API acceptance without skips
+        id: teacher_docs_acceptance
+        run: |
+          python -m pytest -o addopts='' -q -m e2e tests/integration/test_teacher_docs_acceptance.py --junitxml=teacher-docs-acceptance.xml
+          python - <<'PY'
+          from xml.etree import ElementTree
+
+          report = ElementTree.parse("teacher-docs-acceptance.xml").getroot()
+          suites = [report] if report.tag == "testsuite" else list(report.findall("testsuite"))
+          tests = sum(int(suite.attrib.get("tests", "0")) for suite in suites)
+          skipped = sum(int(suite.attrib.get("skipped", "0")) for suite in suites)
+          if tests < 4 or skipped:
+              raise SystemExit("Полная приёмка документов должна пройти минимум четырьмя сценариями без пропусков")
+          print(f"Приёмка документов: {tests} сценариев, {skipped} пропусков")
+          PY
+      - name: Upload teacher documents API acceptance
+        if: ${{ always() && steps.teacher_docs_acceptance.outcome != 'skipped' && steps.teacher_docs_acceptance.outcome != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: teacher-docs-api-acceptance
+          path: backend/teacher-docs-acceptance.xml
+          if-no-files-found: error
       - name: Gradebook API e2e without skips
         id: gradebook_e2e
         run: |

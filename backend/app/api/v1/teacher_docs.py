@@ -15,6 +15,7 @@ from app.schemas.teacher_docs import (
     AttachmentCreate,
     AttachmentResult,
     AttachmentUpload,
+    DocArchiveResult,
     DocCreate,
     DocList,
     DocPatch,
@@ -90,6 +91,14 @@ async def detail(doc_id: UUID, user: CurrentUser, service: ServiceDep) -> DocRes
 async def patch(doc_id: UUID, data: DocPatch, user: CurrentUser, service: ServiceDep) -> DocResult:
     """Изменить тип или заголовок без смены владельца и статуса."""
     return await service.patch(user, doc_id, data)
+
+
+@router.post(
+    "/{doc_id}/archive", operation_id="archiveTeacherDoc", summary="Архивировать свой завершённый документ"
+)
+async def archive(doc_id: UUID, user: CurrentUser, service: ServiceDep) -> DocArchiveResult:
+    """Перевести согласованный или отклонённый документ в личный архив."""
+    return await service.archive(user, doc_id)
 
 
 @router.post(

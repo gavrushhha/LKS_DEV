@@ -37,12 +37,27 @@ async def acceptance(api, monkeypatch, unused_tcp_port):
             user_id=api.actor,
             resource="teacher",
             resource_id=str(api.actor),
-            actions=("doc_create", "doc_read", "doc_write", "doc_submit", "doc_sed_register"),
+            actions=(
+                "doc_create",
+                "doc_read",
+                "doc_write",
+                "doc_submit",
+                "doc_sed_register",
+                "doc_archive",
+                "doc_download",
+            ),
         )
     ]
 
-    def configure(doc_id=None):
-        permissions = grants + (
+    def configure(doc_id=None, *, omit_owner_actions=()):
+        permissions = [
+            grant.model_copy(
+                update={
+                    "actions": tuple(action for action in grant.actions if action not in omit_owner_actions)
+                }
+            )
+            for grant in grants
+        ] + (
             [
                 StubGrant(
                     user_id=actor,
@@ -92,7 +107,9 @@ async def acceptance(api, monkeypatch, unused_tcp_port):
         async with httpx.AsyncClient(
             base_url=f"http://127.0.0.1:{unused_tcp_port}", trust_env=False, timeout=10
         ) as client:
-            yield SimpleNamespace(client=client, actors=actors, tokens=tokens, configure=configure)
+            yield SimpleNamespace(
+                client=client, actors=actors, tokens=tokens, configure=configure, sessions=api.sessions
+            )
     finally:
         server.should_exit = True
         await asyncio.wait_for(running, timeout=10)
