@@ -171,11 +171,44 @@ async def test_electronic_result_requires_file_and_checks_access(client, synthet
         assert result.status_code == 200
         assert result.headers["content-type"] == "application/pdf"
         assert result.content == synthetic_pdf
+        current[0] = staff
+        issued = await client.post(transition, json={"status": "issued"})
+        assert issued.status_code == 200
+        assert issued.json()["status"] == "issued"
         current[0] = User(id=str(uuid4()), login="other", roles=("student",))
         assert (await client.get(file_url)).status_code == 403
     finally:
         app.dependency_overrides.pop(get_current_user, None)
         app.dependency_overrides.pop(get_student_request_service, None)
+
+
+@pytest.mark.contract
+async def test_ready_generic_request_without_pdf_cannot_be_issued(client, monkeypatch):
+    """Отклонить выдачу сохранённой общей заявки, ошибочно отмеченной готовой без PDF."""
+    repo = MemoryRepository()
+    repo.template_value.kind = "generic"
+    item = StudentRequest(
+        id=uuid4(),
+        template_id=repo.template_value.id,
+        student_id=uuid4(),
+        scope_id="group-a",
+        status="ready",
+        template_snapshot={"kind": repo.template_value.kind},
+        answers={"delivery": "paper"},
+    )
+    repo.add(item)
+    staff = User(id=str(uuid4()), login="staff", roles=("methodist",))
+    provider = MagicMock(has_access=AsyncMock(return_value=True))
+    service = StudentRequestService(repo, AccessClient(provider))
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: staff)
+    monkeypatch.setitem(app.dependency_overrides, get_student_request_service, lambda: service)
+
+    result = await client.post(f"/api/v1/student-requests/{item.id}/transition", json={"status": "issued"})
+
+    assert result.status_code == 409
+    assert result.json()["code"] == "request_result_required"
+    assert repo.items[item.id].status == "ready"
+    assert repo.events == []
 
 
 @pytest.mark.parametrize("role", ["student", "methodist"])

@@ -157,7 +157,7 @@ class StudentRequestService:
             and item.answers.get("delivery") == "paper"
         )
         if (
-            target == RequestStatus.READY
+            target in (RequestStatus.READY, RequestStatus.ISSUED)
             and not paper_certificate
             and not await self.repo.attachments(item.id)
         ):
