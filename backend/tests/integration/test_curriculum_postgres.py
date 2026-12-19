@@ -1,0 +1,417 @@
+"""Приёмка ИУП, учебных траекторий и read-only синхронизации на PostgreSQL."""
+
+import asyncio
+import os
+from collections import Counter
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from uuid import UUID, uuid4
+
+import pytest
+from pydantic import SecretStr
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.core.config import settings
+from app.core.deps import User
+from app.core.errors import ApiError
+from app.integrations.access import AccessClient
+from app.main import app
+from app.models.curriculum import IndividualPlan, TrajectoryAssignment
+from app.models.journal import JournalStudent, Offering
+from app.models.outbox import OutboxEvent
+from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup
+from app.schemas.curriculum import CurriculumItemSnapshot, CurriculumSnapshot, ElectiveRule
+from app.services.curriculum import change_elective, complete_topic, get_plan
+from app.services.curriculum_import import import_confirmed_plan
+from app.services.curriculum_sync import sync_curriculum_plan
+from app.services.trajectories import transition_trajectory
+from app.source.tandem.client import TandemClient
+from app.source.tandem.curriculum import TandemCurriculumSource
+
+pytestmark = pytest.mark.integration
+USER_YEAR = 2026
+
+
+@pytest.fixture
+async def sessions():
+    """Подключиться к отдельной PostgreSQL с применёнными миграциями."""
+    dsn = os.getenv("LKS_CURRICULUM_TEST_DSN")
+    if not dsn:
+        if os.getenv("LKS_RUN_INTEGRATION") == "1":
+            pytest.fail("Требуется LKS_CURRICULUM_TEST_DSN для обязательных интеграционных проверок")
+        pytest.skip("Требуется отдельная PostgreSQL в LKS_CURRICULUM_TEST_DSN")
+    engine = create_async_engine(dsn)
+    try:
+        yield async_sessionmaker(engine, expire_on_commit=False)
+    finally:
+        await engine.dispose()
+
+
+@pytest.fixture
+async def snapshot(sessions) -> CurriculumSnapshot:
+    """Создать учебный план с лимитами и действующим окном записи."""
+    now = datetime.now(UTC)
+    discipline_id = str(uuid4().int % 10**17)
+    async with sessions.begin() as session:
+        session.add(ScheduleDiscipline(source_id=discipline_id, title="Дисциплина"))
+    parts = (
+        ("base", 40, 2, None, True),
+        ("valid", 20, 1, "electives", None),
+        ("hours", 50, 1, "electives", None),
+        ("credits", 10, 3, "electives", None),
+    )
+    return CurriculumSnapshot(
+        student_id=uuid4(),
+        program_id=uuid4(),
+        year=USER_YEAR,
+        source_plan_id="example-plan",
+        source_revision="example-revision",
+        source_updated_at=now - timedelta(hours=1),
+        max_hours=70,
+        max_credits=Decimal("3"),
+        electives_open_at=now - timedelta(days=1),
+        electives_close_at=now + timedelta(days=1),
+        elective_rules={"electives": ElectiveRule(minimum=1, maximum=1)},
+        items=[
+            CurriculumItemSnapshot(
+                source_item_id=key,
+                discipline_id=discipline_id,
+                title=key,
+                hours=hours,
+                credits=Decimal(credits),
+                elective_group=group,
+                earned=earned,
+                topics={"first": "Первая тема", "second": "Вторая тема"},
+            )
+            for key, hours, credits, group, earned in parts
+        ],
+    )
+
+
+async def _plan(sessions, snapshot: CurriculumSnapshot) -> tuple[UUID, dict[str, UUID]]:
+    async with sessions.begin() as session:
+        plan_id = await import_confirmed_plan(session, snapshot)
+        plan = await get_plan(session, plan_id)
+        return plan_id, {item.title: item.id for item in plan.items}
+
+
+async def _events(session, *subjects: UUID) -> Counter[str]:
+    result = await session.scalars(
+        select(OutboxEvent.event_type).where(OutboxEvent.subject.in_([str(value) for value in subjects]))
+    )
+    return Counter(result)
+
+
+def _auth(sessions, student: UUID, teacher: UUID):
+    users = {
+        "student": User(str(student), "student", ("student",)),
+        "teacher": User(str(teacher), "teacher", ("teacher",)),
+        "stranger": User(str(uuid4()), "stranger", ("student",)),
+        "admin": User(str(uuid4()), "admin", ("admin",)),
+    }
+    app.state.db_sessions = sessions
+    app.state.identity_provider = SimpleNamespace(authenticate=AsyncMock(side_effect=users.get))
+    denied: set[str] = set()
+    provider = AsyncMock(
+        side_effect=lambda user_id, resource, resource_id, action: (
+            resource != "gradebook" and action not in denied
+        )
+    )
+    app.state.access_client = AccessClient(SimpleNamespace(has_access=provider))
+    return provider, denied
+
+
+async def test_student_curriculum_http(client, sessions, snapshot: CurriculumSnapshot) -> None:
+    """Проверить окно, лимиты, отмену, отметку темы и изоляцию ИУП через API."""
+    plan_id, items = await _plan(sessions, snapshot)
+    _auth(sessions, snapshot.student_id, uuid4())
+    student = {"Authorization": "Bearer student"}
+    stranger = {"Authorization": "Bearer stranger"}
+    base = f"/api/v1/curriculum/me/{plan_id}"
+    url = f"/api/v1/curriculum/me?year={USER_YEAR}"
+    assert (await client.get(url)).status_code == 401
+    assert (await client.get(f"{base}/summary", headers=stranger)).status_code == 403
+    initial = await client.get(url, headers=student)
+    assert initial.status_code == 200
+    assert initial.json()["workload"] == {
+        "planned_hours": 40,
+        "planned_credits": "2.00",
+        "earned_hours": 40,
+        "earned_credits": "2.00",
+        "earned_complete": True,
+    }
+
+    for elective, code in (
+        ("hours", "curriculum_hours_exceeded"),
+        ("credits", "curriculum_credits_exceeded"),
+    ):
+        rejected = await client.post(f"{base}/electives/{items[elective]}/choose", headers=student)
+        assert rejected.status_code == 400
+        assert rejected.json()["code"] == code
+    chosen_url = f"{base}/electives/{items['valid']}"
+    foreign = await client.post(f"{chosen_url}/choose", headers=stranger)
+    assert foreign.status_code == 403
+    selected = await client.post(f"{chosen_url}/choose", headers=student)
+    assert selected.status_code == 200
+    assert selected.json()["workload"] == {
+        "planned_hours": 60,
+        "planned_credits": "3.00",
+        "earned_hours": 40,
+        "earned_credits": "2.00",
+        "earned_complete": False,
+    }
+    assert (await client.post(f"{chosen_url}/choose", headers=student)).json() == selected.json()
+    cancelled = await client.post(f"{chosen_url}/cancel", headers=student)
+    assert cancelled.json()["workload"]["planned_hours"] == 40
+    assert (await client.post(f"{chosen_url}/choose", headers=student)).status_code == 200
+
+    complete = f"{base}/items/{items['valid']}/topics/complete"
+    marked = await client.post(complete, params={"topic_id": "first"}, headers=student)
+    assert marked.status_code == 200 and marked.json()["done_at"] is not None
+    assert (
+        await client.post(complete, params={"topic_id": "first"}, headers=student)
+    ).json() == marked.json()
+    assert (await client.post(complete, params={"topic_id": "missing"}, headers=student)).status_code == 404
+    assert (await client.post(f"{chosen_url}/cancel", headers=student)).status_code == 200
+    assert (await client.post(f"{chosen_url}/choose", headers=student)).status_code == 200
+    assert (
+        await client.post(complete, params={"topic_id": "first"}, headers=student)
+    ).json() == marked.json()
+    summary = await client.get(f"{base}/summary", headers=student)
+    assert summary.json()["earned_hours"] == 40
+
+    async with sessions.begin() as session:
+        plan = await session.get(IndividualPlan, plan_id)
+        plan.electives_open_at = datetime.now(UTC) - timedelta(days=2)
+        plan.electives_close_at = datetime.now(UTC) - timedelta(days=1)
+        assert await _events(session, plan_id) == {
+            "curriculum.plan.imported": 1,
+            "curriculum.electives.changed": 5,
+            "curriculum.topic_progress.changed": 1,
+        }
+    closed = await client.post(f"{chosen_url}/choose", headers=student)
+    assert closed.status_code == 409 and closed.json()["code"] == "elective_window_closed"
+
+
+async def test_trajectory_workflow_and_scope_without_offering(client, sessions, snapshot) -> None:
+    """Проверить назначение без offering, переходы, отражение и актуальность области."""
+    plan_id, items = await _plan(sessions, snapshot)
+    teacher_id = uuid4()
+    provider, denied = _auth(sessions, snapshot.student_id, teacher_id)
+    student = {"Authorization": "Bearer student"}
+    teacher = {"Authorization": "Bearer teacher"}
+    stranger = {"Authorization": "Bearer stranger"}
+    admin = {"Authorization": "Bearer admin"}
+    base = "/api/v1/trajectories/assignments"
+    body = {
+        "plan_id": str(plan_id),
+        "item_id": str(items["base"]),
+        "kind": "topic",
+        "payload": {"title": "Проект"},
+    }
+
+    denied.add("trajectory_teach")
+    assert (await client.post(base, json=body, headers=teacher)).status_code == 403
+    denied.remove("trajectory_teach")
+    assert (await client.post(base, json=body, headers=admin)).status_code == 403
+    provider.side_effect = TimeoutError()
+    assert (await client.post(base, json=body, headers=teacher)).status_code == 503
+    provider.side_effect = lambda user_id, resource, resource_id, action: (
+        resource != "gradebook" and action not in denied
+    )
+
+    draft = await client.post(base, json=body, headers=teacher)
+    assert draft.status_code == 201 and draft.json()["status"] == "draft"
+    assignment_id = UUID(draft.json()["id"])
+    path = f"{base}/{assignment_id}"
+    assert (await client.post(f"{path}/accept", headers=student)).status_code == 422
+    assert (await client.post(f"{path}/propose", headers=teacher)).json()["status"] == "proposed"
+    plan_url = f"/api/v1/curriculum/me?year={USER_YEAR}"
+    before = next(
+        item
+        for item in (await client.get(plan_url, headers=student)).json()["items"]
+        if item["title"] == "base"
+    )
+    assert before["trajectory_proposals"][0]["id"] == str(assignment_id)
+    assert before["trajectory_ids"] == []
+    assert (await client.post(f"{path}/accept", headers=stranger)).status_code == 403
+    accepted = await client.post(f"{path}/accept", headers=student)
+    assert accepted.status_code == 200 and accepted.json()["status"] == "accepted"
+    assert (await client.post(f"{path}/accept", headers=student)).json() == accepted.json()
+    assert (await client.post(f"{path}/reject", headers=student)).status_code == 422
+    after = next(
+        item
+        for item in (await client.get(plan_url, headers=student)).json()["items"]
+        if item["title"] == "base"
+    )
+    assert after["trajectory_ids"] == [str(assignment_id)]
+    assert after["trajectory_proposals"] == []
+
+    done = await client.post(
+        f"/api/v1/curriculum/me/{plan_id}/items/{items['base']}/topics/complete?topic_id=first",
+        headers=student,
+    )
+    assert done.status_code == 200
+    progress = await client.get(f"{path}/progress", headers=teacher)
+    assert progress.status_code == 200 and progress.json()["gradebook"] is None
+    assert progress.json()["topics"][0]["done_at"] is not None
+    assert (await client.get(f"{path}/progress", headers=student)).status_code == 403
+    denied.add("trajectory_teach")
+    assert (await client.get(f"{path}/progress", headers=teacher)).status_code == 403
+
+    async with sessions.begin() as session:
+        assignment = await session.get(TrajectoryAssignment, assignment_id)
+        await transition_trajectory(session, assignment, teacher_id, "active")
+        final = await transition_trajectory(session, assignment, teacher_id, "closed")
+        assert [step.to_status for step in final.history] == [
+            "draft",
+            "proposed",
+            "accepted",
+            "active",
+            "closed",
+        ]
+        assert await _events(session, assignment_id) == {
+            "curriculum.trajectory.assigned": 1,
+            "curriculum.trajectory.transitioned": 4,
+        }
+
+
+async def test_bound_offering_cannot_use_unbound_access(client, sessions, snapshot) -> None:
+    """Проверить живую связь offering и группы студента, когда offering известен."""
+    teacher_id = uuid4()
+    group_id = str(uuid4().int % 10**17)
+    offering_id = uuid4()
+    async with sessions.begin() as session:
+        session.add(ScheduleGroup(source_id=group_id, title="Группа"))
+        await session.flush()
+        session.add_all(
+            [
+                JournalStudent(id=snapshot.student_id, name="Студент", group_id=group_id),
+                Offering(
+                    id=offering_id,
+                    teacher_id=uuid4(),
+                    curriculum_unit_id=uuid4(),
+                    period_id=uuid4(),
+                    group_id=group_id,
+                ),
+            ]
+        )
+    snapshot.items[0].offering_id = offering_id
+    plan_id, items = await _plan(sessions, snapshot)
+    _, denied = _auth(sessions, snapshot.student_id, teacher_id)
+    teacher = {"Authorization": "Bearer teacher"}
+    body = {"plan_id": str(plan_id), "item_id": str(items["base"]), "kind": "topic"}
+    url = "/api/v1/trajectories/assignments"
+    assert (await client.post(url, json=body, headers=teacher)).status_code == 403
+    async with sessions.begin() as session:
+        offering = await session.get(Offering, offering_id)
+        offering.teacher_id = teacher_id
+    denied.add("trajectory_teach")
+    created = await client.post(url, json=body, headers=teacher)
+    assert created.status_code == 201
+    assert (await client.get(f"{url}/{created.json()['id']}/progress", headers=teacher)).status_code == 200
+    async with sessions.begin() as session:
+        student = await session.get(JournalStudent, snapshot.student_id)
+        student.group_id = None
+    assert (await client.get(f"{url}/{created.json()['id']}/progress", headers=teacher)).status_code == 403
+
+
+async def test_concurrent_imports(sessions, snapshot) -> None:
+    """Сохранить один активный план при одновременных повторных импортах."""
+
+    async def import_snapshot() -> UUID:
+        async with sessions.begin() as session:
+            return await import_confirmed_plan(session, snapshot)
+
+    first, second = await asyncio.gather(import_snapshot(), import_snapshot())
+    assert first == second
+    async with sessions.begin() as session:
+        assert await _events(session, first) == {"curriculum.plan.imported": 1}
+        other_program = snapshot.model_copy(update={"program_id": uuid4()})
+        with pytest.raises(ApiError) as conflict:
+            await import_confirmed_plan(session, other_program)
+        assert conflict.value.code == "curriculum_snapshot_conflict"
+
+
+async def test_new_source_revision_preserves_choices_and_marks(sessions, snapshot) -> None:
+    """Обновить нагрузку и сохранить локальные факты при изменении снимка."""
+    plan_id, items = await _plan(sessions, snapshot)
+    elective_id = items["valid"]
+    async with sessions.begin() as session:
+        await change_elective(session, plan_id, elective_id, choose=True)
+        completed = await complete_topic(session, plan_id, elective_id, "first")
+    newer = snapshot.model_copy(deep=True)
+    newer.source_updated_at = datetime.now(UTC)
+    newer.source_revision = "second-revision"
+    elective = next(item for item in newer.items if item.source_item_id == "valid")
+    elective.hours = 30
+    elective.earned = True
+    async with sessions.begin() as session:
+        assert await import_confirmed_plan(session, newer) == plan_id
+        view = await get_plan(session, plan_id)
+        refreshed = next(item for item in view.items if item.id == elective_id)
+        assert refreshed.included and refreshed.topics[0].done_at == completed.done_at
+        assert view.workload.planned_hours == view.max_hours == view.workload.earned_hours == 70
+        assert view.workload.planned_credits == view.workload.earned_credits == Decimal("3")
+        with pytest.raises(ApiError) as old:
+            await import_confirmed_plan(session, snapshot)
+        assert old.value.code == "curriculum_snapshot_conflict"
+
+        elective.topics.pop("first")
+        newer.source_updated_at += timedelta(seconds=1)
+        newer.source_revision = "incompatible-revision"
+        with pytest.raises(ApiError) as incompatible:
+            await import_confirmed_plan(session, newer)
+        assert incompatible.value.code == "curriculum_snapshot_conflict"
+        assert await get_plan(session, plan_id) == view
+        assert (await _events(session, plan_id))["curriculum.plan.refreshed"] == 1
+
+
+async def test_read_only_source_and_local_fallback(sessions, snapshot, monkeypatch) -> None:
+    """Сверить ограниченное чтение, повтор и резерв при недоступном представлении."""
+    schema = f"curriculum_test_{uuid4().hex[:12]}"
+    async with sessions.begin() as session:
+        await session.execute(text(f"CREATE SCHEMA {schema}"))
+        await session.execute(
+            text(f"CREATE TABLE {schema}.payloads (student_id uuid, year integer, snapshot jsonb)")
+        )
+        await session.execute(
+            text(
+                f"INSERT INTO {schema}.payloads VALUES (:student_id, :year, CAST(:snapshot AS jsonb))"  # noqa: S608
+            ),
+            {
+                "student_id": snapshot.student_id,
+                "year": snapshot.year,
+                "snapshot": snapshot.model_dump_json(),
+            },
+        )
+        await session.execute(
+            text(
+                f"CREATE VIEW {schema}.plans AS SELECT * FROM {schema}.payloads "  # noqa: S608
+                "WHERE current_setting('transaction_read_only') = 'on'"
+            )
+        )
+    monkeypatch.setattr(settings, "tandem_db_dsn", SecretStr(os.environ["LKS_CURRICULUM_TEST_DSN"]))
+    tandem = TandemClient()
+    source = TandemCurriculumSource(tandem, f"{schema}.plans")
+    try:
+        async with sessions.begin() as session:
+            current = await sync_curriculum_plan(session, source, snapshot.student_id, snapshot.year)
+        assert current.status == "current" and current.plan_id is not None
+        async with sessions.begin() as session:
+            assert await sync_curriculum_plan(session, source, snapshot.student_id, snapshot.year) == current
+            assert await _events(session, current.plan_id) == {"curriculum.plan.imported": 1}
+            await session.execute(text(f"DROP VIEW {schema}.plans"))
+        async with sessions.begin() as session:
+            cached = await sync_curriculum_plan(session, source, snapshot.student_id, snapshot.year)
+            assert cached.status == "cached" and cached.plan_id == current.plan_id
+            with pytest.raises(ApiError) as unavailable:
+                await sync_curriculum_plan(session, source, uuid4(), snapshot.year)
+            assert unavailable.value.status_code == 503
+    finally:
+        await tandem.close()
+        async with sessions.begin() as session:
+            await session.execute(text(f"DROP SCHEMA {schema} CASCADE"))
