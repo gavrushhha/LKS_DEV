@@ -26,20 +26,37 @@ from app.schemas.curriculum import (
 
 async def _check_catalog(session: AsyncSession, snapshot: CurriculumSnapshot) -> None:
     discipline_ids = {item.discipline_id for item in snapshot.items if item.discipline_id is not None}
+    discipline_guids: dict[str, str] = {}
     if discipline_ids:
         discipline = dictionary_model(ScheduleDiscipline, settings.dictionary_db_schema)
-        disciplines = await session.scalars(
-            select(discipline.source_id).where(discipline.source_id.in_(discipline_ids))
+        disciplines = await session.execute(
+            select(discipline.source_id, discipline.source_guid).where(
+                discipline.source_id.in_(discipline_ids)
+            )
         )
-        if set(disciplines) != discipline_ids:
+        discipline_guids = {
+            source_id: (source_guid or "").lower().replace("-", "") for source_id, source_guid in disciplines
+        }
+        if discipline_guids.keys() != discipline_ids:
             raise ApiError(
                 422, "invalid_curriculum_discipline", "Дисциплина отсутствует в локальном справочнике"
             )
-    offering_ids = {item.offering_id for item in snapshot.items if item.offering_id is not None}
-    if offering_ids:
-        offerings = await session.scalars(select(Offering.id).where(Offering.id.in_(offering_ids)))
-        if set(offerings) != offering_ids:
-            raise ApiError(422, "invalid_curriculum_offering", "Реализация дисциплины не найдена")
+    linked_items = [
+        (item.discipline_id, item.offering_id) for item in snapshot.items if item.offering_id is not None
+    ]
+    if not linked_items:
+        return
+    offerings = await session.execute(
+        select(Offering.id, Offering.curriculum_unit_id).where(
+            Offering.id.in_({offering_id for _, offering_id in linked_items})
+        )
+    )
+    offering_guids = {offering_id: unit_id.hex for offering_id, unit_id in offerings}
+    for discipline_id, offering_id in linked_items:
+        if discipline_id is None or discipline_guids[discipline_id] != offering_guids.get(offering_id):
+            raise ApiError(
+                422, "invalid_curriculum_offering", "Связь реализации с дисциплиной не подтверждена"
+            )
 
 
 def _apply_header(plan: IndividualPlan, snapshot: CurriculumSnapshot) -> None:
@@ -135,6 +152,7 @@ async def _existing_snapshot(
     if existing.model_dump(exclude=compared_fields) == snapshot.model_dump(
         exclude=compared_fields
     ) and incoming == {item.source_item_id: item for item in existing.items}:
+        await _check_catalog(session, snapshot)
         # Подтверждение той же редакции отсекает более ранние конкурирующие наблюдения.
         if snapshot.source_updated_at is not None and (
             plan.source_updated_at is None or snapshot.source_updated_at > plan.source_updated_at
@@ -179,6 +197,7 @@ async def _refresh(
         current.credits = update.credits
         current.topics = update.topics
         current.earned = update.earned
+        current.offering_id = update.offering_id
     _apply_header(plan, snapshot)
     await publish(session, CURRICULUM_PLAN_REFRESHED, str(plan.id), {"plan_id": str(plan.id)})
     await session.flush()
@@ -232,35 +251,38 @@ async def _check_retained_links(
 ) -> None:
     if any(item.id in selected or item.earned is True for item in removed):
         raise _snapshot_conflict()
-    if removed:
-        linked = await session.scalar(
-            select(TrajectoryAssignment.id)
-            .where(
-                TrajectoryAssignment.plan_id == plan.id,
-                TrajectoryAssignment.plan_item_id.in_([item.id for item in removed]),
-            )
-            .limit(1)
-        )
-        if linked is not None:
-            raise _snapshot_conflict()
+    must_be_unassigned = {item.id for item in removed}
     incoming_by_id = {item.id: incoming[key] for key, item in existing.items() if key in incoming}
     for key in existing.keys() & incoming.keys():
         current, update = existing[key], incoming[key]
         if (
             current.discipline_id,
-            current.offering_id,
             current.kind,
             current.source_registry_id,
             current.elective_group,
             current.elective_option,
         ) != (
             update.discipline_id,
-            update.offering_id,
             update.kind,
             update.source_registry_id,
             update.elective_group,
             update.elective_option,
         ):
+            raise _snapshot_conflict()
+        if current.offering_id != update.offering_id:
+            if current.offering_id is not None:
+                raise _snapshot_conflict()
+            must_be_unassigned.add(current.id)
+    if must_be_unassigned:
+        linked = await session.scalar(
+            select(TrajectoryAssignment.id)
+            .where(
+                TrajectoryAssignment.plan_id == plan.id,
+                TrajectoryAssignment.plan_item_id.in_(must_be_unassigned),
+            )
+            .limit(1)
+        )
+        if linked is not None:
             raise _snapshot_conflict()
     marks = await session.scalars(
         select(TopicProgress).where(TopicProgress.plan_item_id.in_([item.id for item in existing.values()]))

@@ -77,16 +77,22 @@ async def require_teacher_write(
 ) -> UUID:
     """Проверить право преподавателя назначать траекторию указанному студенту."""
     teacher_id = curriculum_actor(user, "teacher")
+    # Область назначения читается после блокировки, общей с обновлением снимка.
+    student_id = await session.scalar(
+        select(IndividualPlan.student_id)
+        .where(IndividualPlan.id == plan_id, IndividualPlan.retired_at.is_(None))
+        .with_for_update()
+    )
+    if student_id is None:
+        raise _denied()
     scope = (
         await session.execute(
-            select(IndividualPlan.student_id, PlanItem.offering_id)
-            .join(PlanItem, PlanItem.plan_id == IndividualPlan.id)
-            .where(IndividualPlan.id == plan_id, IndividualPlan.retired_at.is_(None), PlanItem.id == item_id)
+            select(PlanItem.offering_id).where(PlanItem.plan_id == plan_id, PlanItem.id == item_id)
         )
     ).one_or_none()
     if scope is None:
         raise _denied()
-    student_id, offering_id = scope
+    (offering_id,) = scope
     await _require_grant(access, user, "student", student_id, "trajectory_write")
     await _require_teaching_scope(session, access, user, teacher_id, student_id, offering_id)
     return teacher_id

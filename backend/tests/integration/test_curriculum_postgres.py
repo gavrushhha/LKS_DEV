@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from pydantic import SecretStr
-from sqlalchemy import insert, select, text
+from sqlalchemy import func, insert, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.config import settings
@@ -19,7 +19,7 @@ from app.core.deps import User
 from app.core.errors import ApiError
 from app.integrations.access import AccessClient
 from app.main import app
-from app.models.curriculum import IndividualPlan, TrajectoryAssignment
+from app.models.curriculum import IndividualPlan, PlanItem, TrajectoryAssignment
 from app.models.journal import JournalStudent, Offering
 from app.models.outbox import OutboxEvent
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup
@@ -89,6 +89,23 @@ async def snapshot(sessions) -> CurriculumSnapshot:
             for key, hours, credits, group, earned in parts
         ],
     )
+
+
+@pytest.fixture
+async def bound_offering(sessions, snapshot: CurriculumSnapshot) -> Offering:
+    """Создать реализацию с подтверждённым GUID дисциплины и группой студента."""
+    group_id = str(uuid4().int % 10**17)
+    unit_id = uuid4()
+    offering = Offering(
+        id=uuid4(), teacher_id=uuid4(), curriculum_unit_id=unit_id, period_id=uuid4(), group_id=group_id
+    )
+    async with sessions.begin() as session:
+        discipline = await session.get(ScheduleDiscipline, snapshot.items[0].discipline_id)
+        discipline.source_guid = str(unit_id).upper()
+        session.add(ScheduleGroup(source_id=group_id, title="Группа"))
+        await session.flush()
+        session.add_all([JournalStudent(id=snapshot.student_id, name="Студент", group_id=group_id), offering])
+    return offering
 
 
 async def _plan(sessions, snapshot: CurriculumSnapshot) -> tuple[UUID, dict[str, UUID]]:
@@ -392,26 +409,10 @@ async def test_trajectory_workflow_and_scope_without_offering(client, sessions, 
         }
 
 
-async def test_bound_offering_cannot_use_unbound_access(client, sessions, snapshot) -> None:
+async def test_bound_offering_cannot_use_unbound_access(client, sessions, snapshot, bound_offering) -> None:
     """Проверить живую связь offering и группы студента, когда offering известен."""
     teacher_id = uuid4()
-    group_id = str(uuid4().int % 10**17)
-    offering_id = uuid4()
-    async with sessions.begin() as session:
-        session.add(ScheduleGroup(source_id=group_id, title="Группа"))
-        await session.flush()
-        session.add_all(
-            [
-                JournalStudent(id=snapshot.student_id, name="Студент", group_id=group_id),
-                Offering(
-                    id=offering_id,
-                    teacher_id=uuid4(),
-                    curriculum_unit_id=uuid4(),
-                    period_id=uuid4(),
-                    group_id=group_id,
-                ),
-            ]
-        )
+    offering_id = bound_offering.id
     snapshot.items[0].offering_id = offering_id
     plan_id, items = await _plan(sessions, snapshot)
     _, denied = _auth(sessions, snapshot.student_id, teacher_id)
@@ -425,11 +426,126 @@ async def test_bound_offering_cannot_use_unbound_access(client, sessions, snapsh
     denied.add("trajectory_teach")
     created = await client.post(url, json=body, headers=teacher)
     assert created.status_code == 201
-    assert (await client.get(f"{url}/{created.json()['id']}/progress", headers=teacher)).status_code == 200
+    progress = await client.get(f"{url}/{created.json()['id']}/progress", headers=teacher)
+    assert progress.status_code == 200 and progress.json()["gradebook"] is None
     async with sessions.begin() as session:
         student = await session.get(JournalStudent, snapshot.student_id)
         student.group_id = None
     assert (await client.get(f"{url}/{created.json()['id']}/progress", headers=teacher)).status_code == 403
+
+
+async def test_import_rejects_mismatched_offering(sessions, snapshot, bound_offering) -> None:
+    """Отклонить несогласованный снимок без сохранения плана или нового события."""
+    async with sessions.begin() as session:
+        discipline = await session.get(ScheduleDiscipline, snapshot.items[0].discipline_id)
+        discipline.source_guid = str(uuid4())
+
+    older = snapshot.source_updated_at
+    bad = snapshot.model_copy(deep=True)
+    bad.source_revision = "mismatched-offering"
+    bad.source_updated_at = older + timedelta(seconds=1)
+    bad.items[0].offering_id = bound_offering.id
+    bad.items[0].title = "Изменённое название"
+    source = SimpleNamespace(kind="view", read_curriculum=AsyncMock(return_value=bad))
+
+    async with sessions.begin() as session:
+        imported = (
+            select(func.count())
+            .select_from(OutboxEvent)
+            .where(OutboxEvent.event_type == "curriculum.plan.imported")
+        )
+        before = await session.scalar(imported)
+        with pytest.raises(ApiError) as rejected:
+            await sync_curriculum_plan(session, source, snapshot.student_id, snapshot.year)
+        assert rejected.value.status_code == 422 and rejected.value.code == "invalid_curriculum_offering"
+        assert (
+            await session.scalar(
+                select(IndividualPlan.id).where(IndividualPlan.student_id == snapshot.student_id)
+            )
+            is None
+        )
+        assert await session.scalar(imported) == before
+
+    plan_id, items = await _plan(sessions, snapshot)
+    async with sessions.begin() as session:
+        cached = await sync_curriculum_plan(session, source, snapshot.student_id, snapshot.year)
+        assert (cached.status, cached.plan_id) == ("cached", plan_id)
+        plan = await session.get(IndividualPlan, plan_id)
+        item = await session.get(PlanItem, items["base"])
+        assert plan.source_revision == snapshot.source_revision and plan.source_updated_at == older
+        assert (item.offering_id, item.title) == (None, "base")
+        assert await _events(session, plan_id) == {"curriculum.plan.imported": 1}
+
+
+async def test_refresh_adds_confirmed_offering_to_unassigned_item(sessions, snapshot, bound_offering) -> None:
+    """Дополнить связь, сохранив ID элемента, и запретить смену установленной реализации."""
+    plan_id, items = await _plan(sessions, snapshot)
+    newer = snapshot.model_copy(deep=True)
+    newer.source_revision = "linked"
+    newer.source_updated_at += timedelta(seconds=1)
+    newer.items[0].offering_id = bound_offering.id
+    newer.items[0].topics["new"] = "Новая тема"
+    newer.items[0].earned = False
+    async with sessions.begin() as session:
+        assert await import_confirmed_plan(session, newer) == plan_id
+        item = await session.get(PlanItem, items["base"])
+        assert (item.offering_id, item.topics, item.earned) == (
+            bound_offering.id,
+            newer.items[0].topics,
+            False,
+        )
+        replacement_id = uuid4()
+        session.add(
+            Offering(
+                id=replacement_id,
+                teacher_id=bound_offering.teacher_id,
+                curriculum_unit_id=bound_offering.curriculum_unit_id,
+                period_id=uuid4(),
+                group_id=bound_offering.group_id,
+            )
+        )
+
+    for changed_id in (None, replacement_id):
+        changed = newer.model_copy(deep=True)
+        changed.source_revision = "incompatible-link"
+        changed.source_updated_at += timedelta(seconds=1)
+        changed.items[0].offering_id = changed_id
+        async with sessions.begin() as session:
+            with pytest.raises(ApiError) as conflict:
+                await import_confirmed_plan(session, changed)
+            assert conflict.value.code == "curriculum_snapshot_conflict"
+            plan = await session.get(IndividualPlan, plan_id)
+            item = await session.get(PlanItem, items["base"])
+            assert plan.source_revision == "linked" and item.offering_id == bound_offering.id
+            assert await _events(session, plan_id) == {
+                "curriculum.plan.imported": 1,
+                "curriculum.plan.refreshed": 1,
+            }
+
+
+async def test_refresh_preserves_scope_of_existing_assignment(
+    client, sessions, snapshot, bound_offering
+) -> None:
+    """Сохранить прежнюю область назначения при получении новой связи элемента."""
+    plan_id, items = await _plan(sessions, snapshot)
+    _auth(sessions, snapshot.student_id, bound_offering.teacher_id)
+    created = await client.post(
+        "/api/v1/trajectories/assignments",
+        headers={"Authorization": "Bearer teacher"},
+        json={"plan_id": str(plan_id), "item_id": str(items["base"]), "kind": "topic"},
+    )
+    assert created.status_code == 201
+    newer = snapshot.model_copy(deep=True)
+    newer.source_revision = "linked-after-assignment"
+    newer.source_updated_at += timedelta(seconds=1)
+    newer.items[0].offering_id = bound_offering.id
+    async with sessions.begin() as session:
+        with pytest.raises(ApiError) as conflict:
+            await import_confirmed_plan(session, newer)
+        assert conflict.value.code == "curriculum_snapshot_conflict"
+        item = await session.get(PlanItem, items["base"])
+        assert item.offering_id is None
+        assert await _events(session, plan_id) == {"curriculum.plan.imported": 1}
 
 
 async def test_concurrent_imports(sessions, snapshot) -> None:
