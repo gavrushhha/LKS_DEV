@@ -7,7 +7,7 @@ from uuid import UUID
 import asyncpg  # type: ignore[import-untyped]
 from pydantic import ValidationError
 
-from app.schemas.curriculum import CurriculumSnapshot
+from app.schemas.curriculum import CurriculumSnapshot, CurriculumSourceKind
 from app.source.tandem.client import TandemClient
 
 _VIEW = re.compile(r"[a-z_][a-z0-9_]{0,62}\.[a-z_][a-z0-9_]{0,62}")
@@ -20,6 +20,11 @@ class CurriculumSourceUnavailable(Exception):
 class CurriculumSource(Protocol):
     """Контракт чтения одного учебного плана."""
 
+    @property
+    def kind(self) -> CurriculumSourceKind:
+        """Получить происхождение из конфигурации адаптера."""
+        ...
+
     async def read_curriculum(self, student_id: UUID, year: int) -> CurriculumSnapshot | None:
         """Получить один подтверждённый снимок или явное отсутствие."""
         ...
@@ -27,6 +32,8 @@ class CurriculumSource(Protocol):
 
 class TandemCurriculumSource:
     """Адаптер явно выбранного нормализованного представления."""
+
+    kind: CurriculumSourceKind = "view"
 
     def __init__(self, client: TandemClient, view: str) -> None:
         """Получить общий пул и проверить имя настроенного представления."""

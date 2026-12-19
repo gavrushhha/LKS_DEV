@@ -252,6 +252,7 @@ async def test_cli_reads_annual_assignment_and_recovers_from_unsupported_option(
     assert (await _invoke(student, rules_file, source_url, target_url)).stdout.strip() == "current"
     plan, item, events, count = await _read_target(sessions, student)
     assert (item.hours, str(item.credits), plan.year) == (72, "3.50", 2026)
+    assert plan.source_kind == "native"
     assert plan.electives_open_at is None and plan.electives_close_at is None
     assert events == {"curriculum.plan.imported"} and count == 1
 
@@ -305,7 +306,7 @@ async def test_cli_does_not_replace_complete_view_snapshot(two_databases, tmp_pa
         program_id=UUID(rules["program_id"]),
         year=2026,
         source_plan_id=assignment_guid,
-        source_revision="confirmed-view",
+        source_revision=f"tandem-native:{'a' * 64}",
         source_updated_at=datetime.now(UTC) - timedelta(days=1),
         max_hours=100,
         max_credits=Decimal("4.00"),
@@ -329,6 +330,7 @@ async def test_cli_does_not_replace_complete_view_snapshot(two_databases, tmp_pa
     assert result.returncode == 0 and result.stdout.strip().splitlines()[-1] == "cached"
     plan, item, events, count = await _read_target(sessions, student)
     assert plan.id == plan_id and item.earned is True and item.topics == {"example": "Тема"}
+    assert plan.source_kind == "view" and plan.source_revision == confirmed.source_revision
     assert events == {"curriculum.plan.imported"} and count == 1
 
 

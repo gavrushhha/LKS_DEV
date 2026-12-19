@@ -33,7 +33,7 @@ ReviewComment = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000, pattern=r"^[^\x00]+$")
 ]
 TrajectoryStatus = Literal["draft", "proposed", "accepted", "rejected", "active", "closed"]
-NATIVE_CURRICULUM_REVISION_PREFIX = "tandem-native:"
+CurriculumSourceKind = Literal["view", "native"]
 
 
 class CurriculumInput(BaseModel):

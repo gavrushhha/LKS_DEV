@@ -11,11 +11,11 @@ import asyncpg  # type: ignore[import-untyped]
 from pydantic import AwareDatetime, BaseModel, Field, ValidationError, model_validator
 
 from app.schemas.curriculum import (
-    NATIVE_CURRICULUM_REVISION_PREFIX,
     Credits,
     CurriculumInput,
     CurriculumItemSnapshot,
     CurriculumSnapshot,
+    CurriculumSourceKind,
     Hours,
     Year,
 )
@@ -208,12 +208,14 @@ def _snapshot(
     content = snapshot.model_dump(mode="json", exclude={"source_revision", "source_updated_at"})
     content["source_version_id"] = str(assignment.version_guid)
     stable_payload = json.dumps(content, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-    snapshot.source_revision = NATIVE_CURRICULUM_REVISION_PREFIX + sha256(stable_payload.encode()).hexdigest()
+    snapshot.source_revision = f"tandem-native:{sha256(stable_payload.encode()).hexdigest()}"
     return snapshot
 
 
 class NativeTandemCurriculumSource:
     """Сборка проверяемой дисциплинарной части ИУП без внешнего представления."""
+
+    kind: CurriculumSourceKind = "native"
 
     def __init__(self, client: TandemClient, rules: NativeCurriculumRules) -> None:
         """Получить общий пул и подтверждённые правила ОП на год."""

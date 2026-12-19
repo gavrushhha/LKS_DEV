@@ -39,6 +39,7 @@ class IndividualPlan(Base):
         ),
         UniqueConstraint("id", "student_id", name="uq_individual_plan_id_student"),
         CheckConstraint("year BETWEEN 1900 AND 9999", name="ck_individual_plan_year"),
+        CheckConstraint("source_kind IN ('view', 'native')", name="ck_individual_plan_source_kind"),
         CheckConstraint("max_hours >= 0 AND max_credits >= 0", name="ck_individual_plan_limits"),
         CheckConstraint(
             "(electives_open_at IS NULL AND electives_close_at IS NULL) OR "
@@ -55,6 +56,7 @@ class IndividualPlan(Base):
     year: Mapped[int] = mapped_column(Integer)
     source_plan_id: Mapped[str] = mapped_column(String(128))
     source_revision: Mapped[str] = mapped_column(String(128))
+    source_kind: Mapped[str] = mapped_column(String(16), default="view", server_default="view")
     source_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     max_hours: Mapped[int] = mapped_column(Integer)
     max_credits: Mapped[Decimal] = mapped_column(Numeric(8, 2))

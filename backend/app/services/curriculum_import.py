@@ -18,9 +18,9 @@ from app.models.schedule_dictionary import ScheduleDiscipline
 from app.repositories.curriculum import plan_items, selected_item_ids
 from app.repositories.dictionary_read import dictionary_model
 from app.schemas.curriculum import (
-    NATIVE_CURRICULUM_REVISION_PREFIX,
     CurriculumItemSnapshot,
     CurriculumSnapshot,
+    CurriculumSourceKind,
 )
 
 
@@ -50,7 +50,9 @@ def _apply_header(plan: IndividualPlan, snapshot: CurriculumSnapshot) -> None:
     plan.updated_at = datetime.now(UTC)
 
 
-async def import_confirmed_plan(session: AsyncSession, snapshot: CurriculumSnapshot) -> UUID:
+async def import_confirmed_plan(
+    session: AsyncSession, snapshot: CurriculumSnapshot, *, source_kind: CurriculumSourceKind = "view"
+) -> UUID:
     """Сохранить новый или совместимый обновлённый снимок ИУП."""
     statement = (
         select(IndividualPlan)
@@ -64,7 +66,7 @@ async def import_confirmed_plan(session: AsyncSession, snapshot: CurriculumSnaps
     )
     existing = await session.scalar(statement)
     if existing is not None:
-        return await _existing_snapshot(session, existing, snapshot)
+        return await _existing_snapshot(session, existing, snapshot, source_kind)
     await _check_catalog(session, snapshot)
 
     plan = IndividualPlan(
@@ -73,6 +75,7 @@ async def import_confirmed_plan(session: AsyncSession, snapshot: CurriculumSnaps
         program_id=snapshot.program_id,
         year=snapshot.year,
         source_plan_id=snapshot.source_plan_id,
+        source_kind=source_kind,
     )
     _apply_header(plan, snapshot)
     try:
@@ -83,7 +86,7 @@ async def import_confirmed_plan(session: AsyncSession, snapshot: CurriculumSnaps
         concurrent = await session.scalar(statement)
         if concurrent is None:
             raise
-        return await _existing_snapshot(session, concurrent, snapshot)
+        return await _existing_snapshot(session, concurrent, snapshot, source_kind)
 
     session.add_all(PlanItem(plan_id=plan.id, **item.model_dump()) for item in snapshot.items)
     await publish(session, CURRICULUM_PLAN_IMPORTED, str(plan.id), {"plan_id": str(plan.id)})
@@ -96,13 +99,14 @@ def _snapshot_conflict() -> ApiError:
 
 
 async def _existing_snapshot(
-    session: AsyncSession, plan: IndividualPlan, snapshot: CurriculumSnapshot
+    session: AsyncSession,
+    plan: IndividualPlan,
+    snapshot: CurriculumSnapshot,
+    source_kind: CurriculumSourceKind,
 ) -> UUID:
     if (plan.program_id, plan.source_plan_id) != (snapshot.program_id, snapshot.source_plan_id):
         raise _snapshot_conflict()
-    if snapshot.source_revision.startswith(
-        NATIVE_CURRICULUM_REVISION_PREFIX
-    ) and not plan.source_revision.startswith(NATIVE_CURRICULUM_REVISION_PREFIX):
+    if source_kind == "native" and plan.source_kind != "native":
         raise _snapshot_conflict()
     items = {item.source_item_id: item for item in await plan_items(session, plan.id)}
     incoming = {item.source_item_id: item for item in snapshot.items}
@@ -133,6 +137,7 @@ async def _existing_snapshot(
             plan.source_updated_at is None or snapshot.source_updated_at > plan.source_updated_at
         ):
             plan.source_updated_at = snapshot.source_updated_at
+        plan.source_kind = source_kind
         return plan.id
     if (
         plan.source_revision == snapshot.source_revision
@@ -142,6 +147,7 @@ async def _existing_snapshot(
     ):
         raise _snapshot_conflict()
     await _refresh(session, plan, items, incoming, snapshot)
+    plan.source_kind = source_kind
     return plan.id
 
 

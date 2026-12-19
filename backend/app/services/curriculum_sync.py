@@ -50,7 +50,7 @@ async def sync_curriculum_plan(
         plan_id = await find_plan_id(session, student_id, year)
         return CurriculumSyncResult(status="cached" if plan_id is not None else "missing", plan_id=plan_id)
     try:
-        plan_id = await import_confirmed_plan(session, snapshot)
+        plan_id = await import_confirmed_plan(session, snapshot, source_kind=source.kind)
     except ApiError as exc:
         if exc.code not in {
             "curriculum_snapshot_conflict",
