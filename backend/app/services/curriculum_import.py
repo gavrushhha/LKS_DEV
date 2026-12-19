@@ -1,0 +1,216 @@
+"""Загрузка и обновление подтверждённого учебного плана."""
+
+from collections import Counter
+from datetime import UTC, datetime
+from uuid import UUID, uuid4
+
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.errors import ApiError
+from app.events.outbox import publish
+from app.events.types import CURRICULUM_PLAN_IMPORTED, CURRICULUM_PLAN_REFRESHED
+from app.models.curriculum import IndividualPlan, PlanItem, TopicProgress, TrajectoryAssignment
+from app.models.journal import Offering
+from app.models.schedule_dictionary import ScheduleDiscipline
+from app.repositories.curriculum import plan_items, selected_item_ids
+from app.schemas.curriculum import CurriculumItemSnapshot, CurriculumSnapshot
+
+
+async def _check_catalog(session: AsyncSession, snapshot: CurriculumSnapshot) -> None:
+    discipline_ids = {item.discipline_id for item in snapshot.items}
+    disciplines = await session.scalars(
+        select(ScheduleDiscipline.source_id).where(ScheduleDiscipline.source_id.in_(discipline_ids))
+    )
+    if set(disciplines) != discipline_ids:
+        raise ApiError(422, "invalid_curriculum_discipline", "Дисциплина отсутствует в локальном справочнике")
+    offering_ids = {item.offering_id for item in snapshot.items if item.offering_id is not None}
+    if offering_ids:
+        offerings = await session.scalars(select(Offering.id).where(Offering.id.in_(offering_ids)))
+        if set(offerings) != offering_ids:
+            raise ApiError(422, "invalid_curriculum_offering", "Реализация дисциплины не найдена")
+
+
+def _apply_header(plan: IndividualPlan, snapshot: CurriculumSnapshot) -> None:
+    plan.source_revision = snapshot.source_revision
+    plan.source_updated_at = snapshot.source_updated_at
+    plan.max_hours = snapshot.max_hours
+    plan.max_credits = snapshot.max_credits
+    plan.electives_open_at = snapshot.electives_open_at
+    plan.electives_close_at = snapshot.electives_close_at
+    plan.elective_rules = {key: rule.model_dump() for key, rule in snapshot.elective_rules.items()}
+    plan.updated_at = datetime.now(UTC)
+
+
+async def import_confirmed_plan(session: AsyncSession, snapshot: CurriculumSnapshot) -> UUID:
+    """Сохранить новый или совместимый обновлённый снимок ИУП."""
+    statement = (
+        select(IndividualPlan)
+        .where(
+            IndividualPlan.student_id == snapshot.student_id,
+            IndividualPlan.year == snapshot.year,
+            IndividualPlan.retired_at.is_(None),
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    existing = await session.scalar(statement)
+    if existing is not None:
+        return await _existing_snapshot(session, existing, snapshot)
+    await _check_catalog(session, snapshot)
+
+    plan = IndividualPlan(
+        id=uuid4(),
+        student_id=snapshot.student_id,
+        program_id=snapshot.program_id,
+        year=snapshot.year,
+        source_plan_id=snapshot.source_plan_id,
+    )
+    _apply_header(plan, snapshot)
+    try:
+        async with session.begin_nested():
+            session.add(plan)
+            await session.flush()
+    except IntegrityError:
+        concurrent = await session.scalar(statement)
+        if concurrent is None:
+            raise
+        return await _existing_snapshot(session, concurrent, snapshot)
+
+    session.add_all(PlanItem(plan_id=plan.id, **item.model_dump()) for item in snapshot.items)
+    await publish(session, CURRICULUM_PLAN_IMPORTED, str(plan.id), {"plan_id": str(plan.id)})
+    await session.flush()
+    return plan.id
+
+
+def _snapshot_conflict() -> ApiError:
+    return ApiError(409, "curriculum_snapshot_conflict", "Снимок несовместим с сохранённым учебным планом")
+
+
+async def _existing_snapshot(
+    session: AsyncSession, plan: IndividualPlan, snapshot: CurriculumSnapshot
+) -> UUID:
+    if (plan.program_id, plan.source_plan_id) != (snapshot.program_id, snapshot.source_plan_id):
+        raise _snapshot_conflict()
+    items = {item.source_item_id: item for item in await plan_items(session, plan.id)}
+    incoming = {item.source_item_id: item for item in snapshot.items}
+    existing = CurriculumSnapshot.model_validate(
+        {
+            "student_id": plan.student_id,
+            "program_id": plan.program_id,
+            "year": plan.year,
+            "source_plan_id": plan.source_plan_id,
+            "source_revision": plan.source_revision,
+            "source_updated_at": plan.source_updated_at,
+            "max_hours": plan.max_hours,
+            "max_credits": plan.max_credits,
+            "electives_open_at": plan.electives_open_at,
+            "electives_close_at": plan.electives_close_at,
+            "elective_rules": plan.elective_rules,
+            "items": [
+                CurriculumItemSnapshot.model_validate(item, from_attributes=True) for item in items.values()
+            ],
+        }
+    )
+    if existing.model_dump(exclude={"items"}) == snapshot.model_dump(exclude={"items"}) and incoming == {
+        item.source_item_id: item for item in existing.items
+    }:
+        return plan.id
+    if (
+        plan.source_revision == snapshot.source_revision
+        or plan.source_updated_at is None
+        or snapshot.source_updated_at is None
+        or snapshot.source_updated_at <= plan.source_updated_at
+    ):
+        raise _snapshot_conflict()
+    await _refresh(session, plan, items, incoming, snapshot)
+    return plan.id
+
+
+async def _refresh(
+    session: AsyncSession,
+    plan: IndividualPlan,
+    existing: dict[str, PlanItem],
+    incoming: dict[str, CurriculumItemSnapshot],
+    snapshot: CurriculumSnapshot,
+) -> None:
+    await _check_catalog(session, snapshot)
+    selected = await selected_item_ids(session, plan.id)
+    removed = [item for key, item in existing.items() if key not in incoming]
+    _check_updated_workload(existing, incoming, selected, snapshot)
+    await _check_retained_links(session, plan, existing, incoming, removed, selected)
+
+    for item in removed:
+        await session.delete(item)
+    for key, update in incoming.items():
+        current = existing.get(key)
+        if current is None:
+            session.add(PlanItem(plan_id=plan.id, **update.model_dump()))
+            continue
+        current.title = update.title
+        current.hours = update.hours
+        current.credits = update.credits
+        current.topics = update.topics
+        current.earned = update.earned
+    _apply_header(plan, snapshot)
+    await publish(session, CURRICULUM_PLAN_REFRESHED, str(plan.id), {"plan_id": str(plan.id)})
+    await session.flush()
+
+
+def _check_updated_workload(
+    existing: dict[str, PlanItem],
+    incoming: dict[str, CurriculumItemSnapshot],
+    selected: set[UUID],
+    snapshot: CurriculumSnapshot,
+) -> None:
+    selected_keys = {key for key, item in existing.items() if item.id in selected}
+    if not selected_keys <= incoming.keys():
+        raise _snapshot_conflict()
+    included = [item for key, item in incoming.items() if item.elective_group is None or key in selected_keys]
+    counts = Counter(item.elective_group for item in included)
+    if (
+        sum(item.hours for item in included) > snapshot.max_hours
+        or sum(item.credits for item in included) > snapshot.max_credits
+        or any(counts[group] > rule.maximum for group, rule in snapshot.elective_rules.items())
+    ):
+        raise _snapshot_conflict()
+
+
+async def _check_retained_links(
+    session: AsyncSession,
+    plan: IndividualPlan,
+    existing: dict[str, PlanItem],
+    incoming: dict[str, CurriculumItemSnapshot],
+    removed: list[PlanItem],
+    selected: set[UUID],
+) -> None:
+    if any(item.id in selected or item.earned is True for item in removed):
+        raise _snapshot_conflict()
+    if removed:
+        linked = await session.scalar(
+            select(TrajectoryAssignment.id)
+            .where(
+                TrajectoryAssignment.plan_id == plan.id,
+                TrajectoryAssignment.plan_item_id.in_([item.id for item in removed]),
+            )
+            .limit(1)
+        )
+        if linked is not None:
+            raise _snapshot_conflict()
+    incoming_by_id = {item.id: incoming[key] for key, item in existing.items() if key in incoming}
+    for key in existing.keys() & incoming.keys():
+        current, update = existing[key], incoming[key]
+        if (current.discipline_id, current.offering_id, current.elective_group) != (
+            update.discipline_id,
+            update.offering_id,
+            update.elective_group,
+        ):
+            raise _snapshot_conflict()
+    marks = await session.scalars(
+        select(TopicProgress).where(TopicProgress.plan_item_id.in_([item.id for item in existing.values()]))
+    )
+    for mark in marks:
+        proposal = incoming_by_id.get(mark.plan_item_id)
+        if proposal is None or mark.topic_id not in proposal.topics:
+            raise _snapshot_conflict()
