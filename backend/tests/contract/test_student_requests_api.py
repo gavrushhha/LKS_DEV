@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 from uuid import uuid4
 
 import pytest
@@ -13,6 +13,7 @@ from app.core.config import settings
 from app.core.deps import User, get_current_user
 from app.core.errors import ApiError
 from app.core.student_request_deps import get_student_request_service
+from app.integrations.access import AccessClient
 from app.main import app
 from app.models.student_requests import RequestAttachment, RequestTemplate, StudentRequest
 from app.services.student_requests import StudentRequestService
@@ -119,9 +120,11 @@ async def test_certificate_workflow_and_access(client):
         app.dependency_overrides.pop(get_student_request_service, None)
 
 
+@pytest.mark.parametrize("kind", ["study_certificate", "generic"])
 @pytest.mark.contract
-async def test_electronic_result_requires_file_and_checks_access(client, synthetic_pdf):
+async def test_electronic_result_requires_file_and_checks_access(client, synthetic_pdf, kind):
     repo = MemoryRepository()
+    repo.template_value.kind = kind
     access = type("Access", (), {"has_access": AsyncMock(return_value=True)})()
     service = StudentRequestService(repo, access)
     student = User(id=str(uuid4()), login="student", roles=("student",), schedule_group_ids=("group-a",))
@@ -136,17 +139,25 @@ async def test_electronic_result_requires_file_and_checks_access(client, synthet
     app.dependency_overrides[get_current_user] = lambda: current[0]
     app.dependency_overrides[get_student_request_service] = lambda: service
     try:
-        response = await client.post(
-            "/api/v1/certificates/study",
-            json={"template_id": str(repo.template_value.id), "delivery": "electronic"},
-        )
+        template_id = str(repo.template_value.id)
+        if kind == "study_certificate":
+            response = await client.post(
+                "/api/v1/certificates/study", json={"template_id": template_id, "delivery": "electronic"}
+            )
+        else:
+            response = await client.post(
+                "/api/v1/student-requests",
+                json={"template_id": template_id, "answers": {"delivery": "paper"}},
+            )
         assert response.status_code == 201
         item_id = response.json()["id"]
         assert (await client.post(f"/api/v1/student-requests/{item_id}/submit")).status_code == 200
         current[0] = staff
         transition = f"/api/v1/student-requests/{item_id}/transition"
         assert (await client.post(transition, json={"status": "in_progress"})).status_code == 200
-        assert (await client.post(transition, json={"status": "ready"})).status_code == 409
+        without_file = await client.post(transition, json={"status": "ready"})
+        assert without_file.status_code == 409
+        assert without_file.json()["code"] == "request_result_required"
         upload = await client.post(
             f"/api/v1/student-requests/{item_id}/attachments",
             content=synthetic_pdf,
@@ -156,12 +167,66 @@ async def test_electronic_result_requires_file_and_checks_access(client, synthet
         assert (await client.post(transition, json={"status": "ready"})).status_code == 200
         current[0] = student
         file_url = f"/api/v1/student-requests/{item_id}/attachments/{upload.json()['id']}"
-        assert (await client.get(file_url)).content == synthetic_pdf
+        result = await client.get(file_url)
+        assert result.status_code == 200
+        assert result.headers["content-type"] == "application/pdf"
+        assert result.content == synthetic_pdf
         current[0] = User(id=str(uuid4()), login="other", roles=("student",))
         assert (await client.get(file_url)).status_code == 403
     finally:
         app.dependency_overrides.pop(get_current_user, None)
         app.dependency_overrides.pop(get_student_request_service, None)
+
+
+@pytest.mark.parametrize("role", ["student", "methodist"])
+@pytest.mark.parametrize(
+    ("decision", "status", "code"),
+    [(False, 403, "insufficient_scope"), (TimeoutError(), 503, "access_unavailable")],
+)
+@pytest.mark.contract
+async def test_result_download_requires_current_permission(client, monkeypatch, role, decision, status, code):
+    """Проверить отказ в выдаче при изменении решения или недоступности провайдера."""
+    repo = MemoryRepository()
+    owner_id = uuid4()
+    item = StudentRequest(
+        id=uuid4(),
+        template_id=repo.template_value.id,
+        student_id=owner_id,
+        scope_id="group-a",
+        status="ready",
+        template_snapshot={},
+        answers={},
+    )
+    repo.add(item)
+    attachment = RequestAttachment(
+        id=uuid4(),
+        request_id=item.id,
+        object_key="synthetic.pdf",
+        filename="document.pdf",
+        media_type="application/pdf",
+        size=1,
+    )
+    repo.add(attachment)
+    user = User(id=str(owner_id if role == "student" else uuid4()), login="synthetic", roles=(role,))
+    resource_id = str(item.id) if role == "student" else item.scope_id
+    provider = MagicMock(has_access=AsyncMock(side_effect=[True, decision]))
+    cache = MagicMock(get=AsyncMock(side_effect=[None, "true"]), set=AsyncMock())
+    service = StudentRequestService(repo, AccessClient(provider, cache))
+    storage = MagicMock(get=AsyncMock())
+    monkeypatch.setattr(app.state, "statement_files", storage, raising=False)
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: user)
+    monkeypatch.setitem(app.dependency_overrides, get_student_request_service, lambda: service)
+
+    request_url = f"/api/v1/student-requests/{item.id}"
+    assert (await client.get(request_url)).status_code == 200
+    assert cache.set.await_args.args[1] == "true"
+
+    result = await client.get(f"{request_url}/attachments/{attachment.id}")
+    assert result.status_code == status
+    assert result.json()["code"] == code
+    assert provider.has_access.await_args_list == [call(user.id, "student_request", resource_id, "read")] * 2
+    cache.get.assert_awaited_once()
+    storage.get.assert_not_awaited()
 
 
 @pytest.mark.contract
@@ -335,6 +400,10 @@ def test_request_openapi_responses_match_both_contracts() -> None:
         root / "docs/api/ЛКС_этап1_расписание_журнал.openapi.yaml",
     ]
     expected = app.openapi()["paths"]
+    download = expected["/api/v1/student-requests/{request_id}/attachments/{attachment_id}"]["get"]
+    assert download["responses"]["200"]["content"] == {
+        "application/pdf": {"schema": {"type": "string", "format": "binary"}}
+    }
     prefixes = ("/api/v1/request-templates", "/api/v1/student-requests", "/api/v1/certificates/study")
     for spec in specs:
         contract = yaml.safe_load(spec.read_text(encoding="utf-8"))["paths"]

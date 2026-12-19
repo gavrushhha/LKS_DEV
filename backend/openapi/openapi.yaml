@@ -797,10 +797,12 @@ paths:
           title: Attachment Id
       responses:
         '200':
-          description: Successful Response
+          description: Бинарный PDF
           content:
-            application/json:
-              schema: {}
+            application/pdf:
+              schema:
+                type: string
+                format: binary
         '400':
           description: Некорректные параметры запроса
           content:

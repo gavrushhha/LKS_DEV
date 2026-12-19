@@ -53,6 +53,7 @@ def _errors(*codes: int) -> dict[int | str, dict[str, Any]]:
 
 router = APIRouter(tags=["Student requests"], responses=_errors(400, 401, 403, 503))
 MAX_FILE_BYTES = 10 * 1024 * 1024
+PDF_MEDIA_TYPE = "application/pdf"
 logger = get_logger(__name__)
 
 
@@ -170,7 +171,7 @@ async def transition(
     openapi_extra={
         "requestBody": {
             "required": True,
-            "content": {"application/pdf": {"schema": {"type": "string", "format": "binary"}}},
+            "content": {PDF_MEDIA_TYPE: {"schema": {"type": "string", "format": "binary"}}},
         }
     },
 )
@@ -184,7 +185,7 @@ async def upload_result(
     await service.authorize(user, "student_request", item.scope_id, "write")
     if item.status != RequestStatus.IN_PROGRESS:
         raise ApiError(409, "request_not_in_progress", "Заявка не находится в работе")
-    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/pdf":
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != PDF_MEDIA_TYPE:
         raise ApiError(415, "unsupported_media_type", "Допускается только PDF")
     content = bytearray()
     async for chunk in request.stream():
@@ -201,7 +202,7 @@ async def upload_result(
     attachment_id = uuid4()
     key = f"student-requests/{request_id}/{attachment_id}.pdf"
     commit_started = False
-    put_task = asyncio.create_task(storage.put(key, bytes(content), "application/pdf"))
+    put_task = asyncio.create_task(storage.put(key, bytes(content), PDF_MEDIA_TYPE))
     try:
         await asyncio.shield(put_task)
         service.repo.session.add(
@@ -210,7 +211,7 @@ async def upload_result(
                 request_id=request_id,
                 object_key=key,
                 filename="document.pdf",
-                media_type="application/pdf",
+                media_type=PDF_MEDIA_TYPE,
                 size=len(content),
             )
         )
@@ -242,7 +243,17 @@ async def upload_result(
     return {"id": str(attachment_id)}
 
 
-@router.get("/student-requests/{request_id}/attachments/{attachment_id}", responses=_errors(404, 409))
+@router.get(
+    "/student-requests/{request_id}/attachments/{attachment_id}",
+    response_class=Response,
+    responses={
+        200: {
+            "description": "Бинарный PDF",
+            "content": {PDF_MEDIA_TYPE: {"schema": {"type": "string", "format": "binary"}}},
+        },
+        **_errors(404, 409),
+    },
+)
 async def download_result(
     request_id: UUID,
     attachment_id: UUID,
@@ -251,7 +262,7 @@ async def download_result(
     service: StudentRequestServiceDep,
 ) -> Response:
     """Выдать сохранённый результат после актуальной проверки прав."""
-    item = await service.get(user, request_id)
+    item = await service.get(user, request_id, fresh_access=True)
     if item.status not in (RequestStatus.READY, RequestStatus.ISSUED):
         raise ApiError(409, "request_not_ready", "Результат ещё не готов")
     attachment = await service.repo.attachment(request_id, attachment_id)
@@ -262,7 +273,7 @@ async def download_result(
         raise ApiError(503, "request_files_unavailable", "Хранилище файлов не настроено")
     return Response(
         await storage.get(attachment.object_key),
-        media_type=attachment.media_type,
+        media_type=PDF_MEDIA_TYPE,
         headers={
             "Content-Disposition": 'attachment; filename="document.pdf"',
             "Cache-Control": "private, no-store",

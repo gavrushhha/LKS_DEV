@@ -79,9 +79,11 @@ class StudentRequestService:
     def __init__(self, repository: StudentRequestRepository, access: AccessClient) -> None:
         self.repo, self.access = repository, access
 
-    async def authorize(self, user: User, resource: str, resource_id: str, action: str) -> None:
+    async def authorize(
+        self, user: User, resource: str, resource_id: str, action: str, *, fresh: bool = False
+    ) -> None:
         """Запросить доверенное ресурсное решение."""
-        if not await self.access.has_access(user.id, resource, resource_id, action):
+        if not await self.access.has_access(user.id, resource, resource_id, action, fresh=fresh):
             raise ApiError(403, "insufficient_scope", "Недостаточно прав")
 
     async def templates(self, user: User) -> list[RequestTemplate]:
@@ -122,14 +124,19 @@ class StudentRequestService:
         await self.repo.session.refresh(item)
         return item
 
-    async def get(self, user: User, request_id: UUID, *, lock: bool = False) -> StudentRequest:
+    async def get(
+        self, user: User, request_id: UUID, *, lock: bool = False, fresh_access: bool = False
+    ) -> StudentRequest:
+        """Получить заявку после проверки владельца или области сотрудника."""
         item = await self.repo.request(request_id, lock=lock)
         if item is None:
             raise ApiError(404, "request_not_found", "Заявка не найдена")
         owner = "student" in user.roles and student_id(user) == item.student_id
         if not owner and not (set(user.roles) & STAFF and item.status != RequestStatus.DRAFT):
             raise ApiError(403, "insufficient_scope", "Недостаточно прав")
-        await self.authorize(user, "student_request", str(item.id) if owner else item.scope_id, "read")
+        await self.authorize(
+            user, "student_request", str(item.id) if owner else item.scope_id, "read", fresh=fresh_access
+        )
         return item
 
     async def change(self, user: User, item: StudentRequest, target: RequestStatus) -> StudentRequest:
@@ -145,9 +152,16 @@ class StudentRequestService:
             await self.authorize(user, "student_request", item.scope_id, "write")
         if not can_transition(current, target):
             raise ApiError(409, "invalid_request_transition", "Недопустимый переход состояния")
-        if target == RequestStatus.READY and item.answers.get("delivery") != "paper":
-            if not await self.repo.attachments(item.id):
-                raise ApiError(409, "request_result_required", "Сначала прикрепите готовый документ")
+        paper_certificate = (
+            item.template_snapshot.get("kind") == "study_certificate"
+            and item.answers.get("delivery") == "paper"
+        )
+        if (
+            target == RequestStatus.READY
+            and not paper_certificate
+            and not await self.repo.attachments(item.id)
+        ):
+            raise ApiError(409, "request_result_required", "Сначала прикрепите готовый документ")
         item.status, item.updated_at = target, datetime.now(UTC)
         event = REQUEST_SUBMITTED if target == RequestStatus.ACCEPTED else REQUEST_STATUS_CHANGED
         await publish(self.repo.session, event, str(item.id), {"status": target.value})

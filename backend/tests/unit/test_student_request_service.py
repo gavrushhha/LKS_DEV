@@ -89,7 +89,7 @@ async def test_staff_cannot_read_request_outside_authorized_scope() -> None:
     with pytest.raises(ApiError) as error:
         await StudentRequestService(repo, access).get(user, item.id)
     assert error.value.status_code == 403
-    access.has_access.assert_awaited_once_with(user.id, "student_request", "group-a", "read")
+    access.has_access.assert_awaited_once_with(user.id, "student_request", "group-a", "read", fresh=False)
 
 
 async def test_cached_permission_remains_until_expiry_after_revocation() -> None:
