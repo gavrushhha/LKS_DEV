@@ -56,6 +56,16 @@ CREATE TABLE IF NOT EXISTS epp_workplan_t (
 );
 CREATE TABLE IF NOT EXISTS epp_year_epp_t (id bigint PRIMARY KEY, educationyear_id bigint);
 CREATE TABLE IF NOT EXISTS educationyear_t (id bigint PRIMARY KEY, intvalue_p integer);
+CREATE TABLE IF NOT EXISTS session_doc_transfer_t (
+    id bigint PRIMARY KEY, targetstudent_id bigint, educationyear_id bigint
+);
+CREATE TABLE IF NOT EXISTS session_doc_slot_t (
+    id bigint PRIMARY KEY, document_id bigint, studentwpecaction_id bigint
+);
+CREATE TABLE IF NOT EXISTS session_mark_t (id bigint PRIMARY KEY, slot_id bigint);
+CREATE TABLE IF NOT EXISTS session_transfer_op_t (id bigint PRIMARY KEY, targetmark_id bigint);
+CREATE TABLE IF NOT EXISTS epp_student_wpe_part_t (id bigint PRIMARY KEY, studentwpe_id bigint);
+CREATE TABLE IF NOT EXISTS epp_student_wpe_t (id bigint PRIMARY KEY, student_id bigint, year_id bigint);
 CREATE TABLE IF NOT EXISTS term_t (id bigint PRIMARY KEY, intvalue_p integer);
 CREATE TABLE IF NOT EXISTS epp_wprow_t (id bigint PRIMARY KEY, workplan_id bigint, sourcerow_id bigint);
 CREATE TABLE IF NOT EXISTS epp_wprow_regel_t (id bigint PRIMARY KEY, registryelementpart_id bigint);
@@ -305,6 +315,42 @@ async def test_cli_rejects_incomplete_year_without_snapshot(two_databases, tmp_p
             await session.scalar(select(IndividualPlan.id).where(IndividualPlan.student_id == student))
             is None
         )
+
+
+async def test_cli_standard_limits_require_review_of_credit_transfer(two_databases, tmp_path) -> None:
+    """Проверить операцию и целевой учебный год вместо даты документа переноса."""
+    source, sessions, source_url, target_url = two_databases
+    base, student, rules = await _seed(source, sessions)
+    rules["standard_without_credit_transfers"] = True
+    rules_file = tmp_path / "curriculum-rules.json"
+    rules_file.write_text(json.dumps(rules), encoding="utf-8")
+    await source.execute("INSERT INTO session_doc_transfer_t VALUES ($1, $1, $1)", base)
+    empty_request = await _invoke(student, rules_file, source_url, target_url)
+    assert empty_request.returncode == 0 and empty_request.stdout.strip() == "current", empty_request.stderr
+
+    async with source.transaction():
+        await source.execute("INSERT INTO educationyear_t VALUES ($1, 2027)", base + 9)
+        await source.execute("INSERT INTO epp_year_epp_t VALUES ($1, $1)", base + 9)
+        await source.execute("INSERT INTO epp_student_wpe_t VALUES ($1, $1, $2)", base, base + 9)
+        await source.execute("INSERT INTO epp_student_wpe_part_t VALUES ($1, $1)", base)
+        await source.execute("INSERT INTO session_doc_slot_t VALUES ($1, $1, $1)", base)
+        await source.execute("INSERT INTO session_mark_t VALUES ($1, $1)", base)
+        await source.execute("INSERT INTO session_transfer_op_t VALUES ($1, $1)", base)
+    future = await _invoke(student, rules_file, source_url, target_url)
+    assert future.returncode == 0 and future.stdout.strip() == "current", future.stderr
+    before, _, _, _ = await _read_target(sessions, student)
+
+    for target_year in (base, None):
+        await source.execute("UPDATE epp_student_wpe_t SET year_id=$1 WHERE id=$2", target_year, base)
+        cached = await _invoke(student, rules_file, source_url, target_url)
+        assert cached.returncode == 0 and cached.stdout.strip().splitlines()[-1] == "cached"
+        preserved, item, _, count = await _read_target(sessions, student)
+        assert preserved.source_revision == before.source_revision and item.earned is None and count == 1
+
+    rules.pop("standard_without_credit_transfers")
+    rules_file.write_text(json.dumps(rules), encoding="utf-8")
+    legacy = await _invoke(student, rules_file, source_url, target_url)
+    assert legacy.returncode == 0 and legacy.stdout.strip() == "current", legacy.stderr
 
 
 async def test_cli_does_not_replace_complete_view_snapshot(two_databases, tmp_path) -> None:

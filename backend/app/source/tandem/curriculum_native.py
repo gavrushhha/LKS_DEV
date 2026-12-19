@@ -24,7 +24,13 @@ from app.schemas.curriculum import (
 )
 from app.source.tandem.client import TandemClient
 from app.source.tandem.curriculum import CurriculumSourceUnavailable
-from app.source.tandem.curriculum_native_queries import ASSIGNMENTS, PERIODS, PLAN_ROWS, PROGRAM
+from app.source.tandem.curriculum_native_queries import (
+    ASSIGNMENTS,
+    CREDIT_TRANSFERS,
+    PERIODS,
+    PLAN_ROWS,
+    PROGRAM,
+)
 
 TermNumber = Annotated[int, Field(ge=1, le=28)]
 type _Load = tuple[int, int]
@@ -42,6 +48,7 @@ class NativeCurriculumRules(CurriculumInput):
     max_credits: Credits
     expected_hours: Hours | None = None
     expected_credits: Credits | None = None
+    standard_without_credit_transfers: bool = False
     elective_group_ids: set[UUID] = Field(default_factory=set)
     electives_open_at: AwareDatetime | None = None
     electives_close_at: AwareDatetime | None = None
@@ -352,6 +359,12 @@ class NativeTandemCurriculumSource:
                     program_id = program_id or self._rules.source_program_id
                 if program_id is None:
                     raise CurriculumSourceUnavailable("Нет подтверждённой привязки образовательной программы")
+                if self._rules.standard_without_credit_transfers:
+                    transfer = await source.fetch(CREDIT_TRANSFERS, assignment.id, year)
+                    if transfer[0]["has_transfer"]:
+                        raise CurriculumSourceUnavailable(
+                            "Обнаружена операция переноса; для годового объёма нужна сверка зачёта"
+                        )
                 periods = await source.fetch(
                     PERIODS, assignment.id, year, assignment.regular_block_id, assignment.customeduplan_id
                 )

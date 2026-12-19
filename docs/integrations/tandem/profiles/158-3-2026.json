@@ -7,5 +7,6 @@
   "max_credits": "66",
   "expected_hours": 2376,
   "expected_credits": "66",
+  "standard_without_credit_transfers": true,
   "labor_unit": "credit_hundredths"
 }

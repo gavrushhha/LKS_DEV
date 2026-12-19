@@ -48,6 +48,27 @@ PROGRAM = """
     LIMIT 2
 """
 
+CREDIT_TRANSFERS = """
+    SELECT EXISTS (
+        SELECT 1
+        FROM public.epp_student_eduplanversion_t AS assignment
+        JOIN public.session_doc_transfer_t AS document ON document.targetstudent_id = assignment.student_id
+        JOIN public.session_doc_slot_t AS slot ON slot.document_id = document.id
+        JOIN public.session_mark_t AS mark ON mark.slot_id = slot.id
+        JOIN public.session_transfer_op_t AS operation ON operation.targetmark_id = mark.id
+        LEFT JOIN public.epp_student_wpe_part_t AS part ON part.id = slot.studentwpecaction_id
+        LEFT JOIN public.epp_student_wpe_t AS target ON target.id = part.studentwpe_id
+        LEFT JOIN public.epp_year_epp_t AS calendar ON calendar.id = target.year_id
+        LEFT JOIN public.educationyear_t AS edu_year ON edu_year.id = calendar.educationyear_id
+        WHERE assignment.id = $1 AND (
+            target.student_id IS NULL OR (
+                target.student_id = assignment.student_id
+                AND (edu_year.intvalue_p IS NULL OR edu_year.intvalue_p <= $2)
+            )
+        )
+    ) AS has_transfer
+"""
+
 PERIODS = """
     SELECT period.intvalue_p AS term_number, workplan.parent_id AS block_id,
            period_items.has_unmatched, period_items.uses_regular_block
