@@ -84,6 +84,18 @@ async def test_period_is_not_silently_ignored():
     summary.read.assert_not_awaited()
 
 
+async def test_estimate_counts_without_loading_summary():
+    """Крупный отчёт определяется по разрешённому числу студентов без чтения сводки."""
+    summary = AsyncMock()
+    summary.count_students.return_value = 10000
+    user = User(str(uuid4()), "teacher", ("teacher",))
+    params = ReportParameters(offering_id=uuid4())
+    service = ReportDataService({ReportType.GRADES: SummaryReportAdapter(summary, ReportType.GRADES)})
+    assert await service.estimate(user, ReportType.GRADES, params) == 10000
+    summary.count_students.assert_awaited_once_with(user, params.offering_id)
+    summary.read.assert_not_awaited()
+
+
 @pytest.mark.parametrize("rows", [[], [{"planned_hours": 20, "actual_hours": 17}]])
 async def test_workload_adapter_passes_through_authorized_source(rows):
     """Передать параметры и строки нагрузки без локального расчёта."""

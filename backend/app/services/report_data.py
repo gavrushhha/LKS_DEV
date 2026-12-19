@@ -18,6 +18,14 @@ class SummaryReader(Protocol):
         """Получить сводку в пределах доступа пользователя."""
         ...
 
+    async def count_students(self, user: User, offering_id: UUID) -> int:
+        """Подсчитать разрешённые строки без расчёта сводки."""
+        ...
+
+    async def authorize(self, user: User, offering_id: UUID) -> None:
+        """Проверить доступ без чтения сводки."""
+        ...
+
 
 class ReportDataAdapter(Protocol):
     """Источник строк отчёта заданного вида."""
@@ -74,6 +82,16 @@ class SummaryReportAdapter:
             for row in summary.students
         ]
 
+    async def estimate(self, user: User, params: ReportParameters) -> int:
+        """Подсчитать доступных студентов до загрузки сводки."""
+        if params.date_from is not None or params.date_to is not None:
+            raise ApiError(422, "report_period_unsupported", "Фильтрация сводки по датам не поддерживается")
+        return await self._summary.count_students(user, params.offering_id)
+
+    async def authorize(self, user: User, params: ReportParameters) -> None:
+        """Проверить доступ к источнику без повторного расчёта."""
+        await self._summary.authorize(user, params.offering_id)
+
 
 class ReportDataService:
     """Выбор адаптера и проверка роли для сборки отчёта."""
@@ -92,3 +110,21 @@ class ReportDataService:
         if adapter is None:
             raise ApiError(503, "report_source_unavailable", "Источник данных отчёта не подключён")
         return await adapter.read(user, params)
+
+    async def estimate(self, user: User, report_type: ReportType, params: ReportParameters) -> int:
+        """Оценить число строк до сборки данных по авторизованной области."""
+        if not set(user.roles) & {"teacher", "methodist", "admin"}:
+            raise ApiError(403, "insufficient_scope", "Нет прав на создание отчёта")
+        adapter = self._adapters.get(report_type)
+        if not isinstance(adapter, SummaryReportAdapter):
+            raise ApiError(503, "report_source_unavailable", "Источник данных отчёта не подключён")
+        return await adapter.estimate(user, params)
+
+    async def authorize(self, user: User, report_type: ReportType, params: ReportParameters) -> None:
+        """Проверить текущую область доступа к сохранённому отчёту."""
+        if not set(user.roles) & {"teacher", "methodist", "admin"}:
+            raise ApiError(403, "insufficient_scope", "Нет прав на чтение отчёта")
+        adapter = self._adapters.get(report_type)
+        if not isinstance(adapter, SummaryReportAdapter):
+            raise ApiError(503, "report_source_unavailable", "Источник данных отчёта не подключён")
+        await adapter.authorize(user, params)

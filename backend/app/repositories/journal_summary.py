@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.grading_rules import GradingAttendanceBasis, GradingStudentSource
@@ -36,6 +36,15 @@ class JournalSummaryRepository:
     def __init__(self, session: AsyncSession) -> None:
         """Принять сессию общего пула приложения."""
         self._session = session
+
+    async def count_students(self, scope: JournalReadScope, offering_id: UUID) -> int:
+        """Подсчитать доступных студентов без загрузки оценок и посещаемости."""
+        result = await self._session.scalar(
+            select(func.count(JournalStudent.id))
+            .join(Offering, Offering.group_id == JournalStudent.group_id)
+            .where(Offering.id == offering_id, scope.offering_predicate(), scope.student_predicate())
+        )
+        return int(result or 0)
 
     async def read(
         self, scope: JournalReadScope, offering_id: UUID, student_id: UUID | None = None

@@ -22,7 +22,7 @@ from app.services.report_catalog import get_report_template, get_template_file, 
 def test_catalog_exposes_supported_types_formats_and_parameter_schema():
     """Проверить перечень отчётов и доступные параметры."""
     catalog = list_report_types()
-    assert {item.type for item in catalog} == {"grades", "attendance", "workload"}
+    assert {item.type for item in catalog} == {"grades", "attendance"}
     for item in catalog:
         assert set(item.formats) == {"xlsx", "pdf"}
         properties = item.parameters_schema["properties"]

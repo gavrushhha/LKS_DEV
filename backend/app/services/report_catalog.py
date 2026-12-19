@@ -32,5 +32,5 @@ def list_report_types() -> list[ReportTypeInfo]:
             parameters_schema=ReportParameters.model_json_schema(by_alias=True),
             template_version=get_report_template(report_type).version,
         )
-        for report_type in ReportType
+        for report_type in (ReportType.GRADES, ReportType.ATTENDANCE)
     ]

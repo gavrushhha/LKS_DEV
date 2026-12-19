@@ -70,8 +70,9 @@ async def export_report(
     """Проверить область данных и сформировать небольшой отчёт."""
     try:
         async with asyncio.timeout(30):
-            rows = await service.build(user, request.type, request.params)
-            if len(rows) > 2000:
+            count = await service.estimate(user, request.type, request.params)
+            rows = await service.build(user, request.type, request.params) if count <= 2000 else []
+            if count > 2000 or len(rows) > 2000:
                 sessions = getattr(http.app.state, "db_sessions", None)
                 if sessions is None or not getattr(http.app.state, "report_worker_available", False):
                     raise ApiError(503, "report_async_unavailable", "Фоновая выгрузка пока недоступна")
@@ -175,7 +176,7 @@ async def download_report_job(
     if job.expires_at <= datetime.now(UTC):
         raise ApiError(410, "report_expired", "Срок хранения отчёта истёк")
     parameters = ReportExportRequest.model_validate(job.request)
-    await service.build(user, parameters.type, parameters.params)
+    await service.authorize(user, parameters.type, parameters.params)
     files = getattr(request.app.state, "statement_files", None)
     if files is None:
         raise ApiError(503, "report_files_unavailable", "Хранилище отчётов не настроено")

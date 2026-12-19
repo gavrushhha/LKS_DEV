@@ -26,6 +26,7 @@ from app.services.report_data import ReportDataService, SummaryReportAdapter
 async def test_export_opens_and_contains_rows(format, rows, monkeypatch):
     """Открыть файл с данными и без них, проверить защиту от формул."""
     service = AsyncMock()
+    service.estimate.return_value = 0
     service.build.return_value = rows
     monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: User("1", "user", ("teacher",)))
     monkeypatch.setitem(app.dependency_overrides, get_report_data_service, lambda: service)
@@ -50,6 +51,7 @@ async def test_export_opens_and_contains_rows(format, rows, monkeypatch):
 async def test_denied_source_returns_403(monkeypatch):
     """Вернуть отказ источника до формирования файла."""
     service = AsyncMock()
+    service.estimate.return_value = 0
     service.build.side_effect = ApiError(403, "insufficient_scope", "Нет доступа")
     monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: User("1", "user", ("teacher",)))
     monkeypatch.setitem(app.dependency_overrides, get_report_data_service, lambda: service)
@@ -85,6 +87,7 @@ async def test_other_offering_is_denied_before_data_read(monkeypatch):
 async def test_large_report_returns_explicit_error(monkeypatch):
     """Не формировать синхронно отчёт сверх установленного лимита."""
     service = AsyncMock()
+    service.estimate.return_value = 0
     service.build.return_value = [{}] * 2001
     monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: User("1", "user", ("teacher",)))
     monkeypatch.setitem(app.dependency_overrides, get_report_data_service, lambda: service)
@@ -103,6 +106,7 @@ async def test_large_report_creates_job_when_worker_available(monkeypatch):
     enqueue = AsyncMock(return_value=job)
     monkeypatch.setattr(ReportJobRepository, "enqueue", enqueue)
     service = AsyncMock()
+    service.estimate.return_value = 10000
     service.build.return_value = [{}] * 2001
     session = AsyncMock()
     factory = MagicMock()
@@ -122,3 +126,4 @@ async def test_large_report_creates_job_when_worker_available(monkeypatch):
     assert response.status_code == 202
     assert response.json()["job_id"] == str(job.id)
     enqueue.assert_awaited_once()
+    service.build.assert_not_awaited()

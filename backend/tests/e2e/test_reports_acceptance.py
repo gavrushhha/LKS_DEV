@@ -31,6 +31,7 @@ async def test_sync_api_returns_readable_report(report_type, format, monkeypatch
     """Получить и открыть отчёт через HTTP для двух источников и форматов."""
     user = User(str(uuid4()), "teacher", ("teacher",))
     data = AsyncMock()
+    data.estimate.return_value = 0
     data.build.return_value = [{"student": "Иван", "avg": 4, "brs_points": 80, "absences": 2, "lates": 1}]
     monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: user)
     monkeypatch.setitem(app.dependency_overrides, get_report_data_service, lambda: data)
@@ -55,6 +56,7 @@ async def test_async_api_worker_status_and_download(tmp_path, monkeypatch):
         request=request, file_key=None, expires_at=None, error_code=None,
     )
     data, identity = AsyncMock(), AsyncMock()
+    data.estimate.return_value = 2001
     data.build.return_value = [{"student": "Иван", "avg": 4, "brs_points": 80}] * 2001
     identity.resolve.return_value = user
     queue = AsyncMock()
@@ -94,6 +96,7 @@ async def test_workload_source_and_forbidden_offering_are_not_hidden(monkeypatch
     """Неподключённая нагрузка и отказ в доступе не выглядят как успех."""
     user = User(str(uuid4()), "teacher", ("teacher",))
     data = AsyncMock()
+    data.estimate.return_value = 0
     monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: user)
     monkeypatch.setitem(app.dependency_overrides, get_report_data_service, lambda: data)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:

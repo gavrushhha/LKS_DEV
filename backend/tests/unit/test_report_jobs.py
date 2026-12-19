@@ -135,8 +135,32 @@ async def test_download_checks_expiry_and_rechecks_data_access(expired, expected
         response = await client.get(f"/api/v1/reports/jobs/{job_id}/download")
     assert response.status_code == expected
     if expired:
-        service.build.assert_not_awaited()
+        service.authorize.assert_not_awaited()
         files.get.assert_not_awaited()
     else:
-        service.build.assert_awaited_once()
+        service.authorize.assert_awaited_once()
+        service.build.assert_not_awaited()
         files.get.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_download_denies_revoked_access_without_reading_file(monkeypatch):
+    """После отзыва прав файл не читается и сводка не пересчитывается."""
+    owner = uuid4()
+    session, service, files = AsyncMock(), AsyncMock(), AsyncMock()
+    session.scalar.return_value = SimpleNamespace(
+        status="done", file_key="reports/test.xlsx", expires_at=datetime.now(UTC) + timedelta(minutes=5),
+        request={"type": "grades", "params": {"offering_id": str(uuid4())}, "format": "xlsx"},
+    )
+    service.authorize.side_effect = ApiError(403, "insufficient_scope", "Нет доступа")
+    monkeypatch.setitem(
+        app.dependency_overrides, get_current_user, lambda: User(str(owner), "t", ("teacher",))
+    )
+    monkeypatch.setitem(app.dependency_overrides, get_lks_session, lambda: session)
+    monkeypatch.setitem(app.dependency_overrides, get_report_data_service, lambda: service)
+    monkeypatch.setattr(app.state, "statement_files", files, raising=False)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get(f"/api/v1/reports/jobs/{uuid4()}/download")
+    assert response.status_code == 403
+    service.build.assert_not_awaited()
+    files.get.assert_not_awaited()
