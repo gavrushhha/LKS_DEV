@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ApiError
@@ -26,9 +27,16 @@ class CurriculumSyncResult:
 async def sync_curriculum_plan(
     session: AsyncSession, source: CurriculumSource, student_id: UUID, year: int
 ) -> CurriculumSyncResult:
-    """Сохранить подтверждённый снимок или использовать существующую локальную версию."""
+    """Сверить и сохранить план под транзакционной блокировкой периода."""
+    if session.get_bind().dialect.name == "postgresql":
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:target, 0))"),
+            {"target": f"lks.curriculum:{student_id}:{year}"},
+        )
     try:
         snapshot = await source.read_curriculum(student_id, year)
+        if snapshot is not None and (snapshot.student_id, snapshot.year) != (student_id, year):
+            raise CurriculumSourceUnavailable("Снимок источника относится к другому студенту или году")
     except CurriculumSourceUnavailable as exc:
         plan_id = await find_plan_id(session, student_id, year)
         if plan_id is None:

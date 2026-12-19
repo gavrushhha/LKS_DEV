@@ -363,6 +363,84 @@ async def test_concurrent_imports(sessions, snapshot) -> None:
         assert conflict.value.code == "curriculum_snapshot_conflict"
 
 
+async def test_sync_serializes_source_reads_before_first_plan_exists(sessions, snapshot) -> None:
+    """Удержать второй синк до фиксации первого снимка, включая пустой кэш."""
+    first_read_started = asyncio.Event()
+    release_first_read = asyncio.Event()
+    first_written = asyncio.Event()
+    release_first_commit = asyncio.Event()
+    second_read_started = asyncio.Event()
+    second_pid = asyncio.get_running_loop().create_future()
+    newer = snapshot.model_copy(
+        update={
+            "source_revision": "newer",
+            "source_updated_at": datetime.now(UTC),
+            "max_hours": snapshot.max_hours + 1,
+        }
+    )
+
+    async def read_first(student_id, year):
+        first_read_started.set()
+        await release_first_read.wait()
+        return snapshot
+
+    async def read_second(student_id, year):
+        second_read_started.set()
+        return newer
+
+    async def synchronize_first():
+        async with sessions.begin() as session:
+            result = await sync_curriculum_plan(
+                session,
+                SimpleNamespace(read_curriculum=read_first, kind="view"),
+                snapshot.student_id,
+                snapshot.year,
+            )
+            first_written.set()
+            await release_first_commit.wait()
+            return result
+
+    async def synchronize_second():
+        async with sessions.begin() as session:
+            second_pid.set_result(await session.scalar(text("SELECT pg_backend_pid()")))
+            return await sync_curriculum_plan(
+                session,
+                SimpleNamespace(read_curriculum=read_second, kind="view"),
+                snapshot.student_id,
+                snapshot.year,
+            )
+
+    async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+        first_task = tasks.create_task(synchronize_first())
+        await first_read_started.wait()
+        second_task = tasks.create_task(synchronize_second())
+        waiter = await second_pid
+        async with sessions() as observer:
+            while not await observer.scalar(  # noqa: ASYNC110
+                text(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks "
+                    "WHERE pid=:pid AND locktype='advisory' AND NOT granted)"
+                ),
+                {"pid": waiter},
+            ):
+                await asyncio.sleep(0.02)
+        assert not second_read_started.is_set()
+        release_first_read.set()
+        await first_written.wait()
+        assert not second_read_started.is_set()
+        release_first_commit.set()
+
+    first, second = first_task.result(), second_task.result()
+    assert first.plan_id == second.plan_id and first.status == second.status == "current"
+    async with sessions.begin() as session:
+        plan = await session.get(IndividualPlan, first.plan_id)
+        assert plan.source_revision == "newer"
+        assert await _events(session, plan.id) == {
+            "curriculum.plan.imported": 1,
+            "curriculum.plan.refreshed": 1,
+        }
+
+
 async def test_import_reads_configured_public_catalog(sessions, snapshot, monkeypatch) -> None:
     """Принять дисциплину из public и отклонить отсутствующую в выбранном справочнике."""
     public_id = str(uuid4().int % 10**17)
