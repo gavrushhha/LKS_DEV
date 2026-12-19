@@ -80,9 +80,9 @@ PERIODS = """
     LEFT JOIN public.term_t AS period ON period.id = workplan.term_id
     LEFT JOIN LATERAL (
         SELECT bool_or(
-            NOT (expected_base.owner_id = workplan.parent_id OR
-                 COALESCE(expected_base.owner_id = $3::bigint, false))
-            OR expected_base.id IS NULL
+            (expected_base.owner_id = workplan.parent_id OR
+             COALESCE(expected_base.owner_id = $3::bigint, false)) IS NOT TRUE
+            OR part.registryelement_id IS NULL
             OR part.registryelement_id IS DISTINCT FROM expected_item.registryelement_id
             OR effective_rows.n <> 1
         ) IS TRUE AS has_unmatched,
@@ -106,6 +106,8 @@ PERIODS = """
         ) AS effective_rows ON TRUE
         WHERE actual.workplan_id = link.workplan_id
           AND (kind.code_p = 'eppRegistryDiscipline' OR kind.code_p LIKE 'eppRegistryDiscipline.%'
+               OR (actual_item.id IS NOT NULL AND
+                   (expected_base.id IS NULL OR part.registryelement_id IS NULL))
                OR kind.code_p = 'eppRegistryPractice' OR kind.code_p LIKE 'eppRegistryPractice.%'
                OR kind.code_p = 'eppRegistryAttestation' OR kind.code_p LIKE 'eppRegistryAttestation.%'
                OR kind.code_p IN ('10', '27')

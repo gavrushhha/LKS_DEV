@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 
 import asyncpg
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -401,28 +401,41 @@ async def test_cli_refuses_unmatched_workplan_discipline(two_databases, tmp_path
     rules_file = tmp_path / "curriculum-rules.json"
     rules_file.write_text(json.dumps(rules), encoding="utf-8")
     await source.execute("UPDATE epp_wprow_t SET sourcerow_id = NULL WHERE id=$1", base)
-    refused = await _invoke(student, rules_file, source_url, target_url)
-    assert refused.returncode == 1 and "curriculum_source_unavailable" in refused.stderr
-    async with sessions.begin() as session:
-        assert (
-            await session.scalar(select(IndividualPlan.id).where(IndividualPlan.student_id == student))
-            is None
-        )
+    imported = (
+        select(func.count())
+        .select_from(OutboxEvent)
+        .where(OutboxEvent.event_type == "curriculum.plan.imported")
+    )
+    for part in (base, base + 7):
+        await source.execute("UPDATE epp_wprow_regel_t SET registryelementpart_id=$1 WHERE id=$2", part, base)
+        async with sessions.begin() as session:
+            before_count = await session.scalar(imported)
+        refused = await _invoke(student, rules_file, source_url, target_url)
+        assert refused.returncode == 1 and "curriculum_source_unavailable" in refused.stderr
+        async with sessions.begin() as session:
+            assert (
+                await session.scalar(select(IndividualPlan.id).where(IndividualPlan.student_id == student))
+                is None
+            )
+            assert await session.scalar(imported) == before_count
 
     await source.execute("UPDATE epp_wprow_t SET sourcerow_id = $1 WHERE id=$1", base)
+    await source.execute("UPDATE epp_wprow_regel_t SET registryelementpart_id=$1 WHERE id=$1", base)
     synced = await _invoke(student, rules_file, source_url, target_url)
     assert synced.returncode == 0 and synced.stdout.strip() == "current"
-    before, _, _, _ = await _read_target(sessions, student)
+    before, before_item, _, _ = await _read_target(sessions, student)
 
     foreign_id = base + 6
     await source.execute("INSERT INTO epp_epvrow_base_t VALUES ($1, $2, $1, false)", foreign_id, str(uuid4()))
     await source.execute("INSERT INTO epp_epvrow_regel_t VALUES ($1, $2, $2)", foreign_id, base)
-    for wrong_source in (foreign_id, None):
+    for wrong_source, part in ((foreign_id, base), (None, base), (None, base + 7)):
         await source.execute("UPDATE epp_wprow_t SET sourcerow_id=$1 WHERE id=$2", wrong_source, base)
+        await source.execute("UPDATE epp_wprow_regel_t SET registryelementpart_id=$1 WHERE id=$2", part, base)
         cached = await _invoke(student, rules_file, source_url, target_url)
         assert cached.returncode == 0 and cached.stdout.strip().splitlines()[-1] == "cached"
-        after, _, _, count = await _read_target(sessions, student)
+        after, after_item, events, count = await _read_target(sessions, student)
         assert after.id == before.id and after.source_revision == before.source_revision and count == 1
+        assert after_item.id == before_item.id and events == {"curriculum.plan.imported"}
 
 
 async def test_cli_requires_matching_effective_term(two_databases, tmp_path) -> None:
