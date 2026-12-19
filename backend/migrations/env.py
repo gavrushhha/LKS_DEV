@@ -55,6 +55,7 @@ def include_name(name, type_, parent_names):  # type: ignore[no-untyped-def]
             "plan_item",
             "elective_choice",
             "trajectory_assignment",
+            "trajectory_transition",
             "topic_progress",
             "thesis_work",
             "thesis_version",

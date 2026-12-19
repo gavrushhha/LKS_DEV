@@ -1,4 +1,4 @@
-"""Локальные снимки учебных планов, выборы, назначения и прогресс."""
+"""Локальные учебные планы, выборы, назначения и прогресс."""
 
 from datetime import datetime
 from decimal import Decimal
@@ -16,6 +16,7 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
     Uuid,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -24,28 +25,43 @@ from app.models.base import Base
 
 
 class IndividualPlan(Base):
-    """Индивидуальный план студента на период с зафиксированной версией источника."""
+    """Индивидуальный план студента на учебный год из подтверждённого источника."""
 
     __tablename__ = "individual_plan"
     __table_args__ = (
-        UniqueConstraint("student_id", "period_id", name="uq_individual_plan_student_period"),
-        CheckConstraint(
-            "status IN ('draft', 'submitted', 'approved', 'returned')", name="ck_individual_plan_status"
+        Index(
+            "uq_individual_plan_active_student_year",
+            "student_id",
+            "year",
+            unique=True,
+            postgresql_where=text("retired_at IS NULL"),
+            sqlite_where=text("retired_at IS NULL"),
         ),
+        UniqueConstraint("id", "student_id", name="uq_individual_plan_id_student"),
+        CheckConstraint("year BETWEEN 1900 AND 9999", name="ck_individual_plan_year"),
         CheckConstraint("max_hours >= 0 AND max_credits >= 0", name="ck_individual_plan_limits"),
+        CheckConstraint(
+            "(electives_open_at IS NULL AND electives_close_at IS NULL) OR "
+            "(electives_open_at IS NOT NULL AND electives_close_at IS NOT NULL "
+            "AND electives_open_at < electives_close_at)",
+            name="ck_individual_plan_elective_window",
+        ),
         {"schema": "app"},
     )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     student_id: Mapped[UUID] = mapped_column(Uuid)
-    period_id: Mapped[UUID] = mapped_column(Uuid)
+    program_id: Mapped[UUID] = mapped_column(Uuid)
+    year: Mapped[int] = mapped_column(Integer)
     source_plan_id: Mapped[str] = mapped_column(String(128))
     source_revision: Mapped[str] = mapped_column(String(128))
+    source_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     max_hours: Mapped[int] = mapped_column(Integer)
     max_credits: Mapped[Decimal] = mapped_column(Numeric(8, 2))
     elective_rules: Mapped[dict[str, dict[str, int]]] = mapped_column(JSONB().with_variant(JSON(), "sqlite"))
-    status: Mapped[str] = mapped_column(String(16), default="draft", server_default="draft")
-    review_comment: Mapped[str | None] = mapped_column(String(1000))
+    electives_open_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    electives_close_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
@@ -63,12 +79,13 @@ class PlanItem(Base):
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     plan_id: Mapped[UUID] = mapped_column(ForeignKey("app.individual_plan.id"))
     source_item_id: Mapped[str] = mapped_column(String(128))
-    discipline_id: Mapped[UUID] = mapped_column(Uuid)
+    discipline_id: Mapped[str] = mapped_column(ForeignKey("education.schedule_discipline.source_id"))
     title: Mapped[str] = mapped_column(String(500))
     hours: Mapped[int] = mapped_column(Integer)
     credits: Mapped[Decimal] = mapped_column(Numeric(8, 2))
     elective_group: Mapped[str | None] = mapped_column(String(128))
     topics: Mapped[dict[str, str]] = mapped_column(JSONB().with_variant(JSON(), "sqlite"))
+    earned: Mapped[bool | None]
     offering_id: Mapped[UUID | None] = mapped_column(ForeignKey("education.offering.id"))
 
 
@@ -86,38 +103,59 @@ class ElectiveChoice(Base):
 
 
 class TrajectoryAssignment(Base):
-    """Назначение студенту тем из элемента согласованного учебного плана."""
+    """Назначение преподавателя для студента и элемента его учебного плана."""
 
     __tablename__ = "trajectory_assignment"
     __table_args__ = (
         ForeignKeyConstraint(["plan_id", "plan_item_id"], ["app.plan_item.plan_id", "app.plan_item.id"]),
-        UniqueConstraint("plan_id", "plan_item_id", name="uq_trajectory_assignment_item"),
-        CheckConstraint(
-            "status IN ('assigned', 'in_progress', 'completed')", name="ck_trajectory_assignment_status"
+        ForeignKeyConstraint(
+            ["plan_id", "student_id"],
+            ["app.individual_plan.id", "app.individual_plan.student_id"],
         ),
-        Index("ix_trajectory_assignment_assigned_by", "assigned_by"),
+        CheckConstraint(
+            "status IN ('draft', 'proposed', 'accepted', 'rejected', 'active', 'closed')",
+            name="ck_trajectory_assignment_status",
+        ),
+        Index("ix_trajectory_assignment_teacher_student", "teacher_id", "student_id"),
+        Index("ix_trajectory_assignment_plan", "plan_id"),
         {"schema": "app"},
     )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     plan_id: Mapped[UUID] = mapped_column(Uuid)
     plan_item_id: Mapped[UUID] = mapped_column(Uuid)
-    assigned_by: Mapped[UUID] = mapped_column(Uuid)
-    assigned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    status: Mapped[str] = mapped_column(String(16), default="assigned", server_default="assigned")
+    student_id: Mapped[UUID] = mapped_column(Uuid)
+    teacher_id: Mapped[UUID] = mapped_column(Uuid)
+    kind: Mapped[str] = mapped_column(String(64))
+    payload: Mapped[dict[str, object]] = mapped_column(JSONB().with_variant(JSON(), "sqlite"))
+    status: Mapped[str] = mapped_column(String(16), default="draft", server_default="draft")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class TopicProgress(Base):
-    """Текущее состояние темы закреплённого назначения."""
+    """Отметка студента о выполнении темы выбранного элемента плана."""
 
     __tablename__ = "topic_progress"
+    __table_args__ = {"schema": "app"}
+
+    plan_item_id: Mapped[UUID] = mapped_column(ForeignKey("app.plan_item.id"), primary_key=True)
+    topic_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    done_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class TrajectoryTransition(Base):
+    """Неизменяемая история решений по назначению."""
+
+    __tablename__ = "trajectory_transition"
     __table_args__ = (
-        CheckConstraint("status IN ('pending', 'in_progress', 'completed')", name="ck_topic_progress_status"),
+        CheckConstraint("sequence > 0", name="ck_trajectory_transition_sequence"),
         {"schema": "app"},
     )
 
     assignment_id: Mapped[UUID] = mapped_column(ForeignKey("app.trajectory_assignment.id"), primary_key=True)
-    topic_id: Mapped[str] = mapped_column(String(128), primary_key=True)
-    status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
-    updated_by: Mapped[UUID] = mapped_column(Uuid)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    sequence: Mapped[int] = mapped_column(Integer, primary_key=True)
+    actor_id: Mapped[UUID] = mapped_column(Uuid)
+    from_status: Mapped[str | None] = mapped_column(String(16))
+    to_status: Mapped[str] = mapped_column(String(16))
+    comment: Mapped[str | None] = mapped_column(String(1000))
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
