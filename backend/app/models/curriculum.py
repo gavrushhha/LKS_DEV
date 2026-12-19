@@ -79,7 +79,7 @@ class PlanItem(Base):
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     plan_id: Mapped[UUID] = mapped_column(ForeignKey("app.individual_plan.id"))
     source_item_id: Mapped[str] = mapped_column(String(128))
-    discipline_id: Mapped[str] = mapped_column(ForeignKey("education.schedule_discipline.source_id"))
+    discipline_id: Mapped[str] = mapped_column(String(64))
     title: Mapped[str] = mapped_column(String(500))
     hours: Mapped[int] = mapped_column(Integer)
     credits: Mapped[Decimal] = mapped_column(Numeric(8, 2))

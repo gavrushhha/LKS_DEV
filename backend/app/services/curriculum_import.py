@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.errors import ApiError
 from app.events.outbox import publish
 from app.events.types import CURRICULUM_PLAN_IMPORTED, CURRICULUM_PLAN_REFRESHED
@@ -15,13 +16,15 @@ from app.models.curriculum import IndividualPlan, PlanItem, TopicProgress, Traje
 from app.models.journal import Offering
 from app.models.schedule_dictionary import ScheduleDiscipline
 from app.repositories.curriculum import plan_items, selected_item_ids
+from app.repositories.dictionary_read import dictionary_model
 from app.schemas.curriculum import CurriculumItemSnapshot, CurriculumSnapshot
 
 
 async def _check_catalog(session: AsyncSession, snapshot: CurriculumSnapshot) -> None:
     discipline_ids = {item.discipline_id for item in snapshot.items}
+    discipline = dictionary_model(ScheduleDiscipline, settings.dictionary_db_schema)
     disciplines = await session.scalars(
-        select(ScheduleDiscipline.source_id).where(ScheduleDiscipline.source_id.in_(discipline_ids))
+        select(discipline.source_id).where(discipline.source_id.in_(discipline_ids))
     )
     if set(disciplines) != discipline_ids:
         raise ApiError(422, "invalid_curriculum_discipline", "Дисциплина отсутствует в локальном справочнике")

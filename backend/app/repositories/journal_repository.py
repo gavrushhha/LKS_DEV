@@ -2,13 +2,10 @@
 
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from functools import cache
-from typing import cast as type_cast
 from uuid import UUID, uuid4
 
-from sqlalchemy import ColumnElement, MetaData, String, Table, and_, cast, func, or_, select, true
+from sqlalchemy import ColumnElement, String, and_, cast, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession, AsyncSessionTransaction
-from sqlalchemy.orm import aliased
 
 from app.core.config import settings
 from app.core.deps import User
@@ -26,7 +23,6 @@ from app.events.gradebook import mark_gradebook_updated
 from app.events.outbox import publish
 from app.events.types import GRADE_CREATED, GRADE_UPDATED, LESSON_CREATED
 from app.integrations.access import AccessClient
-from app.models.base import Base
 from app.models.grading_scale import GradingScale
 from app.models.journal import (
     AuditRecord,
@@ -37,7 +33,7 @@ from app.models.journal import (
 )
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleTeacher
 from app.repositories.bulk_idempotency import reserve_bulk_request
-from app.repositories.dictionary_read import dictionary_ids_by_guid
+from app.repositories.dictionary_read import dictionary_ids_by_guid, dictionary_model
 from app.repositories.grading_rules import GradingRuleRepository
 from app.repositories.journal_audit import snapshot_grade
 from app.repositories.statement_state import (
@@ -98,14 +94,6 @@ class LessonForUpdate:
     statement_status: str | None = None
 
 
-@cache
-def _dictionary_model[Model: Base](model: type[Model], schema: str) -> type[Model]:
-    if schema == "education":
-        return model
-    table = type_cast(Table, model.__table__).to_metadata(MetaData(), schema=schema)
-    return aliased(model, table, adapt_on_names=True)
-
-
 def _ref(record_id: UUID | str, name: str | None) -> Ref:
     identifier = str(record_id)
     return Ref(id=identifier, name=(name or "").strip() or identifier)
@@ -134,9 +122,9 @@ class JournalRepository:
         if not scope.unrestricted and scope.teacher_id is None and not scope.group_ids:
             return [], 0
 
-        group_model = _dictionary_model(ScheduleGroup, settings.dictionary_db_schema)
-        discipline_model = _dictionary_model(ScheduleDiscipline, settings.dictionary_db_schema)
-        teacher_model = _dictionary_model(ScheduleTeacher, settings.dictionary_db_schema)
+        group_model = dictionary_model(ScheduleGroup, settings.dictionary_db_schema)
+        discipline_model = dictionary_model(ScheduleDiscipline, settings.dictionary_db_schema)
+        teacher_model = dictionary_model(ScheduleTeacher, settings.dictionary_db_schema)
         disciplines = dictionary_ids_by_guid(discipline_model.source_id, discipline_model.source_guid)
         teachers = dictionary_ids_by_guid(teacher_model.source_id, teacher_model.role_guid)
         discipline_guid = func.replace(cast(Offering.curriculum_unit_id, String), "-", "")

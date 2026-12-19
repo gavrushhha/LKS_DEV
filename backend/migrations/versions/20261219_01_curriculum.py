@@ -54,12 +54,7 @@ def upgrade() -> None:
         sa.Column("id", sa.Uuid(), primary_key=True),
         sa.Column("plan_id", sa.Uuid(), sa.ForeignKey("app.individual_plan.id"), nullable=False),
         sa.Column("source_item_id", sa.String(128), nullable=False),
-        sa.Column(
-            "discipline_id",
-            sa.String(64),
-            sa.ForeignKey("education.schedule_discipline.source_id"),
-            nullable=False,
-        ),
+        sa.Column("discipline_id", sa.String(64), nullable=False),
         sa.Column("title", sa.String(500), nullable=False),
         sa.Column("hours", sa.Integer(), nullable=False),
         sa.Column("credits", sa.Numeric(8, 2), nullable=False),

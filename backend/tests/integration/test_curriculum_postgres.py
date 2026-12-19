@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from pydantic import SecretStr
-from sqlalchemy import select, text
+from sqlalchemy import insert, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.config import settings
@@ -361,6 +361,51 @@ async def test_concurrent_imports(sessions, snapshot) -> None:
         with pytest.raises(ApiError) as conflict:
             await import_confirmed_plan(session, other_program)
         assert conflict.value.code == "curriculum_snapshot_conflict"
+
+
+async def test_import_reads_configured_public_catalog(sessions, snapshot, monkeypatch) -> None:
+    """Принять дисциплину из public и отклонить отсутствующую в выбранном справочнике."""
+    public_id = str(uuid4().int % 10**17)
+    async with sessions.begin() as session:
+        await session.execute(
+            text(
+                "CREATE TABLE IF NOT EXISTS public.schedule_discipline "
+                "(LIKE education.schedule_discipline INCLUDING ALL)"
+            )
+        )
+        await session.execute(
+            insert(ScheduleDiscipline).values(source_id=public_id, title="Публичный справочник"),
+            execution_options={"schema_translate_map": {"education": "public"}},
+        )
+    public_snapshot = snapshot.model_copy(deep=True)
+    for item in public_snapshot.items:
+        item.discipline_id = public_id
+
+    monkeypatch.setattr(settings, "dictionary_db_schema", "education")
+    async with sessions.begin() as session:
+        with pytest.raises(ApiError) as wrong_schema:
+            await import_confirmed_plan(session, public_snapshot)
+        assert wrong_schema.value.code == "invalid_curriculum_discipline"
+
+    monkeypatch.setattr(settings, "dictionary_db_schema", "public")
+    plan_id, _ = await _plan(sessions, public_snapshot)
+    async with sessions.begin() as session:
+        plan = await get_plan(session, plan_id)
+        assert {item.discipline_id for item in plan.items} == {public_id}
+        education_snapshot = snapshot.model_copy(update={"student_id": uuid4()})
+        with pytest.raises(ApiError) as unknown:
+            await import_confirmed_plan(session, education_snapshot)
+        assert unknown.value.code == "invalid_curriculum_discipline"
+        changed = snapshot.model_copy(
+            update={
+                "source_revision": "invalid-new-revision",
+                "source_updated_at": datetime.now(UTC),
+            }
+        )
+        with pytest.raises(ApiError) as bad_update:
+            await import_confirmed_plan(session, changed)
+        assert bad_update.value.code == "invalid_curriculum_discipline"
+        assert await get_plan(session, plan_id) == plan
 
 
 async def test_new_source_revision_preserves_choices_and_marks(sessions, snapshot) -> None:
