@@ -5834,6 +5834,635 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/curriculum/me:
+    get:
+      tags:
+      - curriculum
+      summary: Получить свой индивидуальный учебный план
+      description: Получить активный ИУП текущего студента за учебный год.
+      operationId: read_plan_api_v1_curriculum_me_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: year
+        in: query
+        required: true
+        schema:
+          type: integer
+          maximum: 9999
+          minimum: 1900
+          title: Year
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IndividualPlanView'
+        '400':
+          description: Некорректный запрос или превышение лимита
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: План, элемент или тема не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/curriculum/me/{plan_id}/summary:
+    get:
+      tags:
+      - curriculum
+      summary: Получить сводку нагрузки своего плана
+      description: Рассчитать сводку часов и зачётных единиц собственного плана.
+      operationId: read_plan_summary_api_v1_curriculum_me__plan_id__summary_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: plan_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Plan Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlanWorkload'
+        '400':
+          description: Некорректный запрос или превышение лимита
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: План, элемент или тема не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/curriculum/me/{plan_id}/electives/{item_id}/choose:
+    post:
+      tags:
+      - curriculum
+      summary: Выбрать электив
+      description: Записать студента на электив своего плана.
+      operationId: choose_elective_api_v1_curriculum_me__plan_id__electives__item_id__choose_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: plan_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Plan Id
+      - name: item_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Item Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IndividualPlanView'
+        '400':
+          description: Некорректный запрос или превышение лимита
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: План, элемент или тема не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Окно записи на элективы закрыто
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/curriculum/me/{plan_id}/electives/{item_id}/cancel:
+    post:
+      tags:
+      - curriculum
+      summary: Отменить выбор электива
+      description: Отменить запись студента на электив своего плана.
+      operationId: cancel_elective_api_v1_curriculum_me__plan_id__electives__item_id__cancel_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: plan_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Plan Id
+      - name: item_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Item Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IndividualPlanView'
+        '400':
+          description: Некорректный запрос или превышение лимита
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: План, элемент или тема не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Окно записи на элективы закрыто
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/curriculum/me/{plan_id}/items/{item_id}/topics/complete:
+    post:
+      tags:
+      - curriculum
+      summary: Отметить выполнение темы
+      description: Сохранить отметку о выполнении темы в своём плане.
+      operationId: mark_topic_complete_api_v1_curriculum_me__plan_id__items__item_id__topics_complete_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: plan_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Plan Id
+      - name: item_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Item Id
+      - name: topic_id
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: ^[^\x00\s](?:[^\x00]*[^\x00\s])?$
+          title: Topic Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TopicProgressView'
+        '400':
+          description: Некорректный запрос или превышение лимита
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: План, элемент или тема не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Электив не включён в план
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/trajectories/assignments:
+    post:
+      tags:
+      - trajectories
+      summary: Создать черновик назначения
+      description: Создать назначение преподавателя в его учебной области.
+      operationId: create_assignment_api_v1_trajectories_assignments_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTrajectory'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrajectoryView'
+        '400':
+          description: Некорректные данные
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Активный план или элемент не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Элемент не включён в ИУП
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
+  /api/v1/trajectories/assignments/{assignment_id}/propose:
+    post:
+      tags:
+      - trajectories
+      summary: Предложить траекторию студенту
+      description: Отправить собственный черновик траектории студенту на согласование.
+      operationId: propose_assignment_api_v1_trajectories_assignments__assignment_id__propose_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: assignment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Assignment Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrajectoryView'
+        '400':
+          description: Некорректные данные
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Активный план или элемент не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Недопустимый переход или элемент не включён в ИУП
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/trajectories/assignments/{assignment_id}/accept:
+    post:
+      tags:
+      - trajectories
+      summary: Принять предложение
+      description: Принять адресованное студенту предложение.
+      operationId: accept_assignment_api_v1_trajectories_assignments__assignment_id__accept_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: assignment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Assignment Id
+      requestBody:
+        content:
+          application/json:
+            schema:
+              anyOf:
+              - $ref: '#/components/schemas/RespondTrajectory'
+              - type: 'null'
+              title: Decision
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrajectoryView'
+        '400':
+          description: Некорректные данные
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Активный план или элемент не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Недопустимый переход или элемент не включён в ИУП
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/trajectories/assignments/{assignment_id}/reject:
+    post:
+      tags:
+      - trajectories
+      summary: Отклонить предложение
+      description: Отклонить адресованное студенту предложение.
+      operationId: reject_assignment_api_v1_trajectories_assignments__assignment_id__reject_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: assignment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Assignment Id
+      requestBody:
+        content:
+          application/json:
+            schema:
+              anyOf:
+              - $ref: '#/components/schemas/RespondTrajectory'
+              - type: 'null'
+              title: Decision
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrajectoryView'
+        '400':
+          description: Некорректные данные
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Активный план или элемент не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Недопустимый переход или элемент не включён в ИУП
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/trajectories/assignments/{assignment_id}/progress:
+    get:
+      tags:
+      - trajectories
+      summary: Получить прогресс назначения
+      description: Получить прогресс в области назначения и отдельно разрешённой области
+        зачётки.
+      operationId: read_progress_api_v1_trajectories_assignments__assignment_id__progress_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: assignment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Assignment Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrajectoryProgressView'
+        '400':
+          description: Некорректные данные
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Активный план или элемент не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
 components:
   securitySchemes:
     statementFileToken:
@@ -5908,6 +6537,398 @@ components:
           schema: {$ref: "#/components/schemas/Problem"}
 
   schemas:
+    CreateTrajectory:
+      properties:
+        plan_id:
+          type: string
+          format: uuid
+          title: Plan Id
+        item_id:
+          type: string
+          format: uuid
+          title: Item Id
+        kind:
+          type: string
+          maxLength: 64
+          minLength: 1
+          pattern: ^[^\x00\s](?:[^\x00]*[^\x00\s])?$
+          title: Kind
+        payload:
+          additionalProperties:
+            $ref: '#/components/schemas/JsonValue'
+          type: object
+          title: Payload
+      additionalProperties: false
+      type: object
+      required:
+      - plan_id
+      - item_id
+      - kind
+      title: CreateTrajectory
+      description: Запрос создать назначение для элемента учебного плана.
+    ElectiveRule:
+      properties:
+        minimum:
+          type: integer
+          minimum: 0.0
+          title: Minimum
+        maximum:
+          type: integer
+          minimum: 1.0
+          title: Maximum
+      additionalProperties: false
+      type: object
+      required:
+      - minimum
+      - maximum
+      title: ElectiveRule
+      description: Границы выбора элементов одной группы элективов.
+    IndividualPlanView:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        student_id:
+          type: string
+          format: uuid
+          title: Student Id
+        program_id:
+          type: string
+          format: uuid
+          title: Program Id
+        year:
+          type: integer
+          title: Year
+        max_hours:
+          type: integer
+          title: Max Hours
+        max_credits:
+          type: string
+          title: Max Credits
+        electives_open_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Electives Open At
+        electives_close_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Electives Close At
+        workload:
+          $ref: '#/components/schemas/PlanWorkload'
+        elective_rules:
+          additionalProperties:
+            $ref: '#/components/schemas/ElectiveRule'
+          type: object
+          title: Elective Rules
+        items:
+          items:
+            $ref: '#/components/schemas/PlanItemView'
+          type: array
+          title: Items
+      type: object
+      required:
+      - id
+      - student_id
+      - program_id
+      - year
+      - max_hours
+      - max_credits
+      - electives_open_at
+      - electives_close_at
+      - workload
+      - elective_rules
+      - items
+      title: IndividualPlanView
+      description: Проекция индивидуального плана с нагрузкой и окном записи.
+    JsonValue: {}
+    PlanItemView:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        discipline_id:
+          type: string
+          title: Discipline Id
+        title:
+          type: string
+          title: Title
+        hours:
+          type: integer
+          title: Hours
+        credits:
+          type: string
+          title: Credits
+        elective_group:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Elective Group
+        topics:
+          items:
+            $ref: '#/components/schemas/TopicProgressView'
+          type: array
+          title: Topics
+        offering_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Offering Id
+        included:
+          type: boolean
+          title: Included
+        earned:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Earned
+        trajectory_ids:
+          items:
+            type: string
+            format: uuid
+          type: array
+          title: Trajectory Ids
+        trajectory_proposals:
+          items:
+            $ref: '#/components/schemas/TrajectoryProposalView'
+          type: array
+          title: Trajectory Proposals
+      type: object
+      required:
+      - id
+      - discipline_id
+      - title
+      - hours
+      - credits
+      - elective_group
+      - topics
+      - offering_id
+      - included
+      - earned
+      - trajectory_ids
+      - trajectory_proposals
+      title: PlanItemView
+      description: Строка ИУП с включением, темами и согласованными траекториями.
+    PlanWorkload:
+      properties:
+        planned_hours:
+          type: integer
+          title: Planned Hours
+        planned_credits:
+          type: string
+          title: Planned Credits
+        earned_hours:
+          type: integer
+          title: Earned Hours
+        earned_credits:
+          type: string
+          title: Earned Credits
+        earned_complete:
+          type: boolean
+          title: Earned Complete
+      type: object
+      required:
+      - planned_hours
+      - planned_credits
+      - earned_hours
+      - earned_credits
+      - earned_complete
+      title: PlanWorkload
+      description: Плановая и подтверждённая заработанная нагрузка.
+    RespondTrajectory:
+      properties:
+        comment:
+          anyOf:
+          - type: string
+            maxLength: 1000
+            minLength: 1
+            pattern: ^[^\x00]+$
+          - type: 'null'
+          title: Comment
+      additionalProperties: false
+      type: object
+      title: RespondTrajectory
+      description: Комментарий к решению студента по предложению.
+    TopicProgressView:
+      properties:
+        topic_id:
+          type: string
+          title: Topic Id
+        title:
+          type: string
+          title: Title
+        done_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Done At
+      type: object
+      required:
+      - topic_id
+      - title
+      - done_at
+      title: TopicProgressView
+      description: Название темы и время её выполнения.
+    TrajectoryHistoryView:
+      properties:
+        sequence:
+          type: integer
+          title: Sequence
+        actor_id:
+          type: string
+          format: uuid
+          title: Actor Id
+        from_status:
+          anyOf:
+          - type: string
+            enum:
+            - draft
+            - proposed
+            - accepted
+            - rejected
+            - active
+            - closed
+          - type: 'null'
+          title: From Status
+        to_status:
+          type: string
+          enum:
+          - draft
+          - proposed
+          - accepted
+          - rejected
+          - active
+          - closed
+          title: To Status
+        comment:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Comment
+        occurred_at:
+          type: string
+          format: date-time
+          title: Occurred At
+      type: object
+      required:
+      - sequence
+      - actor_id
+      - from_status
+      - to_status
+      - comment
+      - occurred_at
+      title: TrajectoryHistoryView
+      description: Запись истории принятия решения по траектории.
+    TrajectoryProgressView:
+      properties:
+        assignment:
+          $ref: '#/components/schemas/TrajectoryView'
+        topics:
+          items:
+            $ref: '#/components/schemas/TopicProgressView'
+          type: array
+          title: Topics
+        gradebook:
+          anyOf:
+          - $ref: '#/components/schemas/GradebookOfferingProgress'
+          - type: 'null'
+      type: object
+      required:
+      - assignment
+      - topics
+      title: TrajectoryProgressView
+      description: Прогресс тем выделенного элемента в пределах назначения.
+    TrajectoryProposalView:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        kind:
+          type: string
+          title: Kind
+        payload:
+          additionalProperties:
+            $ref: '#/components/schemas/JsonValue'
+          type: object
+          title: Payload
+      type: object
+      required:
+      - id
+      - kind
+      - payload
+      title: TrajectoryProposalView
+      description: Адресованное студенту предложение траектории для элемента ИУП.
+    TrajectoryView:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        plan_id:
+          type: string
+          format: uuid
+          title: Plan Id
+        plan_item_id:
+          type: string
+          format: uuid
+          title: Plan Item Id
+        student_id:
+          type: string
+          format: uuid
+          title: Student Id
+        teacher_id:
+          type: string
+          format: uuid
+          title: Teacher Id
+        kind:
+          type: string
+          title: Kind
+        payload:
+          additionalProperties:
+            $ref: '#/components/schemas/JsonValue'
+          type: object
+          title: Payload
+        status:
+          type: string
+          enum:
+          - draft
+          - proposed
+          - accepted
+          - rejected
+          - active
+          - closed
+          title: Status
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        history:
+          items:
+            $ref: '#/components/schemas/TrajectoryHistoryView'
+          type: array
+          title: History
+      type: object
+      required:
+      - id
+      - plan_id
+      - plan_item_id
+      - student_id
+      - teacher_id
+      - kind
+      - payload
+      - status
+      - created_at
+      - history
+      title: TrajectoryView
+      description: Назначение, область и история его согласования.
     RetakeState:
       type: string
       enum:
