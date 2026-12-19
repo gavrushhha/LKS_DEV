@@ -29,15 +29,23 @@ _FIXTURE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS source_personrole_t (id bigint PRIMARY KEY, guid_p text);
 CREATE OR REPLACE VIEW personrole_t AS
     SELECT id, guid_p FROM source_personrole_t WHERE current_setting('transaction_read_only') = 'on';
-CREATE TABLE IF NOT EXISTS student_t (id bigint PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS student_t (id bigint PRIMARY KEY, educationorgunit_id bigint);
 CREATE TABLE IF NOT EXISTS epp_student_eduplanversion_t (
     id bigint PRIMARY KEY, student_id bigint, block_id bigint, customeduplan_id bigint,
     guid_p text, eduplanversion_id bigint, removaldate_p date
 );
 CREATE TABLE IF NOT EXISTS epp_eduplan_ver_t (
-    id bigint PRIMARY KEY, guid_p text, loadpresentationinweeks_p boolean, hoursi_p boolean, hourse_p boolean
+    id bigint PRIMARY KEY, guid_p text, loadpresentationinweeks_p boolean, hoursi_p boolean, hourse_p boolean,
+    eduplan_id bigint
+);
+CREATE TABLE IF NOT EXISTS epp_eduplan_prof_t (id bigint PRIMARY KEY, programsubject_id bigint);
+CREATE TABLE IF NOT EXISTS educationorgunit_t (id bigint PRIMARY KEY, educationlevelhighschool_id bigint);
+CREATE TABLE IF NOT EXISTS educationlevelshighschool_t (
+    id bigint PRIMARY KEY, guid_p text, allowstudents_p boolean, closedate_p date, eduprogramsubject_id bigint
 );
 CREATE TABLE IF NOT EXISTS epp_eduplan_verblock_t (id bigint PRIMARY KEY, eduplanversion_id bigint);
+CREATE TABLE IF NOT EXISTS epp_eduplan_verblock_r_t (id bigint PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS epp_eduplan_verblock_s_t (id bigint PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS epp_custom_eduplan_t (id bigint PRIMARY KEY, epvblock_id bigint);
 CREATE TABLE IF NOT EXISTS epp_student_workplan_t (
     id bigint PRIMARY KEY, studenteduplanversion_id bigint, workplan_id bigint, removaldate_p date
@@ -55,7 +63,8 @@ CREATE TABLE IF NOT EXISTS epp_reg_element_part_t (id bigint PRIMARY KEY, regist
 CREATE TABLE IF NOT EXISTS epp_epvrow_base_t (
     id bigint PRIMARY KEY, guid_p text, owner_id bigint, excludedfromload_p boolean
 );
-CREATE TABLE IF NOT EXISTS epp_epvrow_distr_t (id bigint PRIMARY KEY, title_p text);
+CREATE TABLE IF NOT EXISTS epp_epvrow_distr_t (id bigint PRIMARY KEY, title_p text, parent_id bigint);
+CREATE TABLE IF NOT EXISTS epp_epvrow_group_im_t (id bigint PRIMARY KEY, size_p integer);
 CREATE TABLE IF NOT EXISTS epp_epvrow_regel_t (
     id bigint PRIMARY KEY, registryelementtype_id bigint, registryelement_id bigint
 );
@@ -67,6 +76,8 @@ CREATE TABLE IF NOT EXISTS epp_epvrowterm_t (
 );
 CREATE TABLE IF NOT EXISTS epp_reg_base_t (id bigint PRIMARY KEY, title_p text);
 CREATE TABLE IF NOT EXISTS epp_reg_discipline_t (id bigint PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS epp_reg_action_practice_t (id bigint PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS epp_reg_action_attestation_t (id bigint PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS epp_custom_eduplan_row_term_t (
     id bigint PRIMARY KEY, epvrowterm_id bigint, customeduplan_id bigint,
     newterm_id bigint, excluded_p boolean
@@ -109,11 +120,12 @@ async def _seed(source, sessions):
     student, version, assignment, item, program = (uuid4() for _ in range(5))
     async with source.transaction():
         await source.execute("INSERT INTO source_personrole_t VALUES ($1, $2)", base, str(student))
-        await source.execute("INSERT INTO student_t VALUES ($1)", base)
+        await source.execute("INSERT INTO student_t (id) VALUES ($1)", base)
         await source.execute(
-            "INSERT INTO epp_eduplan_ver_t VALUES ($1, $2, false, false, false)", base, str(version)
+            "INSERT INTO epp_eduplan_ver_t VALUES ($1, $2, false, false, false, $1)", base, str(version)
         )
         await source.execute("INSERT INTO epp_eduplan_verblock_t VALUES ($1, $1)", base)
+        await source.execute("INSERT INTO epp_eduplan_verblock_r_t VALUES ($1)", base)
         await source.execute("INSERT INTO epp_custom_eduplan_t VALUES ($1, $1)", base)
         await source.execute(
             "INSERT INTO epp_student_eduplanversion_t VALUES ($1, $1, $1, $1, $2, $1, NULL)",
@@ -137,7 +149,9 @@ async def _seed(source, sessions):
             base + 4,
         )
         await source.execute("INSERT INTO epp_epvrow_base_t VALUES ($1, $2, $1, false)", base, str(item))
-        await source.execute("INSERT INTO epp_epvrow_distr_t VALUES ($1, 'Тестовая дисциплина')", base)
+        await source.execute(
+            "INSERT INTO epp_epvrow_distr_t (id, title_p) VALUES ($1, 'Тестовая дисциплина')", base
+        )
         await source.execute("INSERT INTO epp_epvrow_regel_t VALUES ($1, $1, $1)", base)
         await source.execute("INSERT INTO epp_reg_base_t VALUES ($1, 'Тестовая дисциплина')", base)
         await source.execute("INSERT INTO epp_reg_discipline_t VALUES ($1)", base)
@@ -191,7 +205,7 @@ async def _seed(source, sessions):
     )
 
 
-async def _invoke(student, rules_file, source, target):
+async def _invoke(student, rules_file, source, target, *, year=2026):
     return await asyncio.to_thread(
         subprocess.run,  # noqa: S603
         [
@@ -201,7 +215,7 @@ async def _invoke(student, rules_file, source, target):
             "--student-id",
             str(student),
             "--year",
-            "2026",
+            str(year),
             "--rules",
             str(rules_file),
         ],
@@ -363,3 +377,220 @@ async def test_cli_refuses_unmatched_workplan_discipline(two_databases, tmp_path
         assert cached.returncode == 0 and cached.stdout.strip().splitlines()[-1] == "cached"
         after, _, _, count = await _read_target(sessions, student)
         assert after.id == before.id and after.source_revision == before.source_revision and count == 1
+
+
+async def _tandem_row(
+    source, *, row_id, block, term, credits, load_type, code=None, parent=None, group_size=None
+):
+    source_guid = uuid4()
+    await source.execute(
+        "INSERT INTO epp_epvrow_base_t VALUES ($1, $2, $3, false)", row_id, str(source_guid), block
+    )
+    await source.execute("INSERT INTO epp_epvrow_distr_t VALUES ($1, 'Учебный элемент', $2)", row_id, parent)
+    await source.execute("INSERT INTO epp_epvrowterm_t VALUES ($1, $1, $2, $3)", row_id, term, credits * 100)
+    await source.execute(
+        "INSERT INTO epp_epvrowterm_load_t VALUES ($1, $1, $2, $3, 0, 0)", row_id, load_type, credits * 3600
+    )
+    if group_size is not None:
+        await source.execute("INSERT INTO epp_epvrow_group_im_t VALUES ($1, $2)", row_id, group_size)
+    else:
+        await source.execute("INSERT INTO epp_c_reg_struct_t VALUES ($1, $2, false)", row_id, code)
+        await source.execute("INSERT INTO epp_epvrow_regel_t VALUES ($1, $1, $1)", row_id)
+        await source.execute("INSERT INTO epp_reg_base_t VALUES ($1, 'Учебный элемент')", row_id)
+        if code == "eppRegistryAttestation.1":
+            await source.execute("INSERT INTO epp_reg_action_attestation_t VALUES ($1)", row_id)
+        elif code in {"10", "eppRegistryPractice.1", "eppRegistryPractice.3"}:
+            await source.execute("INSERT INTO epp_reg_action_practice_t VALUES ($1)", row_id)
+        else:
+            await source.execute("INSERT INTO epp_reg_discipline_t VALUES ($1)", row_id)
+    return source_guid
+
+
+async def _link_work_row(source, row_id, workplan_id):
+    await source.execute("INSERT INTO epp_reg_element_part_t VALUES ($1, $1)", row_id)
+    await source.execute("INSERT INTO epp_wprow_t VALUES ($1, $2, $1)", row_id, workplan_id)
+    await source.execute("INSERT INTO epp_wprow_regel_t VALUES ($1, $1)", row_id)
+
+
+async def _shared_block(source, base):
+    regular = base + 50
+    await source.execute("DELETE FROM epp_eduplan_verblock_r_t WHERE id=$1", base)
+    await source.execute("INSERT INTO epp_eduplan_verblock_s_t VALUES ($1)", base)
+    await source.execute("INSERT INTO epp_eduplan_verblock_t VALUES ($1, $2)", regular, base)
+    await source.execute("INSERT INTO epp_eduplan_verblock_r_t VALUES ($1)", regular)
+    await source.execute("UPDATE epp_epvrow_base_t SET owner_id=$1 WHERE id=$2", regular, base)
+    return regular
+
+
+async def test_cli_specialization_with_practice_research_and_canonical_program(
+    two_databases, tmp_path
+) -> None:
+    """Сверить установленный общий блок, каноническую ОП и полный объём первого года."""
+    source, sessions, source_url, target_url = two_databases
+    base, student, rules = await _seed(source, sessions)
+    canonical = uuid4()
+    async with source.transaction():
+        regular = await _shared_block(source, base)
+        await source.execute("UPDATE epp_epvrowterm_t SET labor_p=2900 WHERE id=$1", base + 1)
+        await source.execute("UPDATE epp_epvrowterm_t SET labor_p=2500 WHERE id=$1", base + 3)
+        await source.execute("UPDATE epp_epvrowterm_load_t SET hours_p=104400 WHERE id=$1", base + 1)
+        await source.execute("UPDATE epp_epvrowterm_load_t SET hours_p=90000 WHERE id=$1", base + 3)
+        for offset, term, credits, code in (
+            (61, 1, 1, "10"),
+            (62, 2, 2, "10"),
+            (63, 2, 9, "eppRegistryPractice.1"),
+            (64, 2, 3, "27"),
+        ):
+            await _tandem_row(
+                source,
+                row_id=base + offset,
+                block=regular,
+                term=base + term,
+                credits=credits,
+                load_type=base,
+                code=code,
+            )
+            await _link_work_row(source, base + offset, base + (1 if term == 1 else 4))
+        await source.execute(
+            "INSERT INTO educationlevelshighschool_t VALUES ($1, $2, true, NULL, $1)", base, str(canonical)
+        )
+        await source.execute("INSERT INTO educationorgunit_t VALUES ($1, $1)", base)
+        await source.execute("INSERT INTO epp_eduplan_prof_t VALUES ($1, $1)", base)
+        await source.execute("UPDATE student_t SET educationorgunit_id=$1 WHERE id=$1", base)
+    async with sessions.begin() as session:
+        session.add(ScheduleDiscipline(source_id=str(base + 64), title="Факультатив"))
+    rules.pop("program_id")
+    rules |= {
+        "source_program_id": str(canonical),
+        "max_hours": 2376,
+        "max_credits": "66",
+        "expected_hours": 2376,
+        "expected_credits": "66",
+    }
+    rules_file = tmp_path / "curriculum-rules.json"
+    rules_file.write_text(json.dumps(rules), encoding="utf-8")
+    result = await _invoke(student, rules_file, source_url, target_url)
+    assert result.returncode == 0 and result.stdout.strip() == "current", result.stderr
+    async with sessions.begin() as session:
+        plan = (
+            await session.scalars(select(IndividualPlan).where(IndividualPlan.student_id == student))
+        ).one()
+        assert plan.program_id == canonical
+        items = list(await session.scalars(select(PlanItem).where(PlanItem.plan_id == plan.id)))
+        assert sorted((item.kind, item.hours, item.credits) for item in items) == [
+            ("discipline", 1944, Decimal(54)),
+            ("facultative", 108, Decimal(3)),
+            ("practice", 324, Decimal(9)),
+            ("research", 36, Decimal(1)),
+            ("research", 72, Decimal(2)),
+        ]
+        assert all(
+            item.discipline_id is None and item.source_registry_id
+            for item in items
+            if item.kind in {"practice", "research"}
+        )
+    await source.execute("UPDATE educationlevelshighschool_t SET allowstudents_p=false WHERE id=$1", base)
+    cached = await _invoke(student, rules_file, source_url, target_url)
+    assert cached.returncode == 0 and cached.stdout.strip().splitlines()[-1] == "cached"
+
+
+async def test_cli_reads_bundled_alternatives_without_double_counting(two_databases, tmp_path) -> None:
+    """Прочитать два комплекта элективов и сверить норму второго года без записи выбора."""
+    source, sessions, source_url, target_url = two_databases
+    base, student, rules = await _seed(source, sessions)
+    async with source.transaction():
+        regular = await _shared_block(source, base)
+        await source.execute("INSERT INTO term_t VALUES ($1, 4)", base + 4)
+        await source.execute("INSERT INTO educationyear_t VALUES ($1, 2027)", base + 3)
+        await source.execute("INSERT INTO epp_year_epp_t VALUES ($1, $1)", base + 3)
+        await source.execute(
+            "INSERT INTO epp_workplan_t VALUES ($1, $4, $3, $3), ($2, $4, $3, $5)",
+            base + 5,
+            base + 6,
+            base + 3,
+            base,
+            base + 4,
+        )
+        await source.execute(
+            "INSERT INTO epp_student_workplan_t VALUES ($1, $3, $1, NULL), ($2, $3, $2, NULL)",
+            base + 5,
+            base + 6,
+            base,
+        )
+        for offset, term, credits, workplan, category in (
+            (60, 3, 21, 5, "eppRegistryDiscipline"),
+            (61, 4, 15, 6, "eppRegistryPractice.3"),
+            (69, 4, 9, 6, "eppRegistryAttestation.1"),
+            (70, 4, 1, 6, "10"),
+        ):
+            await _tandem_row(
+                source,
+                row_id=base + offset,
+                block=regular,
+                term=base + term,
+                credits=credits,
+                load_type=base,
+                code=category,
+            )
+            await _link_work_row(source, base + offset, base + workplan)
+        group_guid = await _tandem_row(
+            source, row_id=base + 62, block=regular, term=base + 3, credits=8, load_type=base, group_size=1
+        )
+        for option_offset in (63, 66):
+            await _tandem_row(
+                source,
+                row_id=base + option_offset,
+                block=regular,
+                term=base + 3,
+                credits=8,
+                load_type=base,
+                group_size=2,
+                parent=base + 62,
+            )
+            for offset in (option_offset + 1, option_offset + 2):
+                await _tandem_row(
+                    source,
+                    row_id=base + offset,
+                    block=regular,
+                    term=base + 3,
+                    credits=4,
+                    load_type=base,
+                    code="eppRegistryDiscipline",
+                    parent=base + option_offset,
+                )
+    async with sessions.begin() as session:
+        session.add_all(
+            ScheduleDiscipline(source_id=str(base + offset), title="Учебный элемент")
+            for offset in (60, 64, 65, 67, 68)
+        )
+    rules |= {
+        "year": 2027,
+        "term_numbers": [3, 4],
+        "max_hours": 1944,
+        "max_credits": "54",
+        "expected_hours": 1944,
+        "expected_credits": "54",
+        "elective_group_ids": [str(group_guid)],
+    }
+    rules_file = tmp_path / "curriculum-rules.json"
+    rules_file.write_text(json.dumps(rules), encoding="utf-8")
+    result = await _invoke(student, rules_file, source_url, target_url, year=2027)
+    assert result.returncode == 0 and result.stdout.strip() == "current", result.stderr
+    async with sessions.begin() as session:
+        plan = (
+            await session.scalars(select(IndividualPlan).where(IndividualPlan.student_id == student))
+        ).one()
+        items = list(await session.scalars(select(PlanItem).where(PlanItem.plan_id == plan.id)))
+        assert plan.elective_rules == {str(group_guid): {"minimum": 1, "maximum": 1}}
+        assert plan.electives_open_at is None and plan.electives_close_at is None
+        assert len(items) == 8
+        assert sorted((item.kind, item.credits) for item in items if item.kind != "discipline") == [
+            ("attestation", Decimal(9)),
+            ("practice", Decimal(15)),
+            ("research", Decimal(1)),
+        ]
+        optional = [item for item in items if item.elective_group is not None]
+        assert sorted(
+            sum(item.credits for item in optional if item.elective_option == option)
+            for option in {item.elective_option for item in optional}
+        ) == [Decimal(8), Decimal(8)]

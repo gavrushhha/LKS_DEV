@@ -1,7 +1,8 @@
-"""Чтение дисциплин назначенного плана Тандема за подтверждённый учебный год."""
+"""Чтение назначенного плана Тандема за подтверждённый учебный год."""
 
 import json
 from collections import defaultdict
+from dataclasses import dataclass
 from decimal import Decimal
 from hashlib import sha256
 from typing import Annotated, Literal, Self
@@ -16,123 +17,58 @@ from app.schemas.curriculum import (
     CurriculumItemSnapshot,
     CurriculumSnapshot,
     CurriculumSourceKind,
+    ElectiveRule,
     Hours,
+    PlanItemKind,
     Year,
 )
 from app.source.tandem.client import TandemClient
 from app.source.tandem.curriculum import CurriculumSourceUnavailable
-
-_ASSIGNMENTS = """
-    SELECT assignment.id, assignment.block_id, assignment.customeduplan_id,
-           assignment.guid_p AS plan_guid, version.guid_p AS version_guid,
-           version.loadpresentationinweeks_p AS load_in_weeks,
-           (version.hoursi_p IS TRUE OR version.hourse_p IS TRUE) AS separate_load_parts,
-           (block.eduplanversion_id = version.id AND
-            (assignment.customeduplan_id IS NULL OR individual.epvblock_id = block.id)) AS consistent_block,
-           transaction_timestamp() AS observed_at
-    FROM public.personrole_t AS role
-    JOIN public.student_t AS student ON student.id = role.id
-    JOIN public.epp_student_eduplanversion_t AS assignment ON assignment.student_id = student.id
-    LEFT JOIN public.epp_eduplan_ver_t AS version ON version.id = assignment.eduplanversion_id
-    LEFT JOIN public.epp_eduplan_verblock_t AS block ON block.id = assignment.block_id
-    LEFT JOIN public.epp_custom_eduplan_t AS individual ON individual.id = assignment.customeduplan_id
-    WHERE role.guid_p = $1 AND assignment.removaldate_p IS NULL
-    LIMIT 2
-"""
-
-_PERIODS = """
-    SELECT period.intvalue_p AS term_number, workplan.parent_id AS block_id, EXISTS (
-        SELECT 1
-        FROM public.epp_wprow_t AS actual
-        LEFT JOIN public.epp_wprow_regel_t AS actual_item ON actual_item.id = actual.id
-        LEFT JOIN public.epp_epvrow_regel_t AS expected_item ON expected_item.id = actual.sourcerow_id
-        LEFT JOIN public.epp_epvrow_base_t AS expected_base ON expected_base.id = expected_item.id
-        LEFT JOIN public.epp_c_reg_struct_t AS kind ON kind.id = expected_item.registryelementtype_id
-        LEFT JOIN public.epp_reg_discipline_t AS expected_discipline
-               ON expected_discipline.id = expected_item.registryelement_id
-        LEFT JOIN public.epp_reg_element_part_t AS part ON part.id = actual_item.registryelementpart_id
-        LEFT JOIN public.epp_reg_discipline_t AS actual_discipline
-               ON actual_discipline.id = part.registryelement_id
-        WHERE actual.workplan_id = link.workplan_id
-          AND (kind.code_p = 'eppRegistryDiscipline' OR kind.code_p LIKE 'eppRegistryDiscipline.%'
-               OR expected_discipline.id IS NOT NULL OR actual_discipline.id IS NOT NULL)
-          AND (expected_base.owner_id IS DISTINCT FROM workplan.parent_id
-               OR part.registryelement_id IS DISTINCT FROM expected_item.registryelement_id)
-    ) AS has_unmatched_discipline
-    FROM public.epp_student_workplan_t AS link
-    LEFT JOIN public.epp_workplan_version_t AS variant ON variant.id = link.workplan_id
-    JOIN public.epp_workplan_t AS workplan ON workplan.id = COALESCE(variant.parent_id, link.workplan_id)
-    JOIN public.epp_year_epp_t AS calendar ON calendar.id = workplan.year_id
-    JOIN public.educationyear_t AS edu_year ON edu_year.id = calendar.educationyear_id
-    LEFT JOIN public.term_t AS period ON period.id = workplan.term_id
-    WHERE link.studenteduplanversion_id = $1 AND link.removaldate_p IS NULL AND edu_year.intvalue_p = $2
-    LIMIT 33
-"""
-
-_PLAN_ROWS = """
-    SELECT row_term.id AS term_row_id, base.guid_p AS item_guid, discipline.id AS discipline_id,
-           COALESCE(NULLIF(btrim(distribution.title_p), ''), NULLIF(btrim(registry.title_p), '')) AS title,
-           kind.code_p AS kind_code,
-           kind.selectedbystudent_p AS selected_by_student,
-           base.excludedfromload_p IS TRUE AS outside_load,
-           effective_term.intvalue_p AS term_number,
-           total.n AS total_count, total.hours, total.has_additional_hours, row_term.labor_p AS labor
-    FROM public.epp_epvrow_base_t AS base
-    JOIN public.epp_epvrow_distr_t AS distribution ON distribution.id = base.id
-    JOIN public.epp_epvrow_regel_t AS record ON record.id = distribution.id
-    LEFT JOIN public.epp_c_reg_struct_t AS kind ON kind.id = record.registryelementtype_id
-    JOIN public.epp_epvrowterm_t AS row_term ON row_term.row_id = distribution.id
-    LEFT JOIN public.epp_reg_base_t AS registry ON registry.id = record.registryelement_id
-    LEFT JOIN public.epp_reg_discipline_t AS discipline ON discipline.id = registry.id
-    LEFT JOIN public.epp_custom_eduplan_row_term_t AS change
-           ON change.epvrowterm_id = row_term.id AND change.customeduplan_id = $2
-    LEFT JOIN public.term_t AS base_term ON base_term.id = row_term.term_id
-    LEFT JOIN public.term_t AS effective_term
-           ON effective_term.id = COALESCE(change.newterm_id, row_term.term_id)
-    LEFT JOIN LATERAL (
-        SELECT count(*) AS n, max(load.hours_p) AS hours,
-               bool_or(load.hoursi_p <> 0 OR load.hourse_p <> 0) IS TRUE AS has_additional_hours
-        FROM public.epp_epvrowterm_load_t AS load
-        JOIN public.epp_c_loadtype_t AS load_kind ON load_kind.id = load.loadtype_id
-        WHERE load.rowterm_id = row_term.id AND load_kind.catalogcode_p = 'eppELoadType'
-              AND load_kind.code_p = '4'
-    ) AS total ON TRUE
-    WHERE base.owner_id = $1 AND change.excluded_p IS NOT TRUE
-          AND (kind.code_p = 'eppRegistryDiscipline' OR kind.code_p LIKE 'eppRegistryDiscipline.%'
-               OR kind.selectedbystudent_p IS TRUE OR discipline.id IS NOT NULL)
-          AND (effective_term.intvalue_p = ANY($3::integer[]) OR
-               (effective_term.intvalue_p IS NULL AND
-                (base_term.intvalue_p IS NULL OR base_term.intvalue_p = ANY($3::integer[]))))
-    ORDER BY base.id, row_term.id
-    LIMIT 1001
-"""
-
+from app.source.tandem.curriculum_native_queries import ASSIGNMENTS, PERIODS, PLAN_ROWS, PROGRAM
 
 TermNumber = Annotated[int, Field(ge=1, le=28)]
+type _Load = tuple[int, int]
 
 
 class NativeCurriculumRules(CurriculumInput):
     """Подтверждённая привязка версии Тандема к ОП ЛКС и правила годовой нагрузки."""
 
-    program_id: UUID
+    program_id: UUID | None = None
+    source_program_id: UUID | None = None
     source_version_id: UUID
     year: Year
     term_numbers: Annotated[list[TermNumber], Field(min_length=1, max_length=28)]
     max_hours: Hours
     max_credits: Credits
+    expected_hours: Hours | None = None
+    expected_credits: Credits | None = None
+    elective_group_ids: set[UUID] = Field(default_factory=set)
+    electives_open_at: AwareDatetime | None = None
+    electives_close_at: AwareDatetime | None = None
     labor_unit: Literal["credit_hundredths"]
 
     @model_validator(mode="after")
-    def check_term_numbers(self) -> Self:
-        """Проверить неповторяющиеся номера ожидаемых семестров."""
+    def check_rules(self) -> Self:
+        """Проверить неповторяющиеся семестры и пары подтверждённых границ."""
+        if self.program_id is None and self.source_program_id is None:
+            raise ValueError("Требуется подтверждённая привязка образовательной программы")
         if len(set(self.term_numbers)) != len(self.term_numbers):
             raise ValueError("Ожидаемые семестры не должны повторяться")
+        if (self.expected_hours is None) != (self.expected_credits is None):
+            raise ValueError("Утверждённые часы и зачётные единицы задаются вместе")
+        if (self.electives_open_at is None) != (self.electives_close_at is None) or (
+            self.electives_open_at is not None
+            and self.electives_close_at is not None
+            and self.electives_open_at >= self.electives_close_at
+        ):
+            raise ValueError("Нужно корректное окно записи")
         return self
 
 
 class _Assignment(BaseModel):
     id: int
     block_id: int
+    regular_block_id: int | None
     customeduplan_id: int | None
     plan_guid: UUID
     version_guid: UUID
@@ -144,65 +80,229 @@ class _Assignment(BaseModel):
 
 class _PlanRow(BaseModel):
     term_row_id: int
+    row_id: int
     item_guid: UUID
+    parent_id: int | None
+    parent_is_group: bool
+    is_group: bool
+    group_size: int | None
+    registry_id: int | None
     discipline_id: int | None
-    title: str
-    kind_code: str
-    selected_by_student: Literal[False]
-    outside_load: Literal[False]
+    practice_id: int | None
+    attestation_id: int | None
+    title: str | None
+    kind_code: str | None
+    selected_by_student: bool | None
+    outside_load: bool
     term_number: TermNumber
-    total_count: Literal[1]
-    hours: int
-    has_additional_hours: Literal[False]
-    labor: int
+    total_count: int
+    hours: int | None
+    has_additional_hours: bool
+    has_recorded_load: bool
+    labor: int | None
 
 
-def _curriculum_row(parts: list[_PlanRow]) -> CurriculumItemSnapshot:
-    first = parts[0]
-    if first.discipline_id is None or any(
-        part.discipline_id != first.discipline_id or part.title != first.title for part in parts
-    ):
-        raise CurriculumSourceUnavailable("Дисциплина строки плана не подтверждена")
-    if any(
-        (
-            part.kind_code != "eppRegistryDiscipline"
-            and not part.kind_code.startswith("eppRegistryDiscipline.")
-        )
-        or part.hours < 0
-        or part.hours % 100 != 0
-        or part.labor < 0
-        for part in parts
+@dataclass(frozen=True)
+class _Part:
+    row: _PlanRow
+    kind: PlanItemKind
+    load: _Load
+    elective_group: str | None
+    elective_option: str | None
+
+
+def _load(row: _PlanRow, *, empty_facultative: bool = False) -> _Load:
+    if empty_facultative and row.labor == 0 and not row.has_recorded_load and row.total_count == 0:
+        return 0, 0
+    if (
+        row.outside_load
+        or row.total_count != 1
+        or row.has_additional_hours
+        or row.hours is None
+        or row.labor is None
+        or row.hours < 0
+        or row.hours % 100 != 0
+        or row.labor < 0
     ):
         raise CurriculumSourceUnavailable("Нагрузка строки не соответствует формату учебного плана")
+    return row.hours, row.labor
+
+
+def _item_kind(row: _PlanRow) -> PlanItemKind:
+    code = row.kind_code or ""
+    if code == "27" and row.discipline_id is not None:
+        return "facultative"
+    if row.discipline_id is not None and (
+        code == "eppRegistryDiscipline" or code.startswith("eppRegistryDiscipline.")
+    ):
+        return "discipline"
+    if row.practice_id is not None:
+        if code == "10":
+            return "research"
+        if code == "eppRegistryPractice" or code.startswith("eppRegistryPractice."):
+            return "practice"
+    if row.attestation_id is not None and (
+        code == "eppRegistryAttestation" or code.startswith("eppRegistryAttestation.")
+    ):
+        return "attestation"
+    raise CurriculumSourceUnavailable("Категория элемента или связь с реестром не подтверждена")
+
+
+def _make_item(parts: list[_Part]) -> CurriculumItemSnapshot:
+    first = parts[0]
+    row = first.row
+    identity = (row.registry_id, row.title, first.kind, first.elective_group, first.elective_option)
+    if (
+        row.registry_id is None
+        or row.title is None
+        or any(
+            (part.row.registry_id, part.row.title, part.kind, part.elective_group, part.elective_option)
+            != identity
+            for part in parts
+        )
+    ):
+        raise CurriculumSourceUnavailable("Строки элемента плана расходятся")
+    catalogue = first.kind in {"discipline", "facultative"}
     return CurriculumItemSnapshot(
-        source_item_id=str(first.item_guid),
-        discipline_id=str(first.discipline_id),
-        title=first.title,
-        hours=sum(part.hours for part in parts) // 100,
-        credits=(Decimal(sum(part.labor for part in parts)) / 100).quantize(Decimal("0.01")),
+        source_item_id=str(row.item_guid),
+        kind=first.kind,
+        discipline_id=str(row.registry_id) if catalogue else None,
+        source_registry_id=None if catalogue else str(row.registry_id),
+        title=row.title,
+        hours=sum(part.load[0] for part in parts) // 100,
+        credits=(Decimal(sum(part.load[1] for part in parts)) / 100).quantize(Decimal("0.01")),
+        elective_group=first.elective_group,
+        elective_option=first.elective_option,
     )
 
 
+class _PlanStructure:
+    def __init__(self, rows: list[_PlanRow], rules: NativeCurriculumRules) -> None:
+        self.parts: dict[UUID, list[_Part]] = defaultdict(list)
+        self.elective_rules: dict[str, ElectiveRule] = {}
+        self._approved = rules.elective_group_ids
+        self._children: dict[tuple[int, int], list[_PlanRow]] = defaultdict(list)
+        indexed = {(row.term_number, row.row_id): row for row in rows}
+        if len(indexed) != len(rows):
+            raise CurriculumSourceUnavailable("Распределение строк по семестрам неоднозначно")
+        self.roots = []
+        self.visited: set[int] = set()
+        self._registry_slots: set[tuple[int, str | None, str | None, int | None]] = set()
+        for row in rows:
+            if row.parent_is_group:
+                parent = indexed.get((row.term_number, row.parent_id)) if row.parent_id is not None else None
+                if parent is None or not parent.is_group:
+                    raise CurriculumSourceUnavailable("В семестре отсутствует группа элемента плана")
+                self._children[(row.term_number, parent.row_id)].append(row)
+            else:
+                self.roots.append(row)
+
+    def visit(
+        self, row: _PlanRow, elective_group: str | None = None, elective_option: str | None = None
+    ) -> _Load:
+        if row.term_row_id in self.visited:
+            raise CurriculumSourceUnavailable("Иерархия элементов учебного плана неоднозначна")
+        self.visited.add(row.term_row_id)
+        if not row.is_group:
+            return self._visit_item(row, elective_group, elective_option)
+        children = self._children[(row.term_number, row.row_id)]
+        size = row.group_size
+        if size is None or not 1 <= size <= len(children):
+            raise CurriculumSourceUnavailable("Размер группы элементов плана не подтверждён")
+        if row.item_guid in self._approved:
+            if elective_group is not None or size == len(children):
+                raise CurriculumSourceUnavailable("Иерархия вариантов элективов не подтверждена")
+            group_key = str(row.item_guid)
+            rule = ElectiveRule(minimum=size, maximum=size)
+            if group_key in self.elective_rules:
+                raise CurriculumSourceUnavailable("Группа выбора распределена по нескольким семестрам")
+            self.elective_rules[group_key] = rule
+            loads = {
+                self.visit(child, group_key, str(child.item_guid) if child.is_group else None)
+                for child in children
+            }
+            if len(loads) != 1:
+                raise CurriculumSourceUnavailable(
+                    "Состав нагрузок вариантов не совпадает с утверждённым планом"
+                )
+            hours, labor = loads.pop()
+            expected = (size * hours, size * labor)
+        else:
+            if size != len(children):
+                raise CurriculumSourceUnavailable("Группа выбора отсутствует в подтверждённых правилах")
+            parts = [self.visit(child, elective_group, elective_option) for child in children]
+            expected = (sum(hours for hours, _ in parts), sum(labor for _, labor in parts))
+        if _load(row) != expected:
+            raise CurriculumSourceUnavailable("Нагрузка группы не совпадает с нагрузкой её состава")
+        return expected
+
+    def _visit_item(self, row: _PlanRow, elective_group: str | None, elective_option: str | None) -> _Load:
+        kind = _item_kind(row)
+        if (row.selected_by_student is not False and elective_group is None) or (
+            elective_group is not None and kind != "discipline"
+        ):
+            raise CurriculumSourceUnavailable("Связь дисциплины с вариантом выбора не подтверждена")
+        slot = (row.term_number, elective_group, elective_option, row.registry_id)
+        if slot in self._registry_slots:
+            raise CurriculumSourceUnavailable("Одна нагрузка повторяется в семестре или варианте")
+        self._registry_slots.add(slot)
+        load = _load(row, empty_facultative=kind == "facultative")
+        self.parts[row.item_guid].append(_Part(row, kind, load, elective_group, elective_option))
+        return (0, 0) if kind == "facultative" else load
+
+
 def _snapshot(
-    student_id: UUID, rules: NativeCurriculumRules, assignment: _Assignment, rows: list[_PlanRow]
+    student_id: UUID,
+    program_id: UUID,
+    rules: NativeCurriculumRules,
+    assignment: _Assignment,
+    rows: list[_PlanRow],
+    *,
+    shared: bool,
 ) -> CurriculumSnapshot:
     if not rows or len(rows) > 1000 or len({row.term_row_id for row in rows}) != len(rows):
         raise CurriculumSourceUnavailable("Строки плана отсутствуют, неоднозначны или превышают лимит")
-    if {row.term_number for row in rows} != set(rules.term_numbers):
-        raise CurriculumSourceUnavailable("По части семестров нет подтверждённых дисциплин")
-    parts: dict[UUID, list[_PlanRow]] = defaultdict(list)
-    for row in rows:
-        parts[row.item_guid].append(row)
-    items = [_curriculum_row(parts[key]) for key in sorted(parts)]
+    structure = _PlanStructure(rows, rules)
+    totals = [structure.visit(root) for root in structure.roots]
+    if len(structure.visited) != len(rows) or set(structure.elective_rules) != {
+        str(group_id) for group_id in rules.elective_group_ids
+    }:
+        raise CurriculumSourceUnavailable("Полный состав плана не подтверждён")
+    if {
+        part.row.term_number
+        for rows in structure.parts.values()
+        for part in rows
+        if part.kind != "facultative"
+    } != set(rules.term_numbers):
+        raise CurriculumSourceUnavailable("По части семестров нет подтверждённой учебной нагрузки")
+    items = [_make_item(structure.parts[key]) for key in sorted(structure.parts)]
+    hours = sum(hours for hours, _ in totals) // 100
+    credits = Decimal(sum(labor for _, labor in totals)) / 100
+    if rules.expected_hours is None and (
+        shared or any(item.kind != "discipline" for item in items) or structure.elective_rules
+    ):
+        raise CurriculumSourceUnavailable("Для расширенного плана не задан утверждённый объём семестров")
+    if (
+        hours > rules.max_hours
+        or credits > rules.max_credits
+        or (
+            rules.expected_hours is not None
+            and (hours, credits) != (rules.expected_hours, rules.expected_credits)
+        )
+    ):
+        raise CurriculumSourceUnavailable("Нагрузка плана не совпадает с утверждённым объёмом или пределом")
     snapshot = CurriculumSnapshot(
         student_id=student_id,
-        program_id=rules.program_id,
+        program_id=program_id,
         year=rules.year,
         source_plan_id=str(assignment.plan_guid),
         source_revision="pending",
         source_updated_at=assignment.observed_at,
         max_hours=rules.max_hours,
         max_credits=rules.max_credits.quantize(Decimal("0.01")),
+        elective_rules=structure.elective_rules,
+        electives_open_at=rules.electives_open_at,
+        electives_close_at=rules.electives_close_at,
         items=items,
     )
     content = snapshot.model_dump(mode="json", exclude={"source_revision", "source_updated_at"})
@@ -213,7 +313,7 @@ def _snapshot(
 
 
 class NativeTandemCurriculumSource:
-    """Сборка проверяемой дисциплинарной части ИУП без внешнего представления."""
+    """Сборка ИУП без внешнего представления из проверенных блоков версии."""
 
     kind: CurriculumSourceKind = "native"
 
@@ -229,7 +329,7 @@ class NativeTandemCurriculumSource:
         try:
             await self._client.connect()
             async with self._client.read_snapshot() as source:
-                assigned = await source.fetch(_ASSIGNMENTS, str(student_id))
+                assigned = await source.fetch(ASSIGNMENTS, str(student_id))
                 if not assigned:
                     return None
                 if len(assigned) != 1:
@@ -242,7 +342,17 @@ class NativeTandemCurriculumSource:
                     raise CurriculumSourceUnavailable(
                         "Версия учебного плана или единицы нагрузки не подтверждены"
                     )
-                periods = await source.fetch(_PERIODS, assignment.id, year)
+                program_id = self._rules.program_id
+                if self._rules.source_program_id is not None:
+                    program = await source.fetch(PROGRAM, assignment.id)
+                    if len(program) != 1 or UUID(program[0]["guid_p"]) != self._rules.source_program_id:
+                        raise CurriculumSourceUnavailable(
+                            "Карточка образовательной программы не подтверждена"
+                        )
+                    program_id = program_id or self._rules.source_program_id
+                if program_id is None:
+                    raise CurriculumSourceUnavailable("Нет подтверждённой привязки образовательной программы")
+                periods = await source.fetch(PERIODS, assignment.id, year, assignment.regular_block_id)
                 term_numbers = self._rules.term_numbers
                 if (
                     len(periods) != len(term_numbers)
@@ -252,15 +362,26 @@ class NativeTandemCurriculumSource:
                     raise CurriculumSourceUnavailable(
                         "Рабочие планы учебного года не подтверждают набор семестров"
                     )
-                if any(period["has_unmatched_discipline"] for period in periods):
+                if any(period["has_unmatched"] for period in periods):
                     raise CurriculumSourceUnavailable(
                         "Дисциплина рабочего плана не сопоставлена со строкой блока"
                     )
+                regular_terms = [period["term_number"] for period in periods if period["uses_regular_block"]]
                 rows = await source.fetch(
-                    _PLAN_ROWS, assignment.block_id, assignment.customeduplan_id, term_numbers
+                    PLAN_ROWS,
+                    assignment.block_id,
+                    assignment.customeduplan_id,
+                    term_numbers,
+                    assignment.regular_block_id if regular_terms else None,
+                    regular_terms,
                 )
                 return _snapshot(
-                    student_id, self._rules, assignment, [_PlanRow.model_validate(row) for row in rows]
+                    student_id,
+                    program_id,
+                    self._rules,
+                    assignment,
+                    [_PlanRow.model_validate(row) for row in rows],
+                    shared=bool(regular_terms),
                 )
         except ValidationError as exc:
             raise CurriculumSourceUnavailable(
