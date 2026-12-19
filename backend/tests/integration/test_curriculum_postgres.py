@@ -415,8 +415,21 @@ async def test_new_source_revision_preserves_choices_and_marks(sessions, snapsho
     async with sessions.begin() as session:
         await change_elective(session, plan_id, elective_id, choose=True)
         completed = await complete_topic(session, plan_id, elective_id, "first")
+    confirmed_at = datetime.now(UTC)
+    repeat = snapshot.model_copy(update={"source_updated_at": confirmed_at})
+    async with sessions.begin() as session:
+        assert await import_confirmed_plan(session, repeat) == plan_id
+        out_of_order = snapshot.model_copy(
+            update={
+                "source_revision": "out-of-order",
+                "source_updated_at": confirmed_at - timedelta(seconds=1),
+            }
+        )
+        with pytest.raises(ApiError) as stale:
+            await import_confirmed_plan(session, out_of_order)
+        assert stale.value.code == "curriculum_snapshot_conflict"
     newer = snapshot.model_copy(deep=True)
-    newer.source_updated_at = datetime.now(UTC)
+    newer.source_updated_at = confirmed_at + timedelta(seconds=1)
     newer.source_revision = "second-revision"
     elective = next(item for item in newer.items if item.source_item_id == "valid")
     elective.hours = 30

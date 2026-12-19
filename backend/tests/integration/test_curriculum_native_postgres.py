@@ -1,0 +1,327 @@
+"""Синхронизация через штатную команду и фактические SELECT схемы Тандема."""
+
+import asyncio
+import json
+import os
+import subprocess
+import sys
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from uuid import UUID, uuid4
+
+import asyncpg
+import pytest
+from sqlalchemy import select
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.models.curriculum import IndividualPlan, PlanItem
+from app.models.outbox import OutboxEvent
+from app.models.schedule_dictionary import ScheduleDiscipline
+from app.schemas.curriculum import CurriculumItemSnapshot, CurriculumSnapshot
+from app.services.curriculum_import import import_confirmed_plan
+
+pytestmark = pytest.mark.integration
+_BACKEND = Path(__file__).resolve().parents[2]
+
+_FIXTURE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS source_personrole_t (id bigint PRIMARY KEY, guid_p text);
+CREATE OR REPLACE VIEW personrole_t AS
+    SELECT id, guid_p FROM source_personrole_t WHERE current_setting('transaction_read_only') = 'on';
+CREATE TABLE IF NOT EXISTS student_t (id bigint PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS epp_student_eduplanversion_t (
+    id bigint PRIMARY KEY, student_id bigint, block_id bigint, customeduplan_id bigint,
+    guid_p text, eduplanversion_id bigint, removaldate_p date
+);
+CREATE TABLE IF NOT EXISTS epp_eduplan_ver_t (
+    id bigint PRIMARY KEY, guid_p text, loadpresentationinweeks_p boolean, hoursi_p boolean, hourse_p boolean
+);
+CREATE TABLE IF NOT EXISTS epp_eduplan_verblock_t (id bigint PRIMARY KEY, eduplanversion_id bigint);
+CREATE TABLE IF NOT EXISTS epp_custom_eduplan_t (id bigint PRIMARY KEY, epvblock_id bigint);
+CREATE TABLE IF NOT EXISTS epp_student_workplan_t (
+    id bigint PRIMARY KEY, studenteduplanversion_id bigint, workplan_id bigint, removaldate_p date
+);
+CREATE TABLE IF NOT EXISTS epp_workplan_version_t (id bigint PRIMARY KEY, parent_id bigint);
+CREATE TABLE IF NOT EXISTS epp_workplan_t (
+    id bigint PRIMARY KEY, parent_id bigint, year_id bigint, term_id bigint
+);
+CREATE TABLE IF NOT EXISTS epp_year_epp_t (id bigint PRIMARY KEY, educationyear_id bigint);
+CREATE TABLE IF NOT EXISTS educationyear_t (id bigint PRIMARY KEY, intvalue_p integer);
+CREATE TABLE IF NOT EXISTS term_t (id bigint PRIMARY KEY, intvalue_p integer);
+CREATE TABLE IF NOT EXISTS epp_wprow_t (id bigint PRIMARY KEY, workplan_id bigint, sourcerow_id bigint);
+CREATE TABLE IF NOT EXISTS epp_wprow_regel_t (id bigint PRIMARY KEY, registryelementpart_id bigint);
+CREATE TABLE IF NOT EXISTS epp_reg_element_part_t (id bigint PRIMARY KEY, registryelement_id bigint);
+CREATE TABLE IF NOT EXISTS epp_epvrow_base_t (
+    id bigint PRIMARY KEY, guid_p text, owner_id bigint, excludedfromload_p boolean
+);
+CREATE TABLE IF NOT EXISTS epp_epvrow_distr_t (id bigint PRIMARY KEY, title_p text);
+CREATE TABLE IF NOT EXISTS epp_epvrow_regel_t (
+    id bigint PRIMARY KEY, registryelementtype_id bigint, registryelement_id bigint
+);
+CREATE TABLE IF NOT EXISTS epp_c_reg_struct_t (
+    id bigint PRIMARY KEY, code_p text, selectedbystudent_p boolean
+);
+CREATE TABLE IF NOT EXISTS epp_epvrowterm_t (
+    id bigint PRIMARY KEY, row_id bigint, term_id bigint, labor_p bigint
+);
+CREATE TABLE IF NOT EXISTS epp_reg_base_t (id bigint PRIMARY KEY, title_p text);
+CREATE TABLE IF NOT EXISTS epp_reg_discipline_t (id bigint PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS epp_custom_eduplan_row_term_t (
+    id bigint PRIMARY KEY, epvrowterm_id bigint, customeduplan_id bigint,
+    newterm_id bigint, excluded_p boolean
+);
+CREATE TABLE IF NOT EXISTS epp_c_loadtype_t (id bigint PRIMARY KEY, code_p text, catalogcode_p text);
+CREATE TABLE IF NOT EXISTS epp_epvrowterm_load_t (
+    id bigint PRIMARY KEY, rowterm_id bigint, loadtype_id bigint,
+    hours_p bigint, hoursi_p bigint, hourse_p bigint
+);
+"""
+
+
+@pytest.fixture
+async def two_databases():
+    """Подключить два разных тестовых контура с репликой схемы источника."""
+    source = os.getenv("LKS_CURRICULUM_SOURCE_TEST_DSN")
+    target = os.getenv("LKS_CURRICULUM_TEST_DSN")
+    if not source or not target:
+        if os.getenv("LKS_RUN_INTEGRATION") == "1":
+            pytest.fail("Требуются тестовые DSN источника и ЛКС")
+        pytest.skip("Требуются тестовые DSN источника и ЛКС")
+    source_url, target_url = make_url(source), make_url(target)
+    assert source_url.database != target_url.database
+    assert (source_url.database or "").endswith("_test")
+    assert (target_url.database or "").endswith("_test")
+    connection = await asyncpg.connect(
+        source_url.set(drivername="postgresql").render_as_string(hide_password=False)
+    )
+    engine = create_async_engine(target)
+    try:
+        await connection.execute(_FIXTURE_SCHEMA)
+        yield connection, async_sessionmaker(engine, expire_on_commit=False), source, target
+    finally:
+        await connection.close()
+        await engine.dispose()
+
+
+async def _seed(source, sessions):
+    base = (uuid4().int % 10**14) * 100
+    student, version, assignment, item, program = (uuid4() for _ in range(5))
+    async with source.transaction():
+        await source.execute("INSERT INTO source_personrole_t VALUES ($1, $2)", base, str(student))
+        await source.execute("INSERT INTO student_t VALUES ($1)", base)
+        await source.execute(
+            "INSERT INTO epp_eduplan_ver_t VALUES ($1, $2, false, false, false)", base, str(version)
+        )
+        await source.execute("INSERT INTO epp_eduplan_verblock_t VALUES ($1, $1)", base)
+        await source.execute("INSERT INTO epp_custom_eduplan_t VALUES ($1, $1)", base)
+        await source.execute(
+            "INSERT INTO epp_student_eduplanversion_t VALUES ($1, $1, $1, $1, $2, $1, NULL)",
+            base,
+            str(assignment),
+        )
+        await source.execute("INSERT INTO educationyear_t VALUES ($1, 2026)", base)
+        await source.execute("INSERT INTO epp_year_epp_t VALUES ($1, $1)", base)
+        await source.execute(
+            "INSERT INTO term_t VALUES ($1, 1), ($2, 2), ($3, 3)", base + 1, base + 2, base + 3
+        )
+        await source.execute(
+            "INSERT INTO epp_workplan_t VALUES ($1, $3, $3, $1), ($2, $3, $3, $2)", base + 1, base + 2, base
+        )
+        await source.execute("INSERT INTO epp_workplan_version_t VALUES ($1, $2)", base + 4, base + 2)
+        await source.execute(
+            "INSERT INTO epp_student_workplan_t VALUES ($1, $3, $1, NULL), ($2, $3, $4, NULL)",
+            base + 1,
+            base + 2,
+            base,
+            base + 4,
+        )
+        await source.execute("INSERT INTO epp_epvrow_base_t VALUES ($1, $2, $1, false)", base, str(item))
+        await source.execute("INSERT INTO epp_epvrow_distr_t VALUES ($1, 'Тестовая дисциплина')", base)
+        await source.execute("INSERT INTO epp_epvrow_regel_t VALUES ($1, $1, $1)", base)
+        await source.execute("INSERT INTO epp_reg_base_t VALUES ($1, 'Тестовая дисциплина')", base)
+        await source.execute("INSERT INTO epp_reg_discipline_t VALUES ($1)", base)
+        await source.execute(
+            "INSERT INTO epp_c_reg_struct_t VALUES ($1, 'eppRegistryDiscipline', false)", base
+        )
+        await source.execute(
+            "INSERT INTO epp_epvrowterm_t VALUES ($1, $3, $1, 100), ($2, $3, $2, 250)",
+            base + 1,
+            base + 3,
+            base,
+        )
+        await source.execute(
+            "INSERT INTO epp_custom_eduplan_row_term_t VALUES ($1, $2, $1, $3, false)",
+            base,
+            base + 3,
+            base + 2,
+        )
+        await source.execute(
+            "INSERT INTO epp_c_loadtype_t VALUES ($1, '4', 'eppELoadType'), ($2, '4', 'eppALoadType')",
+            base,
+            base + 4,
+        )
+        await source.execute(
+            "INSERT INTO epp_epvrowterm_load_t VALUES ($1, $1, $4, 3600, 0, 0), "
+            "($2, $2, $4, 3600, 0, 0), ($3, $2, $3, 1600, 0, 0)",
+            base + 1,
+            base + 3,
+            base + 4,
+            base,
+        )
+    async with sessions.begin() as session:
+        session.add(ScheduleDiscipline(source_id=str(base), title="Тестовая дисциплина"))
+    return (
+        base,
+        student,
+        {
+            "program_id": str(program),
+            "source_version_id": str(version),
+            "year": 2026,
+            "term_numbers": [1, 2],
+            "max_hours": 100,
+            "max_credits": "4.00",
+            "labor_unit": "credit_hundredths",
+        },
+    )
+
+
+async def _invoke(student, rules_file, source, target):
+    return await asyncio.to_thread(
+        subprocess.run,  # noqa: S603
+        [
+            sys.executable,
+            "-m",
+            "scripts.sync_curriculum",
+            "--student-id",
+            str(student),
+            "--year",
+            "2026",
+            "--rules",
+            str(rules_file),
+        ],
+        cwd=_BACKEND,
+        env=os.environ
+        | {
+            "APP_ENV": "dev",
+            "TANDEM_DB_DSN": source,
+            "LKS_DB_DSN": target,
+            "TANDEM_POOL_MIN": "1",
+            "TANDEM_POOL_MAX": "1",
+            "PYTHONIOENCODING": "utf-8",
+        },
+        capture_output=True,
+        encoding="utf-8",
+        timeout=15,
+    )
+
+
+async def _read_target(sessions, student):
+    async with sessions.begin() as session:
+        plan = (
+            await session.scalars(select(IndividualPlan).where(IndividualPlan.student_id == student))
+        ).one()
+        item = (await session.scalars(select(PlanItem).where(PlanItem.plan_id == plan.id))).one()
+        events = set(
+            (
+                await session.scalars(
+                    select(OutboxEvent.event_type).where(OutboxEvent.subject == str(plan.id))
+                )
+            ).all()
+        )
+        count = len(
+            (await session.scalars(select(OutboxEvent.id).where(OutboxEvent.subject == str(plan.id)))).all()
+        )
+        return plan, item, events, count
+
+
+async def test_cli_reads_annual_assignment_and_recovers_from_unsupported_option(
+    two_databases, tmp_path
+) -> None:
+    """Пройти CLI, повтор, обновление и резерв без записи в базу источника со стороны команды."""
+    source, sessions, source_url, target_url = two_databases
+    base, student, rules = await _seed(source, sessions)
+    rules_file = tmp_path / "curriculum-rules.json"
+    rules_file.write_text(json.dumps(rules), encoding="utf-8")
+
+    assert (await _invoke(student, rules_file, source_url, target_url)).stdout.strip() == "current"
+    plan, item, events, count = await _read_target(sessions, student)
+    assert (item.hours, str(item.credits), plan.year) == (72, "3.50", 2026)
+    assert plan.electives_open_at is None and plan.electives_close_at is None
+    assert events == {"curriculum.plan.imported"} and count == 1
+
+    assert (await _invoke(student, rules_file, source_url, target_url)).stdout.strip() == "current"
+    same, same_item, _, count = await _read_target(sessions, student)
+    assert (same.id, same_item.id, same.source_revision) == (plan.id, item.id, plan.source_revision)
+    assert same.source_updated_at > plan.source_updated_at and count == 1
+
+    await source.execute("UPDATE epp_epvrowterm_load_t SET hours_p = 4000 WHERE id = $1", base + 3)
+    assert (await _invoke(student, rules_file, source_url, target_url)).stdout.strip() == "current"
+    refreshed, new_item, events, count = await _read_target(sessions, student)
+    assert new_item.id == item.id and new_item.hours == 76
+    assert refreshed.source_revision != same.source_revision
+    assert events == {"curriculum.plan.imported", "curriculum.plan.refreshed"} and count == 2
+
+    await source.execute("UPDATE epp_c_reg_struct_t SET selectedbystudent_p = true WHERE id = $1", base)
+    result = await _invoke(student, rules_file, source_url, target_url)
+    assert result.returncode == 0 and result.stdout.strip().splitlines()[-1] == "cached"
+    preserved, preserved_item, _, count = await _read_target(sessions, student)
+    assert (
+        preserved.source_revision == refreshed.source_revision and preserved_item.hours == 76 and count == 2
+    )
+
+
+async def test_cli_rejects_incomplete_year_without_snapshot(two_databases, tmp_path) -> None:
+    """Вернуть 503 без записи при отсутствии периода подтверждённого учебного года."""
+    source, sessions, source_url, target_url = two_databases
+    _, student, rules = await _seed(source, sessions)
+    rules["term_numbers"] = [1, 2, 3]
+    rules_file = tmp_path / "curriculum-rules.json"
+    rules_file.write_text(json.dumps(rules), encoding="utf-8")
+    result = await _invoke(student, rules_file, source_url, target_url)
+    assert result.returncode == 1 and "curriculum_source_unavailable" in result.stderr
+    async with sessions.begin() as session:
+        assert (
+            await session.scalar(select(IndividualPlan.id).where(IndividualPlan.student_id == student))
+            is None
+        )
+
+
+async def test_cli_does_not_replace_complete_view_snapshot(two_databases, tmp_path) -> None:
+    """Сохранить темы и подтверждённый результат ранее импортированного плана."""
+    source, sessions, source_url, target_url = two_databases
+    base, student, rules = await _seed(source, sessions)
+    assignment_guid = await source.fetchval(
+        "SELECT guid_p FROM epp_student_eduplanversion_t WHERE id=$1", base
+    )
+    item_guid = await source.fetchval("SELECT guid_p FROM epp_epvrow_base_t WHERE id=$1", base)
+    confirmed = CurriculumSnapshot(
+        student_id=student,
+        program_id=UUID(rules["program_id"]),
+        year=2026,
+        source_plan_id=assignment_guid,
+        source_revision="confirmed-view",
+        source_updated_at=datetime.now(UTC) - timedelta(days=1),
+        max_hours=100,
+        max_credits=Decimal("4.00"),
+        items=[
+            CurriculumItemSnapshot(
+                source_item_id=item_guid,
+                discipline_id=str(base),
+                title="Тестовая дисциплина",
+                hours=72,
+                credits=Decimal("3.50"),
+                topics={"example": "Тема"},
+                earned=True,
+            )
+        ],
+    )
+    async with sessions.begin() as session:
+        plan_id = await import_confirmed_plan(session, confirmed)
+    rules_file = tmp_path / "curriculum-rules.json"
+    rules_file.write_text(json.dumps(rules), encoding="utf-8")
+    result = await _invoke(student, rules_file, source_url, target_url)
+    assert result.returncode == 0 and result.stdout.strip().splitlines()[-1] == "cached"
+    plan, item, events, count = await _read_target(sessions, student)
+    assert plan.id == plan_id and item.earned is True and item.topics == {"example": "Тема"}
+    assert events == {"curriculum.plan.imported"} and count == 1
