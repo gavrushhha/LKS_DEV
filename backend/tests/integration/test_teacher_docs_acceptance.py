@@ -150,9 +150,10 @@ async def test_create_file_route_sed_archive_and_preserved_access(full_api, monk
     assert all(
         response.status_code == 200 and response.json()["status"] == "archived" for response in archived
     )
-    assert all(response.json()["attachments"][0]["id"] == item["id"] for response in archived)
+    assert all(response.json() == {"id": doc["id"], "status": "archived"} for response in archived)
     assert (await client.post(path + "/archive", headers=_headers(full_api))).status_code == 200
-    assert (await client.get(path, headers=_headers(full_api))).json()["status"] == "archived"
+    card = (await client.get(path, headers=_headers(full_api))).json()
+    assert card["status"] == "archived" and card["attachments"][0]["id"] == item["id"]
     archive = (await client.get(ROOT, params={"status": "archived"}, headers=_headers(full_api))).json()
     assert [row["id"] for row in archive["items"]] == [doc["id"]]
     assert (

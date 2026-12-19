@@ -130,6 +130,16 @@ async def test_archive_rolls_back_status_audit_and_event_on_failure(api, monkeyp
     assert (await api.client.post(f"{ROOT}/{doc['id']}/archive")).status_code == 200
 
 
+async def test_archive_grant_does_not_expose_card_without_read_grant(api):
+    """Не выдавать карточку и имена файлов в ответ на отдельное право архивирования."""
+    doc = await _document(api, "approved")
+    api.provider.has_access.side_effect = lambda user, resource, identifier, action: action == "doc_archive"
+    response = await api.client.post(f"{ROOT}/{doc['id']}/archive")
+    assert response.status_code == 200 and response.json() == {"id": doc["id"], "status": "archived"}
+    assert (await api.client.get(f"{ROOT}/{doc['id']}")).status_code == 403
+    assert (await api.client.get(ROOT, params={"status": "archived"})).status_code == 403
+
+
 async def test_unknown_document_is_404_and_invalid_id_is_400(api):
     """Вернуть контролируемые ошибки для неверных идентификаторов архива."""
     assert (await api.client.post(f"{ROOT}/{uuid4()}/archive")).status_code == 404

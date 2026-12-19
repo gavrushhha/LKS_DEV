@@ -80,6 +80,13 @@ class DocResult(BaseModel):
     attachments: list[AttachmentResult] = Field(default_factory=list)
 
 
+class DocArchiveResult(BaseModel):
+    """Подтверждение архивирования без полей карточки и метаданных файлов."""
+
+    id: UUID
+    status: Literal["archived"]
+
+
 class DocList(BaseModel):
     """Страница собственных документов в стабильном порядке UUID."""
 

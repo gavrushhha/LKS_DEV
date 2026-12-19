@@ -8435,7 +8435,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DocResult"
+                  "$ref": "#/components/schemas/DocArchiveResult"
                 }
               }
             }
@@ -13036,6 +13036,27 @@
         ],
         "title": "DictionaryItem",
         "description": "Запись с исходным строковым ID; UUID сохранён для совместимости старых заглушек."
+      },
+      "DocArchiveResult": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "status": {
+            "type": "string",
+            "const": "archived",
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status"
+        ],
+        "title": "DocArchiveResult",
+        "description": "Подтверждение архивирования без полей карточки и метаданных файлов."
       },
       "DocCreate": {
         "properties": {
