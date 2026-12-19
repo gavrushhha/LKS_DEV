@@ -352,7 +352,9 @@ class NativeTandemCurriculumSource:
                     program_id = program_id or self._rules.source_program_id
                 if program_id is None:
                     raise CurriculumSourceUnavailable("Нет подтверждённой привязки образовательной программы")
-                periods = await source.fetch(PERIODS, assignment.id, year, assignment.regular_block_id)
+                periods = await source.fetch(
+                    PERIODS, assignment.id, year, assignment.regular_block_id, assignment.customeduplan_id
+                )
                 term_numbers = self._rules.term_numbers
                 if (
                     len(periods) != len(term_numbers)
@@ -364,7 +366,7 @@ class NativeTandemCurriculumSource:
                     )
                 if any(period["has_unmatched"] for period in periods):
                     raise CurriculumSourceUnavailable(
-                        "Дисциплина рабочего плана не сопоставлена со строкой блока"
+                        "Строка рабочего плана не сопоставлена с нагрузкой блока на этот семестр"
                     )
                 regular_terms = [period["term_number"] for period in periods if period["uses_regular_block"]]
                 rows = await source.fetch(

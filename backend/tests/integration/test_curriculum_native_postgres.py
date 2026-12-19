@@ -379,6 +379,40 @@ async def test_cli_refuses_unmatched_workplan_discipline(two_databases, tmp_path
         assert after.id == before.id and after.source_revision == before.source_revision and count == 1
 
 
+async def test_cli_requires_matching_effective_term(two_databases, tmp_path) -> None:
+    """Сопоставить семестр по номеру с учётом переносов и исключения строки из ИУП."""
+    source, sessions, source_url, target_url = two_databases
+    base, student, rules = await _seed(source, sessions)
+    rules_file = tmp_path / "curriculum-rules.json"
+    rules_file.write_text(json.dumps(rules), encoding="utf-8")
+    await source.execute("UPDATE epp_epvrowterm_t SET term_id=$1 WHERE id=$2", base + 3, base + 1)
+    refused = await _invoke(student, rules_file, source_url, target_url)
+    assert refused.returncode == 1 and "curriculum_source_unavailable" in refused.stderr
+    async with sessions.begin() as session:
+        assert (
+            await session.scalar(select(IndividualPlan.id).where(IndividualPlan.student_id == student))
+            is None
+        )
+
+    await source.execute("INSERT INTO term_t VALUES ($1, 1)", base + 8)
+    await source.execute(
+        "INSERT INTO epp_custom_eduplan_row_term_t VALUES ($1, $1, $2, $3, false)",
+        base + 1,
+        base,
+        base + 8,
+    )
+    moved = await _invoke(student, rules_file, source_url, target_url)
+    assert moved.returncode == 0 and moved.stdout.strip() == "current", moved.stderr
+    before, item, _, _ = await _read_target(sessions, student)
+    assert (item.hours, item.credits) == (72, Decimal("3.50"))
+
+    await source.execute("UPDATE epp_custom_eduplan_row_term_t SET excluded_p=true WHERE id=$1", base + 1)
+    cached = await _invoke(student, rules_file, source_url, target_url)
+    assert cached.returncode == 0 and cached.stdout.strip().splitlines()[-1] == "cached"
+    preserved, _, _, count = await _read_target(sessions, student)
+    assert (preserved.id, preserved.source_revision, count) == (before.id, before.source_revision, 1)
+
+
 async def _tandem_row(
     source, *, row_id, block, term, credits, load_type, code=None, parent=None, group_size=None
 ):

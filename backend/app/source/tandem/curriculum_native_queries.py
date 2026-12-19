@@ -63,6 +63,7 @@ PERIODS = """
                  COALESCE(expected_base.owner_id = $3::bigint, false))
             OR expected_base.id IS NULL
             OR part.registryelement_id IS DISTINCT FROM expected_item.registryelement_id
+            OR effective_rows.n <> 1
         ) IS TRUE AS has_unmatched,
         bool_or(expected_base.owner_id = $3::bigint) IS TRUE AS uses_regular_block
         FROM public.epp_wprow_t AS actual
@@ -71,6 +72,17 @@ PERIODS = """
         LEFT JOIN public.epp_epvrow_base_t AS expected_base ON expected_base.id = expected_item.id
         LEFT JOIN public.epp_c_reg_struct_t AS kind ON kind.id = expected_item.registryelementtype_id
         LEFT JOIN public.epp_reg_element_part_t AS part ON part.id = actual_item.registryelementpart_id
+        LEFT JOIN LATERAL (
+            SELECT count(*) AS n
+            FROM public.epp_epvrow_distr_t AS distribution
+            JOIN public.epp_epvrowterm_t AS row_term ON row_term.row_id = distribution.id
+            LEFT JOIN public.epp_custom_eduplan_row_term_t AS change
+                   ON change.epvrowterm_id = row_term.id AND change.customeduplan_id = $4
+            JOIN public.term_t AS effective_term
+                 ON effective_term.id = COALESCE(change.newterm_id, row_term.term_id)
+            WHERE distribution.id = expected_item.id AND change.excluded_p IS NOT TRUE
+                  AND effective_term.intvalue_p = period.intvalue_p
+        ) AS effective_rows ON TRUE
         WHERE actual.workplan_id = link.workplan_id
           AND (kind.code_p = 'eppRegistryDiscipline' OR kind.code_p LIKE 'eppRegistryDiscipline.%'
                OR kind.code_p = 'eppRegistryPractice' OR kind.code_p LIKE 'eppRegistryPractice.%'
