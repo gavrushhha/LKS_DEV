@@ -6418,7 +6418,8 @@ paths:
       tags:
       - Teacher documents
       summary: Запустить согласование своего документа
-      description: Запустить маршрут из черновика или вернуть результат прежнего запуска.
+      description: Запустить или подтвердить запуск маршрута, возвращая его состояние
+        только с правом чтения.
       operationId: startTeacherDocRoute
       security:
       - bearerAuth: []
@@ -6442,7 +6443,10 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/RouteResult'
+                anyOf:
+                - $ref: '#/components/schemas/RouteResult'
+                - $ref: '#/components/schemas/RouteStartReceipt'
+                title: Response Startteacherdocroute
         '400':
           description: Некорректный маршрут
           content:
@@ -10613,6 +10617,23 @@ components:
       - steps
       title: RouteStart
       description: Упорядоченный список шагов нового маршрута.
+    RouteStartReceipt:
+      properties:
+        doc_id:
+          type: string
+          format: uuid
+          title: Doc Id
+        route_started:
+          type: boolean
+          const: true
+          title: Route Started
+      additionalProperties: false
+      type: object
+      required:
+      - doc_id
+      - route_started
+      title: RouteStartReceipt
+      description: Квитанция о принятии команды запуска маршрута.
     RouteStepCreate:
       properties:
         assignee_user_id:

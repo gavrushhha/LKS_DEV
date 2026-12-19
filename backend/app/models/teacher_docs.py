@@ -87,6 +87,7 @@ class DocApprovalTask(Base):
     step_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     assignee_user_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    decision_result: Mapped[dict[str, object] | None] = mapped_column(JSON)
 
 
 class DocAttachment(Base):

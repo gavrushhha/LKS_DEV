@@ -11,7 +11,7 @@ from app.core.deps import CurrentUser
 from app.core.errors import PROBLEM_CONTENT_TYPE
 from app.core.lks_db import LksSessionDep
 from app.integrations.doc_assignees import DocAssignees, get_doc_assignees
-from app.schemas.doc_workflow import RouteResult, RouteStart, TaskDecisionResult
+from app.schemas.doc_workflow import RouteResult, RouteStart, RouteStartReceipt, TaskDecisionResult
 from app.services.doc_workflow import DocWorkflowService
 
 router = APIRouter(
@@ -52,8 +52,10 @@ WorkflowDep = Annotated[DocWorkflowService, Depends(get_doc_workflow)]
 @router.post(
     "/{doc_id}/route", operation_id="startTeacherDocRoute", summary="Запустить согласование своего документа"
 )
-async def start(doc_id: UUID, data: RouteStart, user: CurrentUser, service: WorkflowDep) -> RouteResult:
-    """Запустить маршрут из черновика или вернуть результат прежнего запуска."""
+async def start(
+    doc_id: UUID, data: RouteStart, user: CurrentUser, service: WorkflowDep
+) -> RouteResult | RouteStartReceipt:
+    """Запустить или подтвердить запуск маршрута, возвращая его состояние только с правом чтения."""
     return await service.start(user, doc_id, data)
 
 

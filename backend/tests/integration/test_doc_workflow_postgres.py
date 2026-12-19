@@ -55,6 +55,8 @@ async def test_linear_approval_creates_only_current_task(api, monkeypatch, count
     assert [step["order"] for step in route["steps"]] == list(range(1, count + 1))
     assert [step["task"] is not None for step in route["steps"]] == [True] + [False] * (count - 1)
     task_id = route["steps"][0]["task"]["id"]
+    first_decision_path = f"{ROOT}/tasks/{task_id}/approve"
+    first_result = None
     for index, user in enumerate(users):
         _identity(monkeypatch, user)
         response = await api.client.post(f"{ROOT}/tasks/{task_id}/approve")
@@ -67,6 +69,16 @@ async def test_linear_approval_creates_only_current_task(api, monkeypatch, count
         state = await _state(api, doc)
         assert len(state[2]) == min(index + 2, count)
         assert sum(task.status == "pending" for task in state[2]) == (index < count - 1)
+        if index == 0:
+            first_result = result
+            assert (
+                next(task for task in state[2] if str(task.id) == result["task"]["id"]).decision_result
+                == result
+            )
+        else:
+            _identity(monkeypatch, users[0])
+            repeated = await api.client.post(first_decision_path)
+            assert repeated.status_code == 200 and repeated.json() == first_result
     assert task_id is None
     _identity(monkeypatch, api.actor, ("teacher",))
     final = await api.client.get(f"{ROOT}/{doc['id']}/route")
@@ -181,6 +193,40 @@ async def test_start_requires_submit_and_owner_and_route_read_requires_read(api,
     assert (await api.client.get(f"{ROOT}/{doc['id']}/route")).status_code == 403
     state = await _state(api, doc)
     assert state[0] == "draft" and not state[1] and not state[2]
+
+
+@pytest.mark.parametrize("initial_read", [False, True])
+async def test_start_and_replay_limit_response_to_current_read_grant(api, initial_read):
+    """Вернуть квитанцию при отсутствии или отзыве права чтения без повторных изменений."""
+    doc = (await api.client.post(ROOT, json=DOC)).json()
+    path = f"{ROOT}/{doc['id']}/route"
+    body = {"steps": [{"assignee_user_id": str(uuid4())}]}
+    receipt = {"doc_id": doc["id"], "route_started": True}
+    allowed = {"doc_submit", "doc_read"} if initial_read else {"doc_submit"}
+    api.provider.has_access.side_effect = lambda _, __, ___, action: action in allowed
+
+    started = await api.client.post(path, json=body)
+    assert started.status_code == 200, started.text
+    if initial_read:
+        readable = await api.client.get(path)
+        assert readable.status_code == 200 and readable.json() == started.json()
+    else:
+        assert started.json() == receipt
+
+    allowed.discard("doc_read")
+    repeated = await api.client.post(path, json=body)
+    assert repeated.status_code == 200 and repeated.json() == receipt
+    assert (await api.client.get(path)).status_code == 403
+    changed = {"steps": [{"assignee_user_id": str(uuid4())}]}
+    assert (await api.client.post(path, json=changed)).status_code == 409
+    allowed.add("doc_read")
+    full = await api.client.post(path, json=body)
+    assert full.status_code == 200 and full.json()["steps"][0]["task"]["status"] == "pending"
+    if initial_read:
+        assert full.json() == started.json()
+    state = await _state(api, doc)
+    assert state[0] == "in_review" and len(state[1]) == len(state[2]) == 1
+    assert len(state[3]) == len(state[4]) == 2
 
 
 async def test_role_assignment_is_snapshotted_but_role_must_remain(api, monkeypatch, tmp_path):

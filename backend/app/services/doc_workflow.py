@@ -15,6 +15,7 @@ from app.schemas.doc_workflow import (
     ApprovalTaskResult,
     RouteResult,
     RouteStart,
+    RouteStartReceipt,
     RouteStepResult,
     TaskDecisionResult,
 )
@@ -71,9 +72,11 @@ class DocWorkflowService:
             result = await self._result(await self.docs._own(actor, doc_id, lock=True))
         return result
 
-    async def start(self, user: User, doc_id: UUID, data: RouteStart) -> RouteResult:
+    async def start(self, user: User, doc_id: UUID, data: RouteStart) -> RouteResult | RouteStartReceipt:
         """Зафиксировать назначения и создать только первую задачу маршрута один раз."""
         actor = await self.docs._actor(user, "submit")
+        can_read = await self.access.has_access(user.id, "teacher", str(actor), "doc_read", fresh=True)
+        receipt = RouteStartReceipt(doc_id=doc_id, route_started=True)
         async with self.session.begin():
             doc = await self.docs._own(actor, doc_id, lock=True)
             steps = await self._steps(doc.id)
@@ -88,7 +91,7 @@ class DocWorkflowService:
             ):
                 raise ApiError(409, "doc_route_exists", "Нельзя изменить запущенный или сохранённый маршрут")
             if tasks:
-                return await self._result(doc)
+                return await self._result(doc) if can_read else receipt
             if doc.status != "draft":
                 raise ApiError(409, "doc_not_draft", "Запустить маршрут можно только из черновика")
             pending = await self.session.scalar(
@@ -132,7 +135,7 @@ class DocWorkflowService:
             )
             doc.status = "in_review"
             await self.docs._changed(doc, actor, "route_started")
-            result = await self._result(doc)
+            result = await self._result(doc) if can_read else receipt
         return result
 
     async def decide(self, user: User, task_id: UUID, *, approve: bool) -> TaskDecisionResult:
@@ -181,38 +184,40 @@ class DocWorkflowService:
             if task.status != "pending":
                 if task.status != decision:
                     raise ApiError(409, "doc_task_decided", "По задаче уже принято другое решение")
+                return TaskDecisionResult.model_validate(task.decision_result)
+
+            completed = {item.step_id for item in tasks if item.status == "approved"}
+            previous = {step.id for step in steps if step.order < current.order}
+            if doc.status != "in_review" or completed != previous or len(tasks) != len(previous) + 1:
+                raise ApiError(409, "doc_task_not_current", "Задача не является текущим шагом")
+
+            task.status = decision
+            following = next((step for step in steps if step.order > current.order), None)
+            next_task_id = None
+            if not approve:
+                doc.status = "rejected"
+            elif following is None:
+                doc.status = "approved"
             else:
-                completed = {item.step_id for item in tasks if item.status == "approved"}
-                previous = {step.id for step in steps if step.order < current.order}
-                if doc.status != "in_review" or completed != previous or len(tasks) != len(previous) + 1:
-                    raise ApiError(409, "doc_task_not_current", "Задача не является текущим шагом")
-                task.status = decision
-                following = next((step for step in steps if step.order > current.order), None)
-                if not approve:
-                    doc.status = "rejected"
-                elif following is None:
-                    doc.status = "approved"
-                else:
-                    assignee = following.resolved_user_id or following.assignee_user_id
-                    if assignee is None:
-                        raise ApiError(
-                            409, "doc_assignee_unresolved", "Следующий согласующий не зафиксирован"
-                        )
-                    self.session.add(
-                        DocApprovalTask(
-                            id=uuid4(),
-                            doc_id=doc.id,
-                            step_id=following.id,
-                            assignee_user_id=assignee,
-                            status="pending",
-                        )
+                assignee = following.resolved_user_id or following.assignee_user_id
+                if assignee is None:
+                    raise ApiError(409, "doc_assignee_unresolved", "Следующий согласующий не зафиксирован")
+                next_task_id = uuid4()
+                self.session.add(
+                    DocApprovalTask(
+                        id=next_task_id,
+                        doc_id=doc.id,
+                        step_id=following.id,
+                        assignee_user_id=assignee,
+                        status="pending",
                     )
-                await self.docs._changed(doc, actor, f"task_{decision}", task_id=task.id)
-            active = next((item.id for item in await self._tasks(doc.id) if item.status == "pending"), None)
+                )
             result = TaskDecisionResult(
                 doc_id=doc.id,
                 status=cast(DocStatus, doc.status),
                 task=ApprovalTaskResult.model_validate(task),
-                next_task_id=active,
+                next_task_id=next_task_id,
             )
+            task.decision_result = result.model_dump(mode="json")
+            await self.docs._changed(doc, actor, f"task_{decision}", task_id=task.id)
         return result

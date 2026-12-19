@@ -68,6 +68,14 @@ class RouteResult(BaseModel):
     steps: list[RouteStepResult]
 
 
+class RouteStartReceipt(BaseModel):
+    """Квитанция о принятии команды запуска маршрута."""
+
+    model_config = ConfigDict(extra="forbid")
+    doc_id: UUID
+    route_started: Literal[True]
+
+
 class TaskDecisionResult(BaseModel):
     """Результат решения текущего шага и UUID следующей задачи."""
 
