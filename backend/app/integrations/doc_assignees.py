@@ -1,11 +1,12 @@
 """Серверные назначения согласующих по роли для документов владельца."""
 
 import asyncio
+import json
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
 from app.core.config import settings
 from app.core.errors import ApiError
@@ -16,6 +17,23 @@ class AssigneeBindings(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     owners: dict[UUID, dict[str, list[UUID]]]
+
+    @field_validator("owners", mode="before")
+    @classmethod
+    def unique_owners(cls, value: Any) -> Any:
+        """Не разрешать несколько записей одного UUID в различном представлении."""
+        if isinstance(value, dict) and len({UUID(str(key)) for key in value}) != len(value):
+            raise ValueError("Неоднозначные UUID владельцев")
+        return value
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Повторяющийся ключ назначений")
+        result[key] = value
+    return result
 
 
 class DocAssignees(Protocol):
@@ -39,7 +57,7 @@ class FileDocAssignees:
             return {}
         try:
             content = await asyncio.to_thread(Path(self.path).read_text, encoding="utf-8-sig")
-            bindings = AssigneeBindings.model_validate_json(content)
+            bindings = AssigneeBindings.model_validate(json.loads(content, object_pairs_hook=_unique_object))
         except (OSError, UnicodeError, ValidationError, ValueError):
             raise ApiError(503, "doc_assignees_unavailable", "Не настроены назначения согласующих") from None
         assigned = bindings.owners.get(owner, {})

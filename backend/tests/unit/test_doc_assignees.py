@@ -54,3 +54,22 @@ async def test_empty_and_ambiguous_role_is_unavailable(tmp_path, count):
     with pytest.raises(ApiError) as error:
         await FileDocAssignees(str(path)).resolve(owner, {"methodist"})
     assert error.value.status_code == 503
+
+
+@pytest.mark.parametrize("duplicate", ["role", "owner", "owner_case"])
+async def test_duplicate_json_keys_are_rejected(tmp_path, duplicate):
+    """Не принять последнее из нескольких конфликтующих серверных назначений."""
+    owner, first, second = uuid4(), uuid4(), uuid4()
+    if duplicate == "role":
+        text = f'{{"owners":{{"{owner}":{{"methodist":["{first}"],"methodist":["{second}"]}}}}}}'
+    else:
+        alternate = str(owner).upper() if duplicate == "owner_case" else str(owner)
+        text = (
+            f'{{"owners":{{"{owner}":{{"methodist":["{first}"]}},'
+            f'"{alternate}":{{"methodist":["{second}"]}}}}}}'
+        )
+    path = tmp_path / "bindings.json"
+    path.write_text(text)
+    with pytest.raises(ApiError) as error:
+        await FileDocAssignees(str(path)).resolve(owner, {"methodist"})
+    assert error.value.status_code == 503

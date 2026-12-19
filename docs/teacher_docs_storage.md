@@ -60,6 +60,7 @@ python -m pytest -q tests/integration/test_teacher_docs_storage_postgres.py
 | `DELETE /{doc_id}/attachments/{file_id}` | Удалить связь вложения с черновиком |
 
 Базовый путь используется без завершающего `/`. Владелец и статус назначаются сервером.
+PATCH требует `doc_write` и `doc_read`, поскольку возвращает полную карточку.
 Курсор — UUID последней возвращённой строки, порядок по UUID; `next_cursor=null`
 означает конец списка. Фильтры применяются до пагинации.
 
@@ -134,7 +135,11 @@ python -m pytest -q tests/integration/test_teacher_docs_storage_postgres.py
 Неподтверждённое вложение блокирует запуск до подтверждения или удаления.
 После запуска содержимое и вложения документа менять нельзя.
 
-Для ролевых шагов задать `TEACHER_DOCS_ASSIGNEES_FILE` — путь к серверному JSON:
+Для ролевых шагов задать `TEACHER_DOCS_ASSIGNEES_FILE` — путь к серверному JSON.
+В Docker Compose файл по умолчанию читается из `/teacher-docs-bindings/assignees.json`,
+каталог `./secrets/teacher-docs` подключается только на чтение. Другой каталог
+хоста можно задать переменной `TEACHER_DOCS_ASSIGNEES_HOST_DIR`. Повторяющиеся ключи
+JSON и несколько представлений одного UUID владельца отклоняются как неоднозначные.
 
 ```json
 {
