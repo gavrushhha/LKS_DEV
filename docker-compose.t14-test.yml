@@ -1,0 +1,61 @@
+# Одноразовая синтетическая среда. Не объединять с обычным Compose-файлом.
+name: lks-observability-synthetic
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: synthetic
+      POSTGRES_PASSWORD: synthetic
+      POSTGRES_DB: synthetic
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U synthetic -d synthetic"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [isolated]
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [isolated]
+
+  migrate:
+    build: ./backend
+    environment:
+      APP_ENV: dev
+      LKS_DB_DSN: postgresql+asyncpg://synthetic:synthetic@postgres:5432/synthetic
+      TANDEM_MODE: snapshot
+      TANDEM_DB_DSN: ""
+      TANDEM_BUS_URL: ""
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres: {condition: service_healthy}
+    networks: [isolated]
+
+  api:
+    build: ./backend
+    environment:
+      APP_ENV: dev
+      LKS_DB_DSN: postgresql+asyncpg://synthetic:synthetic@postgres:5432/synthetic
+      REDIS_DSN: redis://redis:6379/0
+      TANDEM_MODE: snapshot
+      TANDEM_DB_DSN: ""
+      TANDEM_BUS_URL: ""
+      IDENTITY_JWKS_URL: ""
+      ACCESS_BASE_URL: ""
+      OTEL_TRACES_ENDPOINT: ""
+    ports:
+      - "127.0.0.1:${LKS_TEST_API_PORT:?Укажите свободный локальный порт}:8000"
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    networks: [isolated]
+
+networks:
+  isolated:
+    internal: true

@@ -3,6 +3,7 @@
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -20,6 +21,7 @@ class Settings(BaseSettings):
     app_name: str = "lks-education"
     journal_utc_offset_minutes: int = Field(default=180, ge=-14 * 60, le=14 * 60)
     log_level: str = "INFO"
+    otel_traces_endpoint: str = ""
 
     lks_db_dsn: SecretStr = SecretStr("postgresql+asyncpg://lks:lks@localhost:5432/lks")
 
@@ -89,6 +91,18 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_environment(self) -> "Settings":
+        if self.otel_traces_endpoint:
+            endpoint = urlsplit(self.otel_traces_endpoint)
+            if (
+                endpoint.scheme not in {"http", "https"}
+                or not endpoint.hostname
+                or endpoint.username is not None
+                or endpoint.password is not None
+                or endpoint.query
+                or endpoint.fragment
+                or (self.app_env != "dev" and endpoint.scheme != "https")
+            ):
+                raise ValueError("OTEL_TRACES_ENDPOINT должен быть адресом без учётных данных и параметров")
         if self.statement_files_directory and self.app_env != "dev":
             raise ValueError("Локальное хранилище ведомостей разрешено только для dev")
         if self.statement_files_directory and self.statement_s3_bucket:

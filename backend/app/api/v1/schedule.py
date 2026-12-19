@@ -180,6 +180,7 @@ async def get_schedule(
             "Источник расписания недоступен",
         ) from exc
 
+    request.state.schedule_cache_status = result.cache_status
     await _set_freshness_header(request, response, result)
     etag = _schedule_etag(result.schedule, view)
     response.headers["ETag"] = etag
