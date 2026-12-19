@@ -126,9 +126,11 @@ async def _run_report_jobs(app: FastAPI) -> None:
         try:
             async with app.state.db_sessions() as queue_session, app.state.db_sessions() as data_session:
                 identity = StubAccessProvider.from_file(settings.access_stub_policy_file, environment="dev")
+                # Для фонового задания права и личность должны происходить из одной актуальной политики.
+                report_access = AccessClient(identity)
                 summary = JournalSummaryService(
                     JournalSummaryRepository(data_session),
-                    JournalReadAccess(data_session, app.state.access_client),
+                    JournalReadAccess(data_session, report_access),
                     TandemSummaryCalculation(),
                 )
                 worker = ReportJobWorker(
