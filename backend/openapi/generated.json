@@ -2225,6 +2225,347 @@
         }
       }
     },
+    "/api/v1/reports/types": {
+      "get": {
+        "tags": [
+          "Reports"
+        ],
+        "summary": "Каталог видов отчётов",
+        "description": "Проверить разрешение на каталог и вернуть его содержимое.",
+        "operationId": "listReportTypes",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ReportTypeInfo"
+                  },
+                  "type": "array",
+                  "title": "Response Listreporttypes"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Требуется аутентификация",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Недостаточно прав",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Проверка доступа недоступна",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/reports/export": {
+      "post": {
+        "tags": [
+          "Reports"
+        ],
+        "summary": "Сформировать отчёт",
+        "description": "Проверить область данных и сформировать небольшой отчёт.",
+        "operationId": "exportReport",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportExportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "401": {
+            "description": "Требуется аутентификация",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Недостаточно прав",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Проверка доступа недоступна",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Некорректные или неподдерживаемые параметры",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Превышено время формирования отчёта"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/reports/jobs/{job_id}": {
+      "get": {
+        "tags": [
+          "Reports"
+        ],
+        "summary": "Состояние задания отчёта",
+        "description": "Показать владельцу состояние и срок хранения результата.",
+        "operationId": "getReportJob",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Getreportjob"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Некорректные параметры запроса",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/reports/dev/schedules/{schedule_id}/run": {
+      "post": {
+        "tags": [
+          "Reports"
+        ],
+        "summary": "Run Report Schedule",
+        "description": "Вручную запустить принадлежащее пользователю расписание в dev.",
+        "operationId": "runReportSchedule",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "schedule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Schedule Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Runreportschedule"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Некорректные параметры запроса",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/reports/dev/schedules": {
+      "post": {
+        "tags": [
+          "Reports"
+        ],
+        "summary": "Create Report Schedule",
+        "description": "Сохранить расписание владельца для ручного запуска в dev.",
+        "operationId": "createReportSchedule",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportScheduleCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object",
+                  "title": "Response Createreportschedule"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Некорректные параметры запроса",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/reports/jobs/{job_id}/download": {
+      "get": {
+        "tags": [
+          "Reports"
+        ],
+        "summary": "Скачать готовый отчёт",
+        "description": "Проверить владельца, TTL и актуальный доступ перед выдачей файла.",
+        "operationId": "downloadReportJob",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "400": {
+            "description": "Некорректные параметры запроса",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/gradebook/{student_id}/semesters": {
       "get": {
         "tags": [
@@ -12770,6 +13111,147 @@
           "name"
         ],
         "title": "Ref"
+      },
+      "ReportExportRequest": {
+        "properties": {
+          "type": {
+            "$ref": "#/components/schemas/ReportType"
+          },
+          "params": {
+            "$ref": "#/components/schemas/ReportParameters"
+          },
+          "format": {
+            "$ref": "#/components/schemas/ReportFormat"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "type",
+          "params",
+          "format"
+        ],
+        "title": "ReportExportRequest",
+        "description": "Вид, параметры и формат синхронного отчёта."
+      },
+      "ReportFormat": {
+        "type": "string",
+        "enum": [
+          "xlsx",
+          "pdf"
+        ],
+        "title": "ReportFormat",
+        "description": "Форматы файлов отчётов."
+      },
+      "ReportParameters": {
+        "properties": {
+          "offering_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Offering Id"
+          },
+          "from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From",
+            "description": "Начало периода"
+          },
+          "to": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To",
+            "description": "Конец периода, не ранее начала"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "offering_id"
+        ],
+        "title": "ReportParameters",
+        "description": "Область отчёта и необязательные границы периода."
+      },
+      "ReportScheduleCreate": {
+        "properties": {
+          "cron_expression": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 9,
+            "title": "Cron Expression"
+          },
+          "request": {
+            "$ref": "#/components/schemas/ReportExportRequest"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "cron_expression",
+          "request"
+        ],
+        "title": "ReportScheduleCreate",
+        "description": "Параметры ручного расписания без автоматического запуска."
+      },
+      "ReportType": {
+        "type": "string",
+        "enum": [
+          "grades",
+          "attendance",
+          "workload"
+        ],
+        "title": "ReportType",
+        "description": "Виды отчётов по учебной деятельности."
+      },
+      "ReportTypeInfo": {
+        "properties": {
+          "type": {
+            "$ref": "#/components/schemas/ReportType"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "formats": {
+            "items": {
+              "$ref": "#/components/schemas/ReportFormat"
+            },
+            "type": "array",
+            "title": "Formats"
+          },
+          "parameters_schema": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Parameters Schema"
+          },
+          "template_version": {
+            "type": "integer",
+            "title": "Template Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "type",
+          "name",
+          "formats",
+          "parameters_schema",
+          "template_version"
+        ],
+        "title": "ReportTypeInfo",
+        "description": "Описание вида отчёта в каталоге."
       },
       "RetakeList": {
         "properties": {

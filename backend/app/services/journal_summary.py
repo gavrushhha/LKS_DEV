@@ -53,3 +53,12 @@ class JournalSummaryService:
             if row.student.id in students
         ]
         return JournalSummary(offering_id=offering_id, grading_scale=inputs.grading_scale, students=projected)
+
+    async def count_students(self, user: User, offering_id: UUID) -> int:
+        """Подсчитать строки в подтверждённой области без расчёта сводки."""
+        scope = await self._access.authorize(user, offering_id)
+        return await self._repository.count_students(scope, offering_id)
+
+    async def authorize(self, user: User, offering_id: UUID) -> None:
+        """Проверить текущий доступ к дисциплине без чтения сводки."""
+        await self._access.authorize(user, offering_id)

@@ -63,7 +63,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
     config = Config(str(BACKEND / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND / "migrations"))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["20261218_01"]
+    assert scripts.get_heads() == ["20261218_02"]
 
     first = load_revision("20261127_01_schedule_snapshot.py")
     second = load_revision("7b44e6b809df_add_grading_scales.py")
@@ -82,6 +82,8 @@ def test_migrations_create_expected_columns_and_are_reversible():
     journal_plan = load_revision("20261214_01_gradebook_journal_plan.py")
     thesis = load_revision("20261215_01_thesis.py")
     sick_leave = load_revision("20261218_01_sick_leave.py")
+    report_job = load_revision("20261218_02_report_job.py")
+    assert report_job.down_revision == sick_leave.revision
     assert sick_leave.down_revision == thesis.revision
     assert thesis.down_revision == journal_plan.revision
     assert journal_plan.down_revision == retakes.revision
@@ -216,6 +218,27 @@ def test_migrations_create_expected_columns_and_are_reversible():
             journal_plan.upgrade()
             thesis.upgrade()
             sick_leave.upgrade()
+            report_job.upgrade()
+        assert {"report_job", "report_schedule"} <= set(inspect(connection).get_table_names())
+        assert {column["name"] for column in inspect(connection).get_columns("report_job")} == {
+            "id",
+            "owner_id",
+            "request_hash",
+            "request",
+            "status",
+            "created_at",
+            "expires_at",
+            "claim_token",
+            "claimed_at",
+            "file_key",
+            "error_code",
+        }
+        assert {column["name"] for column in inspect(connection).get_columns("report_schedule")} == {
+            "id",
+            "owner_id",
+            "cron_expression",
+            "request",
+        }
         assert {"sick_leave_notification", "sick_leave_notification_batch"} <= set(
             inspect(connection).get_table_names()
         )
@@ -252,6 +275,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
         assert "tandem_outbox" in inspect(connection).get_table_names()
         assert "attendance_bulk_request" in inspect(connection).get_table_names()
         with Operations.context(context):
+            report_job.downgrade()
             sick_leave.downgrade()
             thesis.downgrade()
             journal_plan.downgrade()
@@ -263,6 +287,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
             ninth.downgrade()
             eighth.downgrade()
             seventh.downgrade()
+        assert not {"report_job", "report_schedule"} & set(inspect(connection).get_table_names())
         assert "statement_revision" not in inspect(connection).get_table_names()
         assert "statement_period" not in inspect(connection).get_table_names()
         assert "statement_file" not in inspect(connection).get_table_names()

@@ -68,6 +68,130 @@ security:
   - bearerAuth: []
 
 paths:
+  /api/v1/reports/dev/schedules:
+    post:
+      operationId: createReportSchedule
+      summary: Создать расписание отчёта в dev
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [cron_expression, request]
+              properties:
+                cron_expression: {type: string, maxLength: 128}
+                request: {type: object}
+      responses:
+        '201': {description: Расписание создано}
+        '400': {description: Некорректные параметры}
+        '422': {description: Некорректные параметры}
+  /api/v1/reports/dev/schedules/{schedule_id}/run:
+    post:
+      operationId: runReportSchedule
+      summary: Вручную запустить расписание отчёта в dev
+      parameters:
+        - {name: schedule_id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '202': {description: Задание создано или уже выполняется}
+        '422': {description: Некорректный идентификатор}
+  /api/v1/reports/jobs/{job_id}:
+    get:
+      operationId: getReportJob
+      summary: Состояние задания отчёта
+      parameters:
+        - {name: job_id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: Состояние задания}
+        '422': {description: Некорректный идентификатор}
+  /api/v1/reports/jobs/{job_id}/download:
+    get:
+      operationId: downloadReportJob
+      summary: Скачать готовый отчёт
+      parameters:
+        - {name: job_id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: Файл отчёта}
+        '422': {description: Некорректный идентификатор}
+  /api/v1/reports/export:
+    post:
+      operationId: exportReport
+      summary: Сформировать отчёт
+      tags: [Reports]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type, params, format]
+              additionalProperties: false
+              properties:
+                type: {type: string, enum: [grades, attendance, workload]}
+                format: {type: string, enum: [xlsx, pdf]}
+                params:
+                  type: object
+                  required: [offering_id]
+                  properties:
+                    offering_id: {type: string, format: uuid}
+                    from: {type: string, format: date}
+                    to: {type: string, format: date}
+      responses:
+        '200':
+          description: Файл отчёта
+          content:
+            application/pdf:
+              schema: {type: string, format: binary}
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema: {type: string, format: binary}
+        '202': {description: Фоновое задание создано, возвращаются job_id и status}
+        '401': {description: Требуется аутентификация}
+        '403': {description: Недостаточно прав}
+        '422': {description: Неподдерживаемые параметры}
+        '503': {description: Источник или фоновая выгрузка недоступны}
+        '504': {description: Превышено время ожидания}
+  /api/v1/reports/types:
+    get:
+      operationId: listReportTypes
+      summary: Каталог видов отчётов
+      description: Доступен teacher, methodist и admin при наличии права reports/catalog/read.
+      tags: [Reports]
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Виды отчётов, форматы и общая схема параметров
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [type, name, formats, parameters_schema, template_version]
+                  properties:
+                    type:
+                      type: string
+                      enum: [grades, attendance, workload]
+                    name:
+                      type: string
+                    formats:
+                      type: array
+                      items:
+                        type: string
+                        enum: [xlsx, pdf]
+                    parameters_schema:
+                      type: object
+                    template_version:
+                      type: integer
+                      minimum: 1
+        '401':
+          description: Требуется аутентификация
+        '403':
+          description: Недостаточно прав
+        '503':
+          description: Проверка доступа недоступна
   /api/v1/grading-scales:
     get:
       tags:

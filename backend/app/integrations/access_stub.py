@@ -49,7 +49,7 @@ class StubGrant(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
     user_id: UUID
-    resource: Literal["offering", "group", "grading_scale", "gradebook", "student", "thesis_work"]
+    resource: Literal["offering", "group", "grading_scale", "gradebook", "student", "thesis_work", "reports"]
     resource_id: str
     actions: tuple[
         Literal[
@@ -125,6 +125,11 @@ class StubAccessProvider:
         principal = next((p for p in self.policy.principals if p.id == user_id), None)
         if principal is None:
             raise ApiError(401, "unauthorized", "Недействительный токен")
+        return self._principal_user(principal)
+
+    @staticmethod
+    def _principal_user(principal: StubPrincipal) -> User:
+        """Преобразовать доверенную запись политики в пользователя."""
         return User(
             id=str(principal.id),
             login=principal.login,
@@ -137,6 +142,13 @@ class StubAccessProvider:
             gradebook_offering_ids=principal.gradebook_offering_ids,
             managed_offering_ids=principal.managed_offering_ids,
         )
+
+    async def resolve(self, owner_id: UUID) -> User:
+        """Получить актуальную личность владельца из dev-политики."""
+        principal = next((p for p in self.policy.principals if p.id == owner_id), None)
+        if principal is None:
+            raise ApiError(403, "insufficient_scope", "Владелец задания больше не найден")
+        return self._principal_user(principal)
 
     async def has_access(self, user_id: str, resource: str, resource_id: str, action: str) -> bool:
         """Получить явное разрешение на ресурс и действие."""
