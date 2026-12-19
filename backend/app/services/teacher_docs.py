@@ -149,6 +149,19 @@ class TeacherDocsService:
             next_cursor=rows[limit - 1].id if len(rows) > limit else None,
         )
 
+    async def archive(self, user: User, doc_id: UUID) -> DocResult:
+        """Архивировать завершённый документ владельца с защитой повторных запросов."""
+        actor = await self._actor(user, "archive")
+        async with self.session.begin():
+            doc = await self._own(actor, doc_id, lock=True)
+            if doc.status != "archived":
+                if doc.status not in {"approved", "rejected"}:
+                    raise ApiError(409, "doc_not_finished", "Архивировать можно только завершённый документ")
+                doc.status = "archived"
+                await self._changed(doc, actor, "archived")
+            result = (await self._results([doc]))[0]
+        return result
+
     async def patch(self, user: User, doc_id: UUID, data: DocPatch) -> DocResult:
         """Изменить только явно указанные поля собственного черновика."""
         actor = await self._actor(user, "write")

@@ -21,6 +21,8 @@ from scripts.export_openapi import verify_openapi_contract
         "sed_route",
         "sed_schema",
         "sed_missing",
+        "archive_route",
+        "archive_missing",
     ],
 )
 def test_teacher_documents_contract_detects_drift(change):
@@ -46,7 +48,11 @@ def test_teacher_documents_contract_detects_drift(change):
         actual["paths"]["/api/v1/teacher-docs/{doc_id}/sed/register"]["post"]["responses"].pop("501")
     elif change == "sed_schema":
         actual["components"]["schemas"]["DocSedResult"]["properties"].pop("provider")
-    else:
+    elif change == "sed_missing":
         actual["paths"].pop("/api/v1/teacher-docs/{doc_id}/sed")
+    elif change == "archive_route":
+        actual["paths"]["/api/v1/teacher-docs/{doc_id}/archive"]["post"]["responses"].pop("403")
+    else:
+        actual["paths"].pop("/api/v1/teacher-docs/{doc_id}/archive")
     with pytest.raises(ValueError, match="документов преподавателя"):
         verify_openapi_contract(actual)

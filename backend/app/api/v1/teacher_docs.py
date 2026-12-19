@@ -93,6 +93,14 @@ async def patch(doc_id: UUID, data: DocPatch, user: CurrentUser, service: Servic
 
 
 @router.post(
+    "/{doc_id}/archive", operation_id="archiveTeacherDoc", summary="Архивировать свой завершённый документ"
+)
+async def archive(doc_id: UUID, user: CurrentUser, service: ServiceDep) -> DocResult:
+    """Перевести согласованный или отклонённый документ в личный архив."""
+    return await service.archive(user, doc_id)
+
+
+@router.post(
     "/{doc_id}/attachments",
     status_code=201,
     operation_id="createTeacherDocAttachment",
