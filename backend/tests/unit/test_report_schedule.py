@@ -23,7 +23,8 @@ async def test_manual_schedule_run(found, monkeypatch):
     session = AsyncMock()
     session.scalar.return_value = (
         SimpleNamespace(request={"type": "grades", "params": {"offering_id": str(uuid4())}, "format": "pdf"})
-        if found else None
+        if found
+        else None
     )
     service = AsyncMock()
     enqueue = AsyncMock(return_value=SimpleNamespace(id=job_id, status="queued"))
@@ -79,9 +80,10 @@ async def test_create_schedule_validates_cron_and_access(cron, expected, monkeyp
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post(
             "/api/v1/reports/dev/schedules",
-            json={"cron_expression": cron, "request": {
-                "type": "grades", "params": {"offering_id": str(uuid4())}, "format": "pdf"
-            }},
+            json={
+                "cron_expression": cron,
+                "request": {"type": "grades", "params": {"offering_id": str(uuid4())}, "format": "pdf"},
+            },
         )
     assert response.status_code == expected
     if expected == 201:

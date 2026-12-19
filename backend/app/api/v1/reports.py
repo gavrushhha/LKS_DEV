@@ -88,8 +88,10 @@ async def export_report(
             content = await run_in_threadpool(render_report, request.type, request.format, rows)
     except TimeoutError as exc:
         raise ApiError(504, "report_timeout", "Превышено время формирования отчёта") from exc
-    media = "application/pdf" if request.format == ReportFormat.PDF else (
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    media = (
+        "application/pdf"
+        if request.format == ReportFormat.PDF
+        else ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     )
     filename = f"{request.type.value}.{request.format.value}"
     return Response(
@@ -157,7 +159,9 @@ async def create_report_schedule(
         raise ApiError(503, "authentication_unavailable", "Личность владельца не подтверждена") from exc
     await service.build(user, body.request.type, body.request.params)
     schedule = ReportSchedule(
-        id=uuid4(), owner_id=owner_id, cron_expression=body.cron_expression,
+        id=uuid4(),
+        owner_id=owner_id,
+        cron_expression=body.cron_expression,
         request=body.request.model_dump(mode="json", by_alias=True, exclude_none=True),
     )
     session.add(schedule)
@@ -181,9 +185,15 @@ async def download_report_job(
     if files is None:
         raise ApiError(503, "report_files_unavailable", "Хранилище отчётов не настроено")
     content = await files.get(job.file_key)
-    media = "application/pdf" if parameters.format == ReportFormat.PDF else (
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    media = (
+        "application/pdf"
+        if parameters.format == ReportFormat.PDF
+        else ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     )
-    return Response(content, media_type=media, headers={
-        "Content-Disposition": f'attachment; filename="{parameters.type.value}.{parameters.format.value}"'
-    })
+    return Response(
+        content,
+        media_type=media,
+        headers={
+            "Content-Disposition": f'attachment; filename="{parameters.type.value}.{parameters.format.value}"'
+        },
+    )

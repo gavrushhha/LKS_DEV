@@ -46,11 +46,20 @@ def render_report(
         workbook.save(output)
         return output.getvalue()
 
-    font = next((p for p in (
-        Path(settings.statement_pdf_font_path) if settings.statement_pdf_font_path else Path('/missing'),
-        Path('C:/Windows/Fonts/arial.ttf'),
-        Path('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'),
-    ) if p.is_file()), None)
+    font = next(
+        (
+            p
+            for p in (
+                Path(settings.statement_pdf_font_path)
+                if settings.statement_pdf_font_path
+                else Path("/missing"),
+                Path("C:/Windows/Fonts/arial.ttf"),
+                Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+            )
+            if p.is_file()
+        ),
+        None,
+    )
     if font is None:
         raise ApiError(503, "report_font_unavailable", "Шрифт кириллицы для PDF не настроен")
     if "ReportUnicode" not in pdfmetrics.getRegisteredFontNames():

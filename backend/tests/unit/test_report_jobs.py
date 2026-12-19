@@ -68,7 +68,9 @@ async def test_worker_stores_report_and_marks_done():
     """Выполнить задание и сохранить закрытый файл со сроком действия."""
     owner = uuid4()
     job = SimpleNamespace(
-        id=uuid4(), owner_id=owner, claim_token=uuid4(),
+        id=uuid4(),
+        owner_id=owner,
+        claim_token=uuid4(),
         request={"type": "grades", "params": {"offering_id": str(uuid4())}, "format": "xlsx"},
     )
     queue, identity, data, files = AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock()
@@ -100,7 +102,9 @@ async def test_worker_records_denied_access_without_writing():
     """Отказ при повторной проверке доступа приводит к failed."""
     owner = uuid4()
     job = SimpleNamespace(
-        id=uuid4(), owner_id=owner, claim_token=uuid4(),
+        id=uuid4(),
+        owner_id=owner,
+        claim_token=uuid4(),
         request={"type": "grades", "params": {"offering_id": str(uuid4())}, "format": "xlsx"},
     )
     queue, identity, data, files = AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock()
@@ -119,7 +123,8 @@ async def test_download_checks_expiry_and_rechecks_data_access(expired, expected
     owner, job_id = uuid4(), uuid4()
     session = AsyncMock()
     session.scalar.return_value = SimpleNamespace(
-        status="done", file_key="reports/test.xlsx",
+        status="done",
+        file_key="reports/test.xlsx",
         expires_at=datetime.now(UTC) + timedelta(seconds=-10 if expired else 300),
         request={"type": "grades", "params": {"offering_id": str(uuid4())}, "format": "xlsx"},
     )
@@ -149,7 +154,9 @@ async def test_download_denies_revoked_access_without_reading_file(monkeypatch):
     owner = uuid4()
     session, service, files = AsyncMock(), AsyncMock(), AsyncMock()
     session.scalar.return_value = SimpleNamespace(
-        status="done", file_key="reports/test.xlsx", expires_at=datetime.now(UTC) + timedelta(minutes=5),
+        status="done",
+        file_key="reports/test.xlsx",
+        expires_at=datetime.now(UTC) + timedelta(minutes=5),
         request={"type": "grades", "params": {"offering_id": str(uuid4())}, "format": "xlsx"},
     )
     service.authorize.side_effect = ApiError(403, "insufficient_scope", "Нет доступа")

@@ -37,8 +37,11 @@ class ReportJobRepository:
             if existing is not None:
                 return existing
             job = ReportJob(
-                id=uuid4(), owner_id=owner_id, request_hash=digest,
-                request=request.model_dump(mode="json", by_alias=True, exclude_none=True), status="queued",
+                id=uuid4(),
+                owner_id=owner_id,
+                request_hash=digest,
+                request=request.model_dump(mode="json", by_alias=True, exclude_none=True),
+                status="queued",
             )
             self._session.add(job)
             await self._session.flush()
@@ -49,13 +52,15 @@ class ReportJobRepository:
         async with self._session.begin():
             job = await self._session.scalar(
                 select(ReportJob)
-                .where(or_(
-                    ReportJob.status == "queued",
-                    and_(
-                        ReportJob.status == "running",
-                        ReportJob.claimed_at < datetime.now(UTC) - timedelta(minutes=30),
-                    ),
-                ))
+                .where(
+                    or_(
+                        ReportJob.status == "queued",
+                        and_(
+                            ReportJob.status == "running",
+                            ReportJob.claimed_at < datetime.now(UTC) - timedelta(minutes=30),
+                        ),
+                    )
+                )
                 .order_by(ReportJob.created_at, ReportJob.id)
                 .limit(1)
                 .with_for_update(skip_locked=True)

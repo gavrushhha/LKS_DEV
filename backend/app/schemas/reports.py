@@ -16,9 +16,7 @@ class ReportParameters(BaseModel):
 
     offering_id: UUID
     date_from: date | None = Field(default=None, alias="from", description="Начало периода")
-    date_to: date | None = Field(
-        default=None, alias="to", description="Конец периода, не ранее начала"
-    )
+    date_to: date | None = Field(default=None, alias="to", description="Конец периода, не ранее начала")
 
     @model_validator(mode="after")
     def validate_period(self) -> "ReportParameters":
@@ -77,7 +75,7 @@ class ReportTemplate(BaseModel):
     @classmethod
     def validate_sheet_name(cls, value: str) -> str:
         """Отклонить имена листов, недопустимые в Excel."""
-        if any(char in value for char in '[]:*?/\\') or value.startswith("'") or value.endswith("'"):
+        if any(char in value for char in "[]:*?/\\") or value.startswith("'") or value.endswith("'"):
             raise ValueError("Недопустимое имя листа Excel")
         return value
 

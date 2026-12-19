@@ -42,9 +42,13 @@ async def test_concurrent_idempotency(report_dsn):
     engine = create_async_engine(report_dsn)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     owner = uuid4()
-    request = ReportExportRequest.model_validate({
-        "type": "grades", "params": {"offering_id": str(uuid4())}, "format": "pdf",
-    })
+    request = ReportExportRequest.model_validate(
+        {
+            "type": "grades",
+            "params": {"offering_id": str(uuid4())},
+            "format": "pdf",
+        }
+    )
 
     async def enqueue():
         async with sessions() as session:

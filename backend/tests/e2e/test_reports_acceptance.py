@@ -36,9 +36,14 @@ async def test_sync_api_returns_readable_report(report_type, format, monkeypatch
     monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: user)
     monkeypatch.setitem(app.dependency_overrides, get_report_data_service, lambda: data)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        result = await client.post("/api/v1/reports/export", json={
-            "type": report_type, "format": format, "params": {"offering_id": str(uuid4())},
-        })
+        result = await client.post(
+            "/api/v1/reports/export",
+            json={
+                "type": report_type,
+                "format": format,
+                "params": {"offering_id": str(uuid4())},
+            },
+        )
     assert result.status_code == 200
     if format == "xlsx":
         assert load_workbook(BytesIO(result.content)).active["A3"].value == "Иван"
@@ -52,8 +57,14 @@ async def test_async_api_worker_status_and_download(tmp_path, monkeypatch):
     user = User(str(owner), "teacher", ("teacher",))
     request = {"type": "grades", "format": "xlsx", "params": {"offering_id": str(uuid4())}}
     job = SimpleNamespace(
-        id=identifier, owner_id=owner, status="queued", claim_token=uuid4(),
-        request=request, file_key=None, expires_at=None, error_code=None,
+        id=identifier,
+        owner_id=owner,
+        status="queued",
+        claim_token=uuid4(),
+        request=request,
+        file_key=None,
+        expires_at=None,
+        error_code=None,
     )
     data, identity = AsyncMock(), AsyncMock()
     data.estimate.return_value = 2001
@@ -100,12 +111,19 @@ async def test_workload_source_and_forbidden_offering_are_not_hidden(monkeypatch
     monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: user)
     monkeypatch.setitem(app.dependency_overrides, get_report_data_service, lambda: data)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        for report_type, status, code in [("grades", 403, "insufficient_scope"),
-                                          ("workload", 503, "report_source_unavailable")]:
+        for report_type, status, code in [
+            ("grades", 403, "insufficient_scope"),
+            ("workload", 503, "report_source_unavailable"),
+        ]:
             data.build.side_effect = ApiError(status, code, "Источник недоступен")
-            response = await client.post("/api/v1/reports/export", json={
-                "type": report_type, "format": "pdf", "params": {"offering_id": str(uuid4())},
-            })
+            response = await client.post(
+                "/api/v1/reports/export",
+                json={
+                    "type": report_type,
+                    "format": "pdf",
+                    "params": {"offering_id": str(uuid4())},
+                },
+            )
             assert response.status_code == status and response.json()["code"] == code
 
 
@@ -116,10 +134,13 @@ async def test_unconfigured_workload_source_returns_503(monkeypatch):
     )
     monkeypatch.setitem(app.dependency_overrides, get_report_data_service, lambda: ReportDataService({}))
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.post("/api/v1/reports/export", json={
-            "type": ReportType.WORKLOAD.value,
-            "format": "xlsx",
-            "params": {"offering_id": str(uuid4())},
-        })
+        response = await client.post(
+            "/api/v1/reports/export",
+            json={
+                "type": ReportType.WORKLOAD.value,
+                "format": "xlsx",
+                "params": {"offering_id": str(uuid4())},
+            },
+        )
     assert response.status_code == 503
     assert response.json()["code"] == "report_source_unavailable"

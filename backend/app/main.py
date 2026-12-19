@@ -134,7 +134,9 @@ async def _run_report_jobs(app: FastAPI) -> None:
                     TandemSummaryCalculation(),
                 )
                 worker = ReportJobWorker(
-                    ReportJobRepository(queue_session), identity, get_report_data_service(summary),
+                    ReportJobRepository(queue_session),
+                    identity,
+                    get_report_data_service(summary),
                     app.state.statement_files,
                 )
                 handled = await worker.run_once()

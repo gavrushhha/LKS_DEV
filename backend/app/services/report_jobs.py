@@ -80,8 +80,10 @@ class ReportJobWorker:
             rows = await self._data.build(user, request.type, request.params)
             content = await run_in_threadpool(render_report, request.type, request.format, rows)
             key = f"reports/{job.owner_id}/{job.id}/{job.claim_token}.{request.format.value}"
-            media = "application/pdf" if request.format == ReportFormat.PDF else (
-                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            media = (
+                "application/pdf"
+                if request.format == ReportFormat.PDF
+                else ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
             )
             await self._files.put(key, content, media)
             await self._queue.finish(

@@ -72,10 +72,16 @@ def test_template_rejects_invalid_excel_sheet_name(sheet_name):
         ReportTemplate(type=ReportType.GRADES, title="Отчёт", sheet_name=sheet_name, version=1)
 
 
-@pytest.mark.parametrize("role,allowed,status", [
-    ("teacher", True, 200), ("methodist", True, 200), ("admin", True, 200),
-    ("student", True, 403), ("teacher", False, 403),
-])
+@pytest.mark.parametrize(
+    "role,allowed,status",
+    [
+        ("teacher", True, 200),
+        ("methodist", True, 200),
+        ("admin", True, 200),
+        ("student", True, 403),
+        ("teacher", False, 403),
+    ],
+)
 async def test_catalog_requires_role_and_resource_access(role, allowed, status, monkeypatch):
     """Проверить роли и обязательное разрешение на каталог."""
     access = AsyncMock()
