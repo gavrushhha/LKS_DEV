@@ -149,6 +149,33 @@ async def test_invalid_patch_never_changes_owner_or_state(api, body):
     assert (await api.client.get(f"{ROOT}/{doc['id']}")).json() == doc
 
 
+async def test_patch_requires_read_permission_for_full_card_response(api):
+    """Не выдавать карточку или менять строку при отсутствии права прочитать ответ."""
+    doc = await _create(api)
+    await _file(api, doc)
+    api.provider.has_access.side_effect = lambda user, resource, ident, action: action != "doc_read"
+    response = await api.client.patch(f"{ROOT}/{doc['id']}", json={"title": "Новое"})
+    assert response.status_code == 403 and response.headers["cache-control"] == "private, no-store"
+    async with api.sessions() as session:
+        stored = await session.get(DocItem, UUID(doc["id"]))
+        assert stored.title == DOC["title"]
+
+
+async def test_foreign_request_does_not_wait_for_owner_document_lock(api, monkeypatch):
+    """Отклонить чужой запрос без ожидания завершения изменения владельца."""
+    doc = await _create(api)
+    monkeypatch.setitem(
+        app.dependency_overrides, get_current_user, lambda: User(str(api.other), "other", ("teacher",))
+    )
+    path = f"{ROOT}/{doc['id']}"
+    async with api.sessions() as session, session.begin():
+        await session.execute(select(DocItem).where(DocItem.id == UUID(doc["id"])).with_for_update())
+        response = await asyncio.wait_for(api.client.patch(path, json={"title": "Чужое"}), timeout=3)
+        assert response.status_code == 403
+        response = await asyncio.wait_for(api.client.get(path), timeout=3)
+        assert response.status_code == 403
+
+
 @pytest.mark.parametrize("role", ["student", "methodist", "admin", "curator", "assistant"])
 async def test_unrelated_roles_cannot_create_or_read(api, monkeypatch, role):
     """Не предоставлять личные операции по дополнительным ролям."""
@@ -222,6 +249,39 @@ async def test_attachment_confirmation_is_atomic_and_replay_safe(api):
         assert [row.action for row in audits].count("downloaded") == 1
         assert all("title" not in str(row.after) and "filename" not in str(row.after) for row in audits)
     assert (await api.client.delete(path)).status_code == 204
+    assert (await api.client.get(path + "/file")).status_code == 404
+
+
+async def test_removal_waits_for_download_and_audit(api, monkeypatch):
+    """Сериализовать выдачу подтверждённого файла и удаление его связи."""
+    doc = await _create(api)
+    item = (await _file(api, doc))["attachment"]
+    api.files.uploaded.add(UUID(item["id"]))
+    path = f"{ROOT}/{doc['id']}/attachments/{item['id']}"
+    assert (await api.client.post(path + "/complete")).status_code == 200
+    entered, finish = asyncio.Event(), asyncio.Event()
+    original_download = api.files.download
+
+    async def blocked_download(*args):
+        entered.set()
+        await finish.wait()
+        return await original_download(*args)
+
+    monkeypatch.setattr(api.files, "download", blocked_download)
+    downloading = asyncio.create_task(api.client.get(path + "/file"))
+    removal = None
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=3)
+        removal = asyncio.create_task(api.client.delete(path))
+        # Удаление должно ждать блокировку документа, пока выдача не зафиксирует аудит.
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(asyncio.shield(removal), timeout=0.25)
+    finally:
+        finish.set()
+        downloaded = await asyncio.wait_for(downloading, timeout=5)
+        if removal is not None:
+            removed = await asyncio.wait_for(removal, timeout=5)
+    assert downloaded.status_code == 200 and removed.status_code == 204
     assert (await api.client.get(path + "/file")).status_code == 404
 
 

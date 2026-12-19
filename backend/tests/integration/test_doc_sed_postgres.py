@@ -136,6 +136,7 @@ async def test_real_flag_returns_501_and_audits_without_reading_stub(api, monkey
     result = await (api.client.post(path + "/register") if operation == "register" else api.client.get(path))
     assert result.status_code == 501 and result.json()["code"] == "sed_not_implemented"
     assert result.headers["content-type"] == "application/problem+json"
+    assert result.headers["cache-control"] == "private, no-store"
     state = await _records(api, doc)
     assert len(state[1]) == 1 and state[1][0].provider == "stub" and len(state[3]) == 2
     errors = [audit for audit in state[2] if audit.after["outcome"] == "error"]
@@ -153,6 +154,7 @@ async def test_missing_registration_is_audited_404(api):
     doc = await _document(api, status="draft")
     response = await api.client.get(f"{ROOT}/{doc['id']}/sed")
     assert response.status_code == 404 and response.json()["code"] == "sed_registration_not_found"
+    assert response.headers["cache-control"] == "private, no-store"
     state = await _records(api, doc)
     assert len(state[1]) == 0 and len(state[2]) == 1 and state[2][0].after["outcome"] == "error"
     assert (await api.client.get(f"{ROOT}/{uuid4()}/sed")).status_code == 404

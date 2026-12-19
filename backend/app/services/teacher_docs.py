@@ -44,14 +44,15 @@ class TeacherDocsService:
         return actor
 
     async def _own(self, actor: UUID, doc_id: UUID, *, write: bool = False, lock: bool = False) -> DocItem:
-        query = select(DocItem).where(DocItem.id == doc_id)
+        query = select(DocItem).where(DocItem.id == doc_id, DocItem.owner_teacher_id == actor)
         if write or lock:
             query = query.with_for_update()
         doc = await self.session.scalar(query.execution_options(populate_existing=True))
         if doc is None:
+            # Чужая строка проверяется без блокировки, даже если её сейчас изменяют.
+            if await self.session.scalar(select(DocItem.id).where(DocItem.id == doc_id)) is not None:
+                raise ApiError(403, "insufficient_scope", "Доступен только собственный документ")
             raise ApiError(404, "doc_not_found", "Документ не найден")
-        if doc.owner_teacher_id != actor:
-            raise ApiError(403, "insufficient_scope", "Доступен только собственный документ")
         if write and doc.status != "draft":
             raise ApiError(409, "doc_not_draft", "Изменять можно только черновик")
         return doc
@@ -134,7 +135,9 @@ class TeacherDocsService:
     async def get(self, user: User, doc_id: UUID) -> DocResult:
         """Прочитать свою карточку с метаданными вложений."""
         actor = await self._actor(user, "read")
-        return (await self._results([await self._own(actor, doc_id)]))[0]
+        async with self.session.begin():
+            result = (await self._results([await self._own(actor, doc_id, lock=True)]))[0]
+        return result
 
     async def list(self, user: User, status: DocStatus | None, limit: int, cursor: UUID | None) -> DocList:
         """Ограничить список владельцем и статусом до пагинации."""
@@ -166,6 +169,8 @@ class TeacherDocsService:
     async def patch(self, user: User, doc_id: UUID, data: DocPatch) -> DocResult:
         """Изменить только явно указанные поля собственного черновика."""
         actor = await self._actor(user, "write")
+        # Ответ PATCH содержит полную карточку, включая метаданные вложений.
+        await self._actor(user, "read")
         async with self.session.begin():
             doc = await self._own(actor, doc_id, write=True)
             changes = data.model_dump(exclude_unset=True)
@@ -225,7 +230,7 @@ class TeacherDocsService:
         actor = await self._actor(user, "read")
         await self._actor(user, "download")
         async with self.session.begin():
-            doc = await self._own(actor, doc_id)
+            doc = await self._own(actor, doc_id, lock=True)
             item = await self._attachment(doc.id, file_id)
             if not item.ready:
                 raise ApiError(409, "doc_attachment_not_ready", "Загрузка вложения не подтверждена")
