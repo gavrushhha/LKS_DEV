@@ -144,6 +144,11 @@ async def _seed(source, sessions):
         await source.execute(
             "INSERT INTO epp_c_reg_struct_t VALUES ($1, 'eppRegistryDiscipline', false)", base
         )
+        await source.execute("INSERT INTO epp_reg_element_part_t VALUES ($1, $1)", base)
+        await source.execute(
+            "INSERT INTO epp_wprow_t VALUES ($1, $2, $1), ($3, $2, NULL)", base, base + 1, base + 5
+        )
+        await source.execute("INSERT INTO epp_wprow_regel_t VALUES ($1, $1)", base)
         await source.execute(
             "INSERT INTO epp_epvrowterm_t VALUES ($1, $3, $1, 100), ($2, $3, $2, 250)",
             base + 1,
@@ -325,3 +330,34 @@ async def test_cli_does_not_replace_complete_view_snapshot(two_databases, tmp_pa
     plan, item, events, count = await _read_target(sessions, student)
     assert plan.id == plan_id and item.earned is True and item.topics == {"example": "Тема"}
     assert events == {"curriculum.plan.imported"} and count == 1
+
+
+async def test_cli_refuses_unmatched_workplan_discipline(two_databases, tmp_path) -> None:
+    """Отклонить дисциплину без связанной исходной строки или со строкой другого блока."""
+    source, sessions, source_url, target_url = two_databases
+    base, student, rules = await _seed(source, sessions)
+    rules_file = tmp_path / "curriculum-rules.json"
+    rules_file.write_text(json.dumps(rules), encoding="utf-8")
+    await source.execute("UPDATE epp_wprow_t SET sourcerow_id = NULL WHERE id=$1", base)
+    refused = await _invoke(student, rules_file, source_url, target_url)
+    assert refused.returncode == 1 and "curriculum_source_unavailable" in refused.stderr
+    async with sessions.begin() as session:
+        assert (
+            await session.scalar(select(IndividualPlan.id).where(IndividualPlan.student_id == student))
+            is None
+        )
+
+    await source.execute("UPDATE epp_wprow_t SET sourcerow_id = $1 WHERE id=$1", base)
+    synced = await _invoke(student, rules_file, source_url, target_url)
+    assert synced.returncode == 0 and synced.stdout.strip() == "current"
+    before, _, _, _ = await _read_target(sessions, student)
+
+    foreign_id = base + 6
+    await source.execute("INSERT INTO epp_epvrow_base_t VALUES ($1, $2, $1, false)", foreign_id, str(uuid4()))
+    await source.execute("INSERT INTO epp_epvrow_regel_t VALUES ($1, $2, $2)", foreign_id, base)
+    for wrong_source in (foreign_id, None):
+        await source.execute("UPDATE epp_wprow_t SET sourcerow_id=$1 WHERE id=$2", wrong_source, base)
+        cached = await _invoke(student, rules_file, source_url, target_url)
+        assert cached.returncode == 0 and cached.stdout.strip().splitlines()[-1] == "cached"
+        after, _, _, count = await _read_target(sessions, student)
+        assert after.id == before.id and after.source_revision == before.source_revision and count == 1

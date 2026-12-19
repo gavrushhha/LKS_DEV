@@ -44,14 +44,21 @@ _PERIODS = """
     SELECT period.intvalue_p AS term_number, workplan.parent_id AS block_id, EXISTS (
         SELECT 1
         FROM public.epp_wprow_t AS actual
-        JOIN public.epp_wprow_regel_t AS actual_item ON actual_item.id = actual.id
-        JOIN public.epp_epvrow_regel_t AS expected_item ON expected_item.id = actual.sourcerow_id
-        JOIN public.epp_c_reg_struct_t AS kind ON kind.id = expected_item.registryelementtype_id
+        LEFT JOIN public.epp_wprow_regel_t AS actual_item ON actual_item.id = actual.id
+        LEFT JOIN public.epp_epvrow_regel_t AS expected_item ON expected_item.id = actual.sourcerow_id
+        LEFT JOIN public.epp_epvrow_base_t AS expected_base ON expected_base.id = expected_item.id
+        LEFT JOIN public.epp_c_reg_struct_t AS kind ON kind.id = expected_item.registryelementtype_id
+        LEFT JOIN public.epp_reg_discipline_t AS expected_discipline
+               ON expected_discipline.id = expected_item.registryelement_id
         LEFT JOIN public.epp_reg_element_part_t AS part ON part.id = actual_item.registryelementpart_id
+        LEFT JOIN public.epp_reg_discipline_t AS actual_discipline
+               ON actual_discipline.id = part.registryelement_id
         WHERE actual.workplan_id = link.workplan_id
-          AND (kind.code_p = 'eppRegistryDiscipline' OR kind.code_p LIKE 'eppRegistryDiscipline.%')
-          AND part.registryelement_id IS DISTINCT FROM expected_item.registryelement_id
-    ) AS has_substitutions
+          AND (kind.code_p = 'eppRegistryDiscipline' OR kind.code_p LIKE 'eppRegistryDiscipline.%'
+               OR expected_discipline.id IS NOT NULL OR actual_discipline.id IS NOT NULL)
+          AND (expected_base.owner_id IS DISTINCT FROM workplan.parent_id
+               OR part.registryelement_id IS DISTINCT FROM expected_item.registryelement_id)
+    ) AS has_unmatched_discipline
     FROM public.epp_student_workplan_t AS link
     LEFT JOIN public.epp_workplan_version_t AS variant ON variant.id = link.workplan_id
     JOIN public.epp_workplan_t AS workplan ON workplan.id = COALESCE(variant.parent_id, link.workplan_id)
@@ -239,10 +246,13 @@ class NativeTandemCurriculumSource:
                     len(periods) != len(term_numbers)
                     or {period["term_number"] for period in periods} != set(term_numbers)
                     or any(period["block_id"] != assignment.block_id for period in periods)
-                    or any(period["has_substitutions"] for period in periods)
                 ):
                     raise CurriculumSourceUnavailable(
                         "Рабочие планы учебного года не подтверждают набор семестров"
+                    )
+                if any(period["has_unmatched_discipline"] for period in periods):
+                    raise CurriculumSourceUnavailable(
+                        "Дисциплина рабочего плана не сопоставлена со строкой блока"
                     )
                 rows = await source.fetch(
                     _PLAN_ROWS, assignment.block_id, assignment.customeduplan_id, term_numbers
