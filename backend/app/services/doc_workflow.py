@@ -140,11 +140,18 @@ class DocWorkflowService:
         actor = grade_actor_id(user)
         decision = "approved" if approve else "rejected"
         async with self.session.begin():
-            doc_id = await self.session.scalar(
-                select(DocApprovalTask.doc_id).where(DocApprovalTask.id == task_id)
-            )
-            if doc_id is None:
+            assignment = (
+                await self.session.execute(
+                    select(DocApprovalTask.doc_id, DocApprovalTask.assignee_user_id).where(
+                        DocApprovalTask.id == task_id
+                    )
+                )
+            ).one_or_none()
+            if assignment is None:
                 raise ApiError(404, "doc_task_not_found", "Задача не найдена")
+            doc_id, assignee_id = assignment
+            if assignee_id != actor:
+                raise ApiError(422, "doc_task_not_assigned", "Задача назначена другому пользователю")
             doc = await self.session.scalar(
                 select(DocItem)
                 .where(DocItem.id == doc_id)
@@ -154,13 +161,18 @@ class DocWorkflowService:
             if doc is None:
                 raise ApiError(404, "doc_not_found", "Документ не найден")
             tasks = await self._tasks(doc.id)
-            task = next(item for item in tasks if item.id == task_id)
+            task = next((item for item in tasks if item.id == task_id), None)
+            if task is None:
+                raise ApiError(404, "doc_task_not_found", "Задача не найдена")
             if task.assignee_user_id != actor:
                 raise ApiError(422, "doc_task_not_assigned", "Задача назначена другому пользователю")
             if doc.owner_teacher_id == actor:
                 raise ApiError(403, "insufficient_scope", "Самосогласование запрещено")
             steps = await self._steps(doc.id)
             current = next(step for step in steps if step.id == task.step_id)
+            resolved = current.resolved_user_id or current.assignee_user_id
+            if resolved is not None and resolved != actor:
+                raise ApiError(409, "doc_task_assignment_conflict", "Назначение задачи не соответствует шагу")
             if current.assignee_role and current.assignee_role not in user.roles:
                 raise ApiError(403, "insufficient_scope", "Роль согласующего больше не подтверждена")
             action = "doc_approve" if approve else "doc_reject"
@@ -171,9 +183,8 @@ class DocWorkflowService:
                     raise ApiError(409, "doc_task_decided", "По задаче уже принято другое решение")
             else:
                 completed = {item.step_id for item in tasks if item.status == "approved"}
-                if doc.status != "in_review" or any(
-                    step.id not in completed for step in steps if step.order < current.order
-                ):
+                previous = {step.id for step in steps if step.order < current.order}
+                if doc.status != "in_review" or completed != previous or len(tasks) != len(previous) + 1:
                     raise ApiError(409, "doc_task_not_current", "Задача не является текущим шагом")
                 task.status = decision
                 following = next((step for step in steps if step.order > current.order), None)

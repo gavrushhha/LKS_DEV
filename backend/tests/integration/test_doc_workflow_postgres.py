@@ -302,3 +302,36 @@ async def test_unknown_task_and_document_are_404(api):
     """Вернуть контролируемый ответ для неизвестных идентификаторов."""
     assert (await api.client.post(f"{ROOT}/tasks/{uuid4()}/approve")).status_code == 404
     assert (await api.client.get(f"{ROOT}/{uuid4()}/route")).status_code == 404
+
+
+async def test_foreign_task_does_not_wait_for_document_lock(api, monkeypatch):
+    """Вернуть 422 чужому согласующему без ожидания блокировки документа."""
+    doc, _, _, route = await _start(api)
+    task = route["steps"][0]["task"]["id"]
+    _identity(monkeypatch, api.other)
+    async with api.sessions() as session, session.begin():
+        await session.execute(select(DocItem).where(DocItem.id == UUID(doc["id"])).with_for_update())
+        response = await asyncio.wait_for(api.client.post(f"{ROOT}/tasks/{task}/approve"), timeout=3)
+        assert response.status_code == 422
+
+
+async def test_inconsistent_future_task_is_rejected_without_partial_changes(api, monkeypatch):
+    """Отказаться от перехода, если сохранённая история содержит лишнюю будущую задачу."""
+    doc, users, _, route = await _start(api)
+    first, future = route["steps"][:2]
+    async with api.sessions() as session, session.begin():
+        session.add(
+            DocApprovalTask(
+                doc_id=UUID(doc["id"]),
+                step_id=UUID(future["id"]),
+                assignee_user_id=users[1],
+                status="pending",
+            )
+        )
+    _identity(monkeypatch, users[0])
+    response = await api.client.post(f"{ROOT}/tasks/{first['task']['id']}/approve")
+    assert response.status_code == 409 and response.json()["code"] == "doc_task_not_current"
+    state = await _state(api, doc)
+    assert state[0] == "in_review" and len(state[2]) == 2
+    assert all(task.status == "pending" for task in state[2])
+    assert len(state[3]) == len(state[4]) == 2
