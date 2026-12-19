@@ -120,11 +120,23 @@ python -m scripts.sync_curriculum --student-id <uuid> --year 2026 --view <schema
 `year`, `source_plan_id`, `source_revision`, `max_hours`, `max_credits`
 и `items`. Для новой версии того же плана требуется `source_updated_at` с
 часовым поясом и более поздним значением, чем в сохранённой версии.
-Строка плана содержит `source_item_id`, локальный `discipline_id`, `title`,
-`hours`, `credits`, при наличии `elective_group`, `topics` (ID → название),
-`offering_id` и подтверждённый `earned`. Правила групп передаются в
-`elective_rules` с `minimum` и `maximum`, даты окна записи в
-`electives_open_at` и `electives_close_at`.
+Каждая строка содержит `source_item_id`, `title`, `hours` и `credits`.
+Дисциплина (`kind: "discipline"` по умолчанию) и факультатив
+(`kind: "facultative"`) ссылаются на справочник через `discipline_id`.
+При наличии передаются `topics` (ID → название), `offering_id` и
+подтверждённый `earned`. Факультативы показываются отдельно от годовой
+нагрузки. Практика, НИР и аттестация используют `kind: "practice"`,
+`"research"` и `"attestation"` соответственно и ссылаются на профильный
+реестр через `source_registry_id`. У этих строк опускаются `discipline_id`
+и `offering_id`.
+
+Дисциплины по выбору содержат `elective_group`. Одинаковый `elective_option`
+объединяет позиции одной группы в неделимый комплект. При отсутствии
+`elective_option` строка представляет самостоятельный вариант. Правила
+`minimum` и `maximum` в `elective_rules` считают варианты, включая комплекты.
+Студент может менять выбор внутри подтверждённого окна, заданного парой
+`electives_open_at` и `electives_close_at`. Когда даты отсутствуют,
+варианты доступны для чтения, а запись закрыта.
 
 ### Сохранение и деградация
 
