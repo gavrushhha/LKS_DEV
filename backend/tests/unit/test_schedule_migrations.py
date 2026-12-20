@@ -80,7 +80,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
     config = Config(str(BACKEND / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND / "migrations"))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["20261219_04"]
+    assert scripts.get_heads() == ["20261219_05"]
 
     first = load_revision("20261127_01_schedule_snapshot.py")
     second = load_revision("7b44e6b809df_add_grading_scales.py")
@@ -103,6 +103,8 @@ def test_migrations_create_expected_columns_and_are_reversible():
     curriculum_source = load_revision("20261219_02_curriculum_source.py")
     curriculum_activities = load_revision("20261219_03_curriculum_activities.py")
     teacher_docs = load_revision("20261219_04_teacher_docs.py")
+    student_requests = load_revision("20261219_05_student_requests.py")
+    assert student_requests.down_revision == teacher_docs.revision
     assert teacher_docs.down_revision == curriculum_activities.revision
     assert curriculum_activities.down_revision == curriculum_source.revision
     assert curriculum_source.down_revision == curriculum.revision

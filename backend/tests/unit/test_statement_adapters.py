@@ -82,8 +82,14 @@ async def test_real_s3_sdk_request_and_readback_contract_without_network():
                 "Key": "statements/doc.pdf",
             },
         )
+        stub.add_response(
+            "delete_object",
+            {},
+            {"Bucket": "local-test", "Key": "statements/doc.pdf"},
+        )
         await S3StatementFiles(client, "local-test").put("statements/doc.pdf", content, "application/pdf")
         assert await S3StatementFiles(client, "local-test").get("statements/doc.pdf") == content
+        await S3StatementFiles(client, "local-test").delete("statements/doc.pdf")
         stub.assert_no_pending_responses()
     client.close()
 
