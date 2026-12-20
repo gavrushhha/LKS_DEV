@@ -331,6 +331,27 @@ def verify_openapi_contract(actual: dict[str, Any]) -> None:
                 "schemas"
             ].get(name):
                 raise ValueError(f"{name}: схема справок не соответствует контракту")
+        for route, contract in expected["paths"].items():
+            if route.startswith(("/api/v1/curriculum/", "/api/v1/trajectories/")):
+                if actual_paths.get(route) != contract:
+                    raise ValueError(f"{route}: контракт ИУП и траекторий не соответствует спецификации")
+        for name in (
+            "CreateTrajectory",
+            "ElectiveChoiceView",
+            "ElectiveRule",
+            "IndividualPlanView",
+            "JsonValue",
+            "PlanItemView",
+            "PlanWorkload",
+            "RespondTrajectory",
+            "TopicProgressView",
+            "TrajectoryHistoryView",
+            "TrajectoryProgressView",
+            "TrajectoryProposalView",
+            "TrajectoryView",
+        ):
+            if act_components.get(name) != expected["components"]["schemas"].get(name):
+                raise ValueError(f"{name}: схема ИУП и траекторий не соответствует контракту")
         route = "/api/v1/gradebook/{student_id}/retakes/{attempt_id}/transitions"
         if actual["paths"].get(route) != expected["paths"][route]:
             raise ValueError("Контракт переходов пересдач не соответствует спецификации")

@@ -49,6 +49,17 @@ class ApiError(Exception):
         self.headers = headers or {}
 
 
+def problem_docs(statuses: dict[int, str]) -> dict[int | str, dict[str, Any]]:
+    """Описать ответы RFC 9457 в OpenAPI."""
+    return {
+        status: {
+            "description": description,
+            "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
+        }
+        for status, description in statuses.items()
+    }
+
+
 def problem_response(
     status_code: int,
     code: str,

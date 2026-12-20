@@ -10,6 +10,14 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect, text
 
 from app.models.base import Base
+from app.models.curriculum import (
+    ElectiveChoice,
+    IndividualPlan,
+    PlanItem,
+    TopicProgress,
+    TrajectoryAssignment,
+    TrajectoryTransition,
+)
 from app.models.gradebook import GradebookEntry, GradebookJournalPlan, RetakeHistory, TranscriptSnapshot
 from app.models.grading_scale import GradingScale
 from app.models.journal import Attendance, AuditRecord, Grade, Lesson, Offering, Statement
@@ -49,6 +57,14 @@ MODELS = (
     Statement,
     AuditRecord,
 )
+CURRICULUM_MODELS = (
+    IndividualPlan,
+    PlanItem,
+    ElectiveChoice,
+    TrajectoryAssignment,
+    TrajectoryTransition,
+    TopicProgress,
+)
 
 
 def load_revision(filename):
@@ -63,7 +79,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
     config = Config(str(BACKEND / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND / "migrations"))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["20261218_01"]
+    assert scripts.get_heads() == ["20261219_03"]
 
     first = load_revision("20261127_01_schedule_snapshot.py")
     second = load_revision("7b44e6b809df_add_grading_scales.py")
@@ -82,6 +98,12 @@ def test_migrations_create_expected_columns_and_are_reversible():
     journal_plan = load_revision("20261214_01_gradebook_journal_plan.py")
     thesis = load_revision("20261215_01_thesis.py")
     sick_leave = load_revision("20261218_01_sick_leave.py")
+    curriculum = load_revision("20261219_01_curriculum.py")
+    curriculum_source = load_revision("20261219_02_curriculum_source.py")
+    curriculum_activities = load_revision("20261219_03_curriculum_activities.py")
+    assert curriculum_activities.down_revision == curriculum_source.revision
+    assert curriculum_source.down_revision == curriculum.revision
+    assert curriculum.down_revision == sick_leave.revision
     assert sick_leave.down_revision == thesis.revision
     assert thesis.down_revision == journal_plan.revision
     assert journal_plan.down_revision == retakes.revision
@@ -216,6 +238,35 @@ def test_migrations_create_expected_columns_and_are_reversible():
             journal_plan.upgrade()
             thesis.upgrade()
             sick_leave.upgrade()
+            curriculum.upgrade()
+        legacy_revision = f"tandem-native:{'a' * 64}"
+        connection.execute(
+            text(
+                "INSERT INTO individual_plan "
+                "(id, student_id, program_id, year, source_plan_id, source_revision, max_hours, max_credits, "
+                "elective_rules, updated_at) VALUES "
+                "('1', '2', '3', 2026, 'existing-plan', :revision, 40, 2, '{}', CURRENT_TIMESTAMP)"
+            ),
+            {"revision": legacy_revision},
+        )
+        with Operations.context(context):
+            curriculum_source.upgrade()
+            curriculum_activities.upgrade()
+        assert connection.execute(text("SELECT source_kind FROM individual_plan")).scalar_one() == "view"
+        inspector = inspect(connection)
+        curriculum_tables = {model.__tablename__ for model in CURRICULUM_MODELS}
+        assert curriculum_tables <= set(inspector.get_table_names())
+        for model in CURRICULUM_MODELS:
+            columns = {column["name"] for column in inspector.get_columns(model.__tablename__)}
+            assert columns == set(model.__table__.columns.keys())
+        active_plan_index = next(
+            index
+            for index in inspector.get_indexes("individual_plan")
+            if index["name"] == "uq_individual_plan_active_student_year"
+        )
+        assert active_plan_index["column_names"] == ["student_id", "year"]
+        assert active_plan_index["unique"]
+        assert str(active_plan_index["dialect_options"]["sqlite_where"]) == "retired_at IS NULL"
         assert {"sick_leave_notification", "sick_leave_notification_batch"} <= set(
             inspect(connection).get_table_names()
         )
@@ -252,6 +303,14 @@ def test_migrations_create_expected_columns_and_are_reversible():
         assert "tandem_outbox" in inspect(connection).get_table_names()
         assert "attendance_bulk_request" in inspect(connection).get_table_names()
         with Operations.context(context):
+            curriculum_activities.downgrade()
+            curriculum_source.downgrade()
+        assert (
+            connection.execute(text("SELECT source_revision FROM individual_plan")).scalar_one()
+            == legacy_revision
+        )
+        with Operations.context(context):
+            curriculum.downgrade()
             sick_leave.downgrade()
             thesis.downgrade()
             journal_plan.downgrade()
@@ -263,6 +322,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
             ninth.downgrade()
             eighth.downgrade()
             seventh.downgrade()
+        assert not curriculum_tables & set(inspect(connection).get_table_names())
         assert "statement_revision" not in inspect(connection).get_table_names()
         assert "statement_period" not in inspect(connection).get_table_names()
         assert "statement_file" not in inspect(connection).get_table_names()

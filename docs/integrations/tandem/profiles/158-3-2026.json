@@ -1,0 +1,12 @@
+{
+  "source_program_id": "fb83776a-897d-4ef3-ab15-1d3ac82a2201",
+  "source_version_id": "3c690684-6d90-47f9-b340-f5dffd771a39",
+  "year": 2026,
+  "term_numbers": [1, 2],
+  "max_hours": 2376,
+  "max_credits": "66",
+  "expected_hours": 2376,
+  "expected_credits": "66",
+  "standard_without_credit_transfers": true,
+  "labor_unit": "credit_hundredths"
+}

@@ -1,13 +1,15 @@
 """Чтение локальных справочников расписания из БД ЛКС."""
 
+from functools import cache
 from typing import Literal, cast
 
-from sqlalchemy import BigInteger, func, or_, select
+from sqlalchemy import BigInteger, MetaData, Table, func, or_, select
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import InstrumentedAttribute
+from sqlalchemy.orm import InstrumentedAttribute, aliased
 from sqlalchemy.sql.selectable import Subquery
 
+from app.models.base import Base
 from app.models.schedule_dictionary import (
     DICTIONARY_CODE_WHITESPACE,
     ScheduleDiscipline,
@@ -18,6 +20,15 @@ from app.models.schedule_dictionary import (
 
 DictionaryKind = Literal["group", "room", "teacher", "discipline"]
 DictionaryRecord = ScheduleGroup | ScheduleRoom | ScheduleTeacher | ScheduleDiscipline
+
+
+@cache
+def dictionary_model[Model: Base](model: type[Model], schema: str) -> type[Model]:
+    """Выбрать схему отдельного справочника внутри общей сессии ЛКС."""
+    if schema == "education":
+        return model
+    table = cast(Table, model.__table__).to_metadata(MetaData(), schema=schema)
+    return aliased(model, table, adapt_on_names=True)
 
 
 def dictionary_ids_by_guid(
