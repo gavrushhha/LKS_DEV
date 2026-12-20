@@ -276,6 +276,8 @@ async def request_id_middleware(request: Request, call_next: RequestResponseEndp
                 500, "internal_error", "Внутренняя ошибка сервера", trace_id=request_id
             )
         response.headers["X-Request-ID"] = request_id
+        if request.url.path == "/api/v1/teacher-docs" or request.url.path.startswith("/api/v1/teacher-docs/"):
+            response.headers["Cache-Control"] = "private, no-store"
         return response
     finally:
         structlog.contextvars.clear_contextvars()

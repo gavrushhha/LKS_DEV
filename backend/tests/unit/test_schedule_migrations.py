@@ -33,6 +33,7 @@ from app.models.schedule_snapshot import (
     SnapshotScheduleEntry,
 )
 from app.models.statement_support import StatementImportRequest
+from app.models.teacher_docs import DocApprovalTask, DocAttachment, DocItem, DocRouteStep, DocSedRegistration
 
 BACKEND = Path(__file__).resolve().parents[2]
 VERSIONS = BACKEND / "migrations" / "versions"
@@ -79,7 +80,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
     config = Config(str(BACKEND / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND / "migrations"))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["20261219_03"]
+    assert scripts.get_heads() == ["20261219_04"]
 
     first = load_revision("20261127_01_schedule_snapshot.py")
     second = load_revision("7b44e6b809df_add_grading_scales.py")
@@ -101,6 +102,8 @@ def test_migrations_create_expected_columns_and_are_reversible():
     curriculum = load_revision("20261219_01_curriculum.py")
     curriculum_source = load_revision("20261219_02_curriculum_source.py")
     curriculum_activities = load_revision("20261219_03_curriculum_activities.py")
+    teacher_docs = load_revision("20261219_04_teacher_docs.py")
+    assert teacher_docs.down_revision == curriculum_activities.revision
     assert curriculum_activities.down_revision == curriculum_source.revision
     assert curriculum_source.down_revision == curriculum.revision
     assert curriculum.down_revision == sick_leave.revision
@@ -252,11 +255,19 @@ def test_migrations_create_expected_columns_and_are_reversible():
         with Operations.context(context):
             curriculum_source.upgrade()
             curriculum_activities.upgrade()
+            teacher_docs.upgrade()
         assert connection.execute(text("SELECT source_kind FROM individual_plan")).scalar_one() == "view"
         inspector = inspect(connection)
         curriculum_tables = {model.__tablename__ for model in CURRICULUM_MODELS}
         assert curriculum_tables <= set(inspector.get_table_names())
-        for model in CURRICULUM_MODELS:
+        for model in (
+            *CURRICULUM_MODELS,
+            DocItem,
+            DocRouteStep,
+            DocApprovalTask,
+            DocAttachment,
+            DocSedRegistration,
+        ):
             columns = {column["name"] for column in inspector.get_columns(model.__tablename__)}
             assert columns == set(model.__table__.columns.keys())
         active_plan_index = next(
@@ -303,6 +314,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
         assert "tandem_outbox" in inspect(connection).get_table_names()
         assert "attendance_bulk_request" in inspect(connection).get_table_names()
         with Operations.context(context):
+            teacher_docs.downgrade()
             curriculum_activities.downgrade()
             curriculum_source.downgrade()
         assert (
