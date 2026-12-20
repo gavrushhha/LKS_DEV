@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from app.core.config import settings
 from app.models import (  # noqa: F401
+    curriculum,
     gradebook,
     grading_management,
     grading_rules,
@@ -21,6 +22,7 @@ from app.models import (  # noqa: F401
     statement_support,
     student_requests,
     tandem_outbox,
+    teacher_docs,
     thesis,
 )
 from app.models.base import Base
@@ -51,6 +53,12 @@ def include_name(name, type_, parent_names):  # type: ignore[no-untyped-def]
         return name in {Base.metadata.schema, "app"}
     if type_ == "table" and parent_names.get("schema_name") == "app":
         return name in {
+            "individual_plan",
+            "plan_item",
+            "elective_choice",
+            "trajectory_assignment",
+            "trajectory_transition",
+            "topic_progress",
             "thesis_work",
             "thesis_version",
             "thesis_review",
@@ -62,6 +70,11 @@ def include_name(name, type_, parent_names):  # type: ignore[no-untyped-def]
             "request_template",
             "student_request",
             "request_attachment",
+            "doc_item",
+            "doc_attachment",
+            "doc_route_step",
+            "doc_approval_task",
+            "doc_sed_registration",
         }
     return True
 

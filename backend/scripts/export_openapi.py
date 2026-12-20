@@ -316,6 +316,17 @@ def verify_openapi_contract(actual: dict[str, Any]) -> None:
             raise ValueError(f"{spec_path.name}: отсутствуют маршруты: {', '.join(sorted(missing))}")
         _verify_journal_contract(expected, actual)
         _verify_scoped_reads(expected, actual)
+        for route in actual_paths.keys() | expected["paths"].keys():
+            if route.startswith("/api/v1/teacher-docs") and actual_paths.get(route) != expected["paths"].get(
+                route
+            ):
+                raise ValueError(f"{route}: контракт документов преподавателя не соответствует спецификации")
+        for name, schema in actual["components"]["schemas"].items():
+            if (
+                name.startswith(("Doc", "Attachment", "Route", "ApprovalTask", "TaskDecision"))
+                or name == "UploadForm"
+            ) and schema != expected["components"]["schemas"].get(name):
+                raise ValueError(f"{name}: схема документов преподавателя не соответствует спецификации")
         for route in (
             "/api/v1/sick-leaves",
             "/api/v1/sick-leaves/{sick_leave_id}",
@@ -331,6 +342,27 @@ def verify_openapi_contract(actual: dict[str, Any]) -> None:
                 "schemas"
             ].get(name):
                 raise ValueError(f"{name}: схема справок не соответствует контракту")
+        for route, contract in expected["paths"].items():
+            if route.startswith(("/api/v1/curriculum/", "/api/v1/trajectories/")):
+                if actual_paths.get(route) != contract:
+                    raise ValueError(f"{route}: контракт ИУП и траекторий не соответствует спецификации")
+        for name in (
+            "CreateTrajectory",
+            "ElectiveChoiceView",
+            "ElectiveRule",
+            "IndividualPlanView",
+            "JsonValue",
+            "PlanItemView",
+            "PlanWorkload",
+            "RespondTrajectory",
+            "TopicProgressView",
+            "TrajectoryHistoryView",
+            "TrajectoryProgressView",
+            "TrajectoryProposalView",
+            "TrajectoryView",
+        ):
+            if act_components.get(name) != expected["components"]["schemas"].get(name):
+                raise ValueError(f"{name}: схема ИУП и траекторий не соответствует контракту")
         route = "/api/v1/gradebook/{student_id}/retakes/{attempt_id}/transitions"
         if actual["paths"].get(route) != expected["paths"][route]:
             raise ValueError("Контракт переходов пересдач не соответствует спецификации")
