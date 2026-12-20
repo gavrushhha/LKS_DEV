@@ -4,6 +4,7 @@ from fastapi import APIRouter
 
 from app.api.v1 import (
     attendance_basis,
+    curriculum,
     dictionaries,
     doc_sed,
     doc_tasks,
@@ -17,6 +18,7 @@ from app.api.v1 import (
     statements,
     teacher_docs,
     theses,
+    trajectories,
 )
 
 api_router = APIRouter()
@@ -28,6 +30,8 @@ api_router.include_router(attendance_basis.router)
 api_router.include_router(statements.router)
 api_router.include_router(theses.router)
 api_router.include_router(sick_leaves.router)
+api_router.include_router(curriculum.router)
+api_router.include_router(trajectories.router)
 # Статический путь tasks должен распознаваться до параметра UUID карточки.
 api_router.include_router(doc_tasks.router)
 api_router.include_router(teacher_docs.router)

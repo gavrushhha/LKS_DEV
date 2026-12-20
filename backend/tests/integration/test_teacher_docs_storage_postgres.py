@@ -4,7 +4,8 @@ import asyncio
 import os
 import subprocess
 import sys
-from datetime import date
+from datetime import UTC, date, datetime
+from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
 
@@ -14,11 +15,13 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.models.curriculum import IndividualPlan
 from app.models.sick_leave import SickLeave
 from app.models.teacher_docs import DocApprovalTask, DocItem, DocRouteStep, DocSedRegistration
 
 pytestmark = pytest.mark.integration
 BACKEND = Path(__file__).resolve().parents[2]
+DOCS_BASE_REVISION = "20261219_03"
 
 
 @pytest.fixture(scope="module")
@@ -32,7 +35,7 @@ def docs_dsn():
     url = make_url(dsn)
     assert url.drivername == "postgresql+asyncpg" and (url.database or "").endswith("_test")
     env = os.environ | {"APP_ENV": "dev", "LKS_DB_DSN": dsn}
-    for action, target in (("upgrade", "head"), ("downgrade", "20261218_01"), ("upgrade", "head")):
+    for action, target in (("upgrade", "head"), ("downgrade", DOCS_BASE_REVISION), ("upgrade", "head")):
         subprocess.run(  # noqa: S603
             [sys.executable, "-m", "alembic", action, target], cwd=BACKEND, env=env, check=True
         )
@@ -240,10 +243,11 @@ async def test_migration_matches_models_and_indexes(storage):
 
 
 async def test_downgrade_preserves_existing_data(docs_dsn):
-    """Откатить документооборот с сохранением существующей справки и снова применить миграцию."""
+    """Откатить документооборот, сохранив справку и учебный план."""
     engine = create_async_engine(docs_dsn)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     identifier = uuid4()
+    plan_id = uuid4()
     try:
         async with sessions() as session, session.begin():
             session.add(
@@ -251,9 +255,23 @@ async def test_downgrade_preserves_existing_data(docs_dsn):
                     id=identifier, student_id=uuid4(), from_date=date(2026, 12, 1), to_date=date(2026, 12, 1)
                 )
             )
+            session.add(
+                IndividualPlan(
+                    id=plan_id,
+                    student_id=uuid4(),
+                    program_id=uuid4(),
+                    year=2026,
+                    source_plan_id=str(plan_id),
+                    source_revision="test-revision",
+                    max_hours=40,
+                    max_credits=Decimal("2"),
+                    elective_rules={},
+                    updated_at=datetime.now(UTC),
+                )
+            )
         await asyncio.to_thread(
             subprocess.run,
-            [sys.executable, "-m", "alembic", "downgrade", "20261218_01"],
+            [sys.executable, "-m", "alembic", "downgrade", DOCS_BASE_REVISION],
             cwd=BACKEND,
             env=os.environ | {"APP_ENV": "dev", "LKS_DB_DSN": docs_dsn},
             check=True,
@@ -264,6 +282,8 @@ async def test_downgrade_preserves_existing_data(docs_dsn):
             )
         async with sessions() as session:
             assert await session.get(SickLeave, identifier) is not None
+            plan = await session.get(IndividualPlan, plan_id)
+            assert plan is not None and plan.source_revision == "test-revision"
     finally:
         await asyncio.to_thread(
             subprocess.run,
@@ -274,4 +294,5 @@ async def test_downgrade_preserves_existing_data(docs_dsn):
         )
         async with sessions() as session, session.begin():
             await session.execute(delete(SickLeave).where(SickLeave.id == identifier))
+            await session.execute(delete(IndividualPlan).where(IndividualPlan.id == plan_id))
         await engine.dispose()
