@@ -1,7 +1,9 @@
 """Штатный расчёт сводки над текущими разрешёнными записями локального журнала."""
 
+import asyncio
 from collections import Counter
 from datetime import UTC, datetime, timedelta
+from threading import Lock
 from time import perf_counter
 from uuid import UUID
 
@@ -23,11 +25,13 @@ from app.schemas.summary import RiskAttendanceBasis, RiskReason, StudentSummary
 
 logger = get_logger(__name__)
 _metrics: Counter[str] = Counter()
+_metrics_lock = Lock()
 
 
 def calculation_metrics() -> dict[str, int]:
     """Получить счётчики вычислений без оценок и идентификаторов студентов."""
-    return dict(_metrics)
+    with _metrics_lock:
+        return dict(_metrics)
 
 
 def assess_risk(
@@ -54,10 +58,14 @@ class TandemSummaryCalculation:
 
     async def calculate(self, inputs: SummaryInputs) -> list[StudentSummary]:
         """Вычислить текущий рейтинг без чтения чужих строк или изменения ведомости."""
+        return await asyncio.to_thread(self._calculate, inputs)
+
+    def _calculate(self, inputs: SummaryInputs) -> list[StudentSummary]:
         started = perf_counter()
         checked = inputs.rules
         if checked is None:
-            _metrics["brs_rules_unavailable_total"] += 1
+            with _metrics_lock:
+                _metrics["brs_rules_unavailable_total"] += 1
             logger.warning("brs_rules_unavailable", reason="missing_snapshot")
             raise ApiError(
                 503, "brs_rules_unavailable", "Для дисциплины ещё не импортированы проверенные правила БРС"
@@ -179,15 +187,18 @@ class TandemSummaryCalculation:
                     )
                 )
         except (ValueError, OverflowError) as exc:
-            _metrics["brs_calculation_invalid_total"] += 1
+            with _metrics_lock:
+                _metrics["brs_calculation_invalid_total"] += 1
             logger.warning(
                 "brs_calculation_invalid", error_type=type(exc).__name__, script_hash=rules.script_hash
             )
             raise ApiError(
                 503, "brs_data_inconsistent", "Данные журнала не соответствуют привязанным правилам БРС"
             ) from exc
-        _metrics["brs_calculations_total"] += 1
-        _metrics["brs_partial_rows_total"] += sum(row.risk is None for row in rows)
+        partial_rows = sum(row.risk is None for row in rows)
+        with _metrics_lock:
+            _metrics["brs_calculations_total"] += 1
+            _metrics["brs_partial_rows_total"] += partial_rows
         logger.info(
             "brs_calculated",
             algorithm=ALGORITHM_VERSION,

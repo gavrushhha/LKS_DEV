@@ -68,6 +68,369 @@ security:
   - bearerAuth: []
 
 paths:
+  /api/v1/reports/types:
+    get:
+      tags:
+      - Reports
+      summary: Каталог видов отчётов
+      description: Доступен teacher, methodist и admin при наличии права reports/catalog/read.
+      operationId: listReportTypes
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/ReportTypeInfo'
+                type: array
+                title: Response Listreporttypes
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Проверка доступа недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
+  /api/v1/reports/export:
+    post:
+      tags:
+      - Reports
+      summary: Сформировать отчёт
+      description: Фильтр по датам не поддерживается. Нагрузка выгружается за учебный период дисциплины.
+      operationId: exportReport
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportExportRequest'
+        required: true
+      responses:
+        '200':
+          description: Файл отчёта
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Источник, проверка доступа или фоновая выгрузка недоступны
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '202':
+          description: Задание поставлено в очередь или уже выполняется
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportJobAccepted'
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Неподдерживаемые параметры отчёта
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '504':
+          description: Превышено время формирования отчёта
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
+  /api/v1/reports/jobs/{job_id}:
+    get:
+      tags:
+      - Reports
+      summary: Состояние задания отчёта
+      description: Показать владельцу состояние и срок хранения результата.
+      operationId: getReportJob
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: job_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Job Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportJobInfo'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: База данных недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Задание не найдено
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/reports/dev/schedules/{schedule_id}/run:
+    post:
+      tags:
+      - Reports
+      summary: Вручную запустить расписание отчёта в dev
+      description: Вручную запустить принадлежащее пользователю расписание в dev.
+      operationId: runReportSchedule
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: schedule_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Schedule Id
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportJobAccepted'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Источник, проверка доступа или фоновая выгрузка недоступны
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Расписание не найдено или маршрут недоступен
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Неподдерживаемые параметры отчёта
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/reports/dev/schedules:
+    post:
+      tags:
+      - Reports
+      summary: Создать расписание отчёта в dev
+      description: Сохранить расписание владельца для ручного запуска в dev.
+      operationId: createReportSchedule
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportScheduleCreate'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportScheduleCreated'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Источник, база данных или проверка доступа недоступны
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Маршрут недоступен
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Неподдерживаемые параметры отчёта
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
+  /api/v1/reports/jobs/{job_id}/download:
+    get:
+      tags:
+      - Reports
+      summary: Скачать готовый отчёт
+      description: Проверить владельца, TTL и актуальный доступ перед выдачей файла.
+      operationId: downloadReportJob
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: job_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Job Id
+      responses:
+        '200':
+          description: Файл отчёта
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Хранилище, источник или проверка доступа недоступны
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Задание не найдено
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Отчёт ещё не готов
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '410':
+          description: Срок хранения отчёта истёк
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Неподдерживаемые параметры отчёта
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/request-templates:
     get:
       tags:
@@ -8480,6 +8843,157 @@ components:
           schema: {$ref: "#/components/schemas/Problem"}
 
   schemas:
+    ReportExportRequest:
+      properties:
+        type:
+          $ref: '#/components/schemas/ReportType'
+        params:
+          $ref: '#/components/schemas/ReportParameters'
+        format:
+          $ref: '#/components/schemas/ReportFormat'
+      additionalProperties: false
+      type: object
+      required:
+      - type
+      - params
+      - format
+      title: ReportExportRequest
+      description: Вид, параметры и формат синхронного отчёта.
+    ReportFormat:
+      type: string
+      enum:
+      - xlsx
+      - pdf
+      title: ReportFormat
+      description: Форматы файлов отчётов.
+    ReportJobAccepted:
+      properties:
+        job_id:
+          type: string
+          format: uuid
+          title: Job Id
+        status:
+          type: string
+          enum:
+          - queued
+          - running
+          - done
+          - failed
+          title: Status
+      type: object
+      required:
+      - job_id
+      - status
+      title: ReportJobAccepted
+      description: Идентификатор и состояние фонового задания отчёта.
+    ReportJobInfo:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        status:
+          type: string
+          enum:
+          - queued
+          - running
+          - done
+          - failed
+          title: Status
+        error_code:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error Code
+        expires_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Expires At
+      type: object
+      required:
+      - id
+      - status
+      - error_code
+      - expires_at
+      title: ReportJobInfo
+      description: Состояние задания, ошибка обработки и срок действия файла.
+    ReportParameters:
+      properties:
+        offering_id:
+          type: string
+          format: uuid
+          title: Offering Id
+      additionalProperties: false
+      type: object
+      required:
+      - offering_id
+      title: ReportParameters
+      description: Входные параметры отчёта с проверкой границ запрошенного периода.
+    ReportScheduleCreate:
+      properties:
+        cron_expression:
+          type: string
+          maxLength: 128
+          minLength: 9
+          title: Cron Expression
+        request:
+          $ref: '#/components/schemas/ReportExportRequest'
+      additionalProperties: false
+      type: object
+      required:
+      - cron_expression
+      - request
+      title: ReportScheduleCreate
+      description: Параметры ручного расписания без автоматического запуска.
+    ReportScheduleCreated:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+      type: object
+      required:
+      - id
+      title: ReportScheduleCreated
+      description: Идентификатор сохранённого dev-расписания.
+    ReportType:
+      type: string
+      enum:
+      - grades
+      - attendance
+      - workload
+      title: ReportType
+      description: Виды отчётов по учебной деятельности.
+    ReportTypeInfo:
+      properties:
+        type:
+          $ref: '#/components/schemas/ReportType'
+        name:
+          type: string
+          title: Name
+        formats:
+          items:
+            $ref: '#/components/schemas/ReportFormat'
+          type: array
+          title: Formats
+        parameters_schema:
+          additionalProperties: true
+          type: object
+          title: Parameters Schema
+        template_version:
+          type: integer
+          title: Template Version
+      type: object
+      required:
+      - type
+      - name
+      - formats
+      - parameters_schema
+      - template_version
+      title: ReportTypeInfo
+      description: Описание вида отчёта в каталоге.
     RequestCreate:
       properties:
         template_id:

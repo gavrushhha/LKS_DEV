@@ -80,7 +80,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
     config = Config(str(BACKEND / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND / "migrations"))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["20261219_05"]
+    assert scripts.get_heads() == ["20261220_01"]
 
     first = load_revision("20261127_01_schedule_snapshot.py")
     second = load_revision("7b44e6b809df_add_grading_scales.py")
@@ -104,6 +104,8 @@ def test_migrations_create_expected_columns_and_are_reversible():
     curriculum_activities = load_revision("20261219_03_curriculum_activities.py")
     teacher_docs = load_revision("20261219_04_teacher_docs.py")
     student_requests = load_revision("20261219_05_student_requests.py")
+    report_job = load_revision("20261220_01_report_job.py")
+    assert report_job.down_revision == student_requests.revision
     assert student_requests.down_revision == teacher_docs.revision
     assert teacher_docs.down_revision == curriculum_activities.revision
     assert curriculum_activities.down_revision == curriculum_source.revision
@@ -258,8 +260,29 @@ def test_migrations_create_expected_columns_and_are_reversible():
             curriculum_source.upgrade()
             curriculum_activities.upgrade()
             teacher_docs.upgrade()
+            report_job.upgrade()
         assert connection.execute(text("SELECT source_kind FROM individual_plan")).scalar_one() == "view"
         inspector = inspect(connection)
+        assert {"report_job", "report_schedule"} <= set(inspector.get_table_names())
+        assert {column["name"] for column in inspector.get_columns("report_job")} == {
+            "id",
+            "owner_id",
+            "request_hash",
+            "request",
+            "status",
+            "created_at",
+            "expires_at",
+            "claim_token",
+            "claimed_at",
+            "file_key",
+            "error_code",
+        }
+        assert {column["name"] for column in inspector.get_columns("report_schedule")} == {
+            "id",
+            "owner_id",
+            "cron_expression",
+            "request",
+        }
         curriculum_tables = {model.__tablename__ for model in CURRICULUM_MODELS}
         assert curriculum_tables <= set(inspector.get_table_names())
         for model in (
@@ -316,9 +339,11 @@ def test_migrations_create_expected_columns_and_are_reversible():
         assert "tandem_outbox" in inspect(connection).get_table_names()
         assert "attendance_bulk_request" in inspect(connection).get_table_names()
         with Operations.context(context):
+            report_job.downgrade()
             teacher_docs.downgrade()
             curriculum_activities.downgrade()
             curriculum_source.downgrade()
+        assert not {"report_job", "report_schedule"} & set(inspect(connection).get_table_names())
         assert (
             connection.execute(text("SELECT source_revision FROM individual_plan")).scalar_one()
             == legacy_revision
