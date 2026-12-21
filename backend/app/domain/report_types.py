@@ -1,6 +1,9 @@
 """Поддерживаемые виды и форматы отчётов."""
 
 from enum import StrEnum
+from typing import Literal
+
+ReportJobStatus = Literal["queued", "running", "done", "failed"]
 
 
 class ReportType(StrEnum):
@@ -16,6 +19,13 @@ class ReportFormat(StrEnum):
 
     XLSX = "xlsx"
     PDF = "pdf"
+
+    @property
+    def media_type(self) -> str:
+        """Получить тип содержимого файла."""
+        if self is ReportFormat.PDF:
+            return "application/pdf"
+        return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 REPORT_NAMES: dict[ReportType, str] = {

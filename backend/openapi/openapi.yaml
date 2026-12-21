@@ -68,130 +68,1197 @@ security:
   - bearerAuth: []
 
 paths:
-  /api/v1/reports/dev/schedules:
-    post:
-      operationId: createReportSchedule
-      summary: Создать расписание отчёта в dev
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [cron_expression, request]
-              properties:
-                cron_expression: {type: string, maxLength: 128}
-                request: {type: object}
-      responses:
-        '201': {description: Расписание создано}
-        '400': {description: Некорректные параметры}
-        '422': {description: Некорректные параметры}
-  /api/v1/reports/dev/schedules/{schedule_id}/run:
-    post:
-      operationId: runReportSchedule
-      summary: Вручную запустить расписание отчёта в dev
-      parameters:
-        - {name: schedule_id, in: path, required: true, schema: {type: string, format: uuid}}
-      responses:
-        '202': {description: Задание создано или уже выполняется}
-        '422': {description: Некорректный идентификатор}
-  /api/v1/reports/jobs/{job_id}:
+  /api/v1/reports/types:
     get:
-      operationId: getReportJob
-      summary: Состояние задания отчёта
-      parameters:
-        - {name: job_id, in: path, required: true, schema: {type: string, format: uuid}}
+      tags:
+      - Reports
+      summary: Каталог видов отчётов
+      description: Доступен teacher, methodist и admin при наличии права reports/catalog/read.
+      operationId: listReportTypes
       responses:
-        '200': {description: Состояние задания}
-        '422': {description: Некорректный идентификатор}
-  /api/v1/reports/jobs/{job_id}/download:
-    get:
-      operationId: downloadReportJob
-      summary: Скачать готовый отчёт
-      parameters:
-        - {name: job_id, in: path, required: true, schema: {type: string, format: uuid}}
-      responses:
-        '200': {description: Файл отчёта}
-        '422': {description: Некорректный идентификатор}
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/ReportTypeInfo'
+                type: array
+                title: Response Listreporttypes
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Проверка доступа недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
   /api/v1/reports/export:
     post:
-      operationId: exportReport
+      tags:
+      - Reports
       summary: Сформировать отчёт
-      tags: [Reports]
-      security:
-        - bearerAuth: []
+      description: Фильтр по датам не поддерживается. Нагрузка выгружается за учебный период дисциплины.
+      operationId: exportReport
       requestBody:
-        required: true
         content:
           application/json:
             schema:
-              type: object
-              required: [type, params, format]
-              additionalProperties: false
-              properties:
-                type: {type: string, enum: [grades, attendance, workload]}
-                format: {type: string, enum: [xlsx, pdf]}
-                params:
-                  type: object
-                  required: [offering_id]
-                  properties:
-                    offering_id: {type: string, format: uuid}
-                    from: {type: string, format: date}
-                    to: {type: string, format: date}
+              $ref: '#/components/schemas/ReportExportRequest'
+        required: true
       responses:
         '200':
           description: Файл отчёта
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
           content:
-            application/pdf:
-              schema: {type: string, format: binary}
             application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
-              schema: {type: string, format: binary}
-        '202': {description: Фоновое задание создано, возвращаются job_id и status}
-        '401': {description: Требуется аутентификация}
-        '403': {description: Недостаточно прав}
-        '422': {description: Неподдерживаемые параметры}
-        '503': {description: Источник или фоновая выгрузка недоступны}
-        '504': {description: Превышено время ожидания}
-  /api/v1/reports/types:
-    get:
-      operationId: listReportTypes
-      summary: Каталог видов отчётов
-      description: Доступен teacher, methodist и admin при наличии права reports/catalog/read.
-      tags: [Reports]
+              schema:
+                type: string
+                format: binary
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Источник, проверка доступа или фоновая выгрузка недоступны
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '202':
+          description: Задание поставлено в очередь или уже выполняется
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportJobAccepted'
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Неподдерживаемые параметры отчёта
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '504':
+          description: Превышено время формирования отчёта
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
       security:
-        - bearerAuth: []
+      - bearerAuth: []
+  /api/v1/reports/jobs/{job_id}:
+    get:
+      tags:
+      - Reports
+      summary: Состояние задания отчёта
+      description: Показать владельцу состояние и срок хранения результата.
+      operationId: getReportJob
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: job_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Job Id
       responses:
         '200':
-          description: Виды отчётов, форматы и общая схема параметров
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportJobInfo'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: База данных недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Задание не найдено
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/reports/dev/schedules/{schedule_id}/run:
+    post:
+      tags:
+      - Reports
+      summary: Вручную запустить расписание отчёта в dev
+      description: Вручную запустить принадлежащее пользователю расписание в dev.
+      operationId: runReportSchedule
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: schedule_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Schedule Id
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportJobAccepted'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Источник, проверка доступа или фоновая выгрузка недоступны
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Расписание не найдено или маршрут недоступен
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Неподдерживаемые параметры отчёта
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/reports/dev/schedules:
+    post:
+      tags:
+      - Reports
+      summary: Создать расписание отчёта в dev
+      description: Сохранить расписание владельца для ручного запуска в dev.
+      operationId: createReportSchedule
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportScheduleCreate'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportScheduleCreated'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Источник, база данных или проверка доступа недоступны
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Маршрут недоступен
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Неподдерживаемые параметры отчёта
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
+  /api/v1/reports/jobs/{job_id}/download:
+    get:
+      tags:
+      - Reports
+      summary: Скачать готовый отчёт
+      description: Проверить владельца, TTL и актуальный доступ перед выдачей файла.
+      operationId: downloadReportJob
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: job_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Job Id
+      responses:
+        '200':
+          description: Файл отчёта
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Хранилище, источник или проверка доступа недоступны
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Задание не найдено
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Отчёт ещё не готов
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '410':
+          description: Срок хранения отчёта истёк
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Неподдерживаемые параметры отчёта
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/request-templates:
+    get:
+      tags:
+      - Student requests
+      summary: Templates
+      description: Получить активные шаблоны, доступные студенту.
+      operationId: templates_api_v1_request_templates_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/TemplateResponse'
+                type: array
+                title: Response Templates Api V1 Request Templates Get
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет доступа
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
+  /api/v1/student-requests:
+    get:
+      tags:
+      - Student requests
+      summary: Own Requests
+      description: Получить собственные заявки с повторной проверкой доступа.
+      operationId: own_requests_api_v1_student_requests_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/RequestResponse'
+                type: array
+                title: Response Own Requests Api V1 Student Requests Get
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет доступа
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
+    post:
+      tags:
+      - Student requests
+      summary: Create
+      description: Создать личный черновик по разрешённому шаблону.
+      operationId: create_api_v1_student_requests_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RequestCreate'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestResponse'
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет доступа
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Ресурс не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
+  /api/v1/certificates/study:
+    post:
+      tags:
+      - Student requests
+      summary: Create Study
+      description: Создать черновик справки на общем движке заявок.
+      operationId: create_study_api_v1_certificates_study_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StudyCertificateCreate'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestResponse'
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет доступа
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Ресурс не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Некорректные данные или файл
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
+  /api/v1/student-requests/queue:
+    get:
+      tags:
+      - Student requests
+      summary: Queue
+      description: Получить очередь только после серверной проверки указанной области.
+      operationId: queue_api_v1_student_requests_queue_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: scope_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Scope Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RequestResponse'
+                title: Response Queue Api V1 Student Requests Queue Get
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет доступа
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/student-requests/{request_id}:
+    get:
+      tags:
+      - Student requests
+      summary: Get Request
+      description: Получить заявку после проверки владельца или области сотрудника.
+      operationId: get_request_api_v1_student_requests__request_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestResponse'
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет доступа
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Ресурс не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    patch:
+      tags:
+      - Student requests
+      summary: Update
+      description: Заменить ответы собственного черновика.
+      operationId: update_api_v1_student_requests__request_id__patch
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RequestUpdate'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestResponse'
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет доступа
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Ресурс не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Конфликт состояния
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    delete:
+      tags:
+      - Student requests
+      summary: Delete
+      description: Удалить только собственный черновик.
+      operationId: delete_api_v1_student_requests__request_id__delete
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      responses:
+        '204':
+          description: Successful Response
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет доступа
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Ресурс не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Конфликт состояния
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/student-requests/{request_id}/submit:
+    post:
+      tags:
+      - Student requests
+      summary: Submit
+      description: Отправить заполненную заявку на обработку.
+      operationId: submit_api_v1_student_requests__request_id__submit_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestResponse'
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет доступа
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Ресурс не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Конфликт состояния
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Некорректные данные или файл
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/student-requests/{request_id}/transition:
+    post:
+      tags:
+      - Student requests
+      summary: Transition
+      description: Перевести заявку в следующее состояние обработки.
+      operationId: transition_api_v1_student_requests__request_id__transition_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransitionRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestResponse'
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет доступа
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Ресурс не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Конфликт состояния
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/student-requests/{request_id}/attachments:
+    post:
+      tags:
+      - Student requests
+      summary: Upload Result
+      description: Сохранить PDF результата в закрытом хранилище для обработки заявки.
+      operationId: upload_result_api_v1_student_requests__request_id__attachments_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                title: Response Upload Result Api V1 Student Requests  Request Id  Attachments Post
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет доступа
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Ресурс не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Конфликт состояния
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Файл превышает допустимый размер
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '415':
+          description: Неподдерживаемый тип файла
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Некорректные данные или файл
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      requestBody:
+        required: true
+        content:
+          application/pdf:
+            schema:
+              type: string
+              format: binary
+    get:
+      tags:
+      - Student requests
+      summary: List Results
+      description: Перечислить готовые документы доступной заявки.
+      operationId: list_results_api_v1_student_requests__request_id__attachments_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      responses:
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
                 type: array
                 items:
                   type: object
-                  required: [type, name, formats, parameters_schema, template_version]
-                  properties:
-                    type:
-                      type: string
-                      enum: [grades, attendance, workload]
-                    name:
-                      type: string
-                    formats:
-                      type: array
-                      items:
-                        type: string
-                        enum: [xlsx, pdf]
-                    parameters_schema:
-                      type: object
-                    template_version:
-                      type: integer
-                      minimum: 1
+                  additionalProperties:
+                    type: string
+                title: Response List Results Api V1 Student Requests  Request Id  Attachments Get
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '401':
           description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '403':
-          description: Недостаточно прав
+          description: Нет доступа
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '503':
-          description: Проверка доступа недоступна
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Ресурс не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Конфликт состояния
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/student-requests/{request_id}/attachments/{attachment_id}:
+    get:
+      tags:
+      - Student requests
+      summary: Download Result
+      description: Выдать сохранённый результат после актуальной проверки прав.
+      operationId: download_result_api_v1_student_requests__request_id__attachments__attachment_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      - name: attachment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Attachment Id
+      responses:
+        '200':
+          description: Бинарный PDF
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет доступа
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Ресурс не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Конфликт состояния
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/student-requests/{request_id}/edo:
+    post:
+      tags:
+      - Student requests
+      summary: Edo Stub
+      description: Проверить доступ к заглушке ЭДО без реальной отправки.
+      operationId: edo_stub_api_v1_student_requests__request_id__edo_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                title: Response Edo Stub Api V1 Student Requests  Request Id  Edo Post
+        '400':
+          description: Некорректные параметры запроса
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет доступа
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Ресурс не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/grading-scales:
     get:
       tags:
@@ -5958,6 +7025,1750 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/curriculum/me:
+    get:
+      tags:
+      - curriculum
+      summary: Получить свой индивидуальный учебный план
+      description: Получить активный ИУП текущего студента за учебный год.
+      operationId: read_plan_api_v1_curriculum_me_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: year
+        in: query
+        required: true
+        schema:
+          type: integer
+          maximum: 9999
+          minimum: 1900
+          title: Year
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IndividualPlanView'
+        '400':
+          description: Некорректный запрос или превышение лимита
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: План, элемент или тема не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/curriculum/me/{plan_id}/summary:
+    get:
+      tags:
+      - curriculum
+      summary: Получить сводку нагрузки своего плана
+      description: Рассчитать сводку часов и зачётных единиц собственного плана.
+      operationId: read_plan_summary_api_v1_curriculum_me__plan_id__summary_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: plan_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Plan Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlanWorkload'
+        '400':
+          description: Некорректный запрос или превышение лимита
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: План, элемент или тема не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/curriculum/me/{plan_id}/electives/{item_id}/choose:
+    post:
+      tags:
+      - curriculum
+      summary: Выбрать электив
+      description: Записать студента на электив своего плана.
+      operationId: choose_elective_api_v1_curriculum_me__plan_id__electives__item_id__choose_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: plan_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Plan Id
+      - name: item_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Item Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ElectiveChoiceView'
+        '400':
+          description: Некорректный запрос или превышение лимита
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: План, элемент или тема не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Окно записи на элективы закрыто
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/curriculum/me/{plan_id}/electives/{item_id}/cancel:
+    post:
+      tags:
+      - curriculum
+      summary: Отменить выбор электива
+      description: Отменить запись студента на электив своего плана.
+      operationId: cancel_elective_api_v1_curriculum_me__plan_id__electives__item_id__cancel_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: plan_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Plan Id
+      - name: item_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Item Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ElectiveChoiceView'
+        '400':
+          description: Некорректный запрос или превышение лимита
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: План, элемент или тема не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Окно записи на элективы закрыто
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/curriculum/me/{plan_id}/items/{item_id}/topics/complete:
+    post:
+      tags:
+      - curriculum
+      summary: Отметить выполнение темы
+      description: Сохранить отметку о выполнении темы в своём плане.
+      operationId: mark_topic_complete_api_v1_curriculum_me__plan_id__items__item_id__topics_complete_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: plan_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Plan Id
+      - name: item_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Item Id
+      - name: topic_id
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: ^[^\x00\s](?:[^\x00]*[^\x00\s])?$
+          title: Topic Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TopicProgressView'
+        '400':
+          description: Некорректный запрос или превышение лимита
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: План, элемент или тема не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Элемент плана недоступен для отметки темы
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/trajectories/assignments:
+    post:
+      tags:
+      - trajectories
+      summary: Создать черновик назначения
+      description: Создать назначение преподавателя в его учебной области.
+      operationId: create_assignment_api_v1_trajectories_assignments_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTrajectory'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrajectoryView'
+        '400':
+          description: Некорректные данные
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Активный план или элемент не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Элемент не включён в ИУП
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
+  /api/v1/trajectories/assignments/{assignment_id}/propose:
+    post:
+      tags:
+      - trajectories
+      summary: Предложить траекторию студенту
+      description: Отправить собственный черновик траектории студенту на согласование.
+      operationId: propose_assignment_api_v1_trajectories_assignments__assignment_id__propose_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: assignment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Assignment Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrajectoryView'
+        '400':
+          description: Некорректные данные
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Активный план или элемент не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Недопустимый переход или элемент не включён в ИУП
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/trajectories/assignments/{assignment_id}/accept:
+    post:
+      tags:
+      - trajectories
+      summary: Принять предложение
+      description: Принять адресованное студенту предложение.
+      operationId: accept_assignment_api_v1_trajectories_assignments__assignment_id__accept_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: assignment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Assignment Id
+      requestBody:
+        content:
+          application/json:
+            schema:
+              anyOf:
+              - $ref: '#/components/schemas/RespondTrajectory'
+              - type: 'null'
+              title: Decision
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrajectoryView'
+        '400':
+          description: Некорректные данные
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Активный план или элемент не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Недопустимый переход или элемент не включён в ИУП
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/trajectories/assignments/{assignment_id}/reject:
+    post:
+      tags:
+      - trajectories
+      summary: Отклонить предложение
+      description: Отклонить адресованное студенту предложение.
+      operationId: reject_assignment_api_v1_trajectories_assignments__assignment_id__reject_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: assignment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Assignment Id
+      requestBody:
+        content:
+          application/json:
+            schema:
+              anyOf:
+              - $ref: '#/components/schemas/RespondTrajectory'
+              - type: 'null'
+              title: Decision
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrajectoryView'
+        '400':
+          description: Некорректные данные
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Активный план или элемент не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Недопустимый переход или элемент не включён в ИУП
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/trajectories/assignments/{assignment_id}/progress:
+    get:
+      tags:
+      - trajectories
+      summary: Получить прогресс назначения
+      description: Получить прогресс в области назначения и отдельно разрешённой области
+        зачётки.
+      operationId: read_progress_api_v1_trajectories_assignments__assignment_id__progress_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: assignment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Assignment Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrajectoryProgressView'
+        '400':
+          description: Некорректные данные
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Недостаточно прав
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Активный план или элемент не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Обязательная зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /api/v1/teacher-docs:
+    post:
+      tags:
+      - Teacher documents
+      summary: Создать свой документ
+      description: Создать черновик от имени текущего преподавателя.
+      operationId: createTeacherDoc
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DocCreate'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocResult'
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав на документ
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Документ или вложение не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Документ или файл в неподходящем состоянии
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Вложение превышает допустимый размер
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    get:
+      tags:
+      - Teacher documents
+      summary: Получить свои документы
+      description: Получить страницу собственных документов с необязательным фильтром состояния.
+      operationId: listTeacherDocs
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - draft
+            - in_review
+            - approved
+            - rejected
+            - archived
+            type: string
+          - type: 'null'
+          title: Status
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Cursor
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocList'
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав на документ
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Документ или вложение не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Документ или файл в неподходящем состоянии
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Вложение превышает допустимый размер
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/teacher-docs/{doc_id}:
+    get:
+      tags:
+      - Teacher documents
+      summary: Прочитать свой документ
+      description: Прочитать карточку и метаданные вложений своего документа.
+      operationId: getTeacherDoc
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: doc_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Doc Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocResult'
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав на документ
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Документ или вложение не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Документ или файл в неподходящем состоянии
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Вложение превышает допустимый размер
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    patch:
+      tags:
+      - Teacher documents
+      summary: Изменить свой черновик
+      description: Изменить тип или заголовок без смены владельца и статуса.
+      operationId: patchTeacherDoc
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: doc_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Doc Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DocPatch'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocResult'
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав на документ
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Документ или вложение не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Документ или файл в неподходящем состоянии
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Вложение превышает допустимый размер
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/teacher-docs/{doc_id}/attachments:
+    post:
+      tags:
+      - Teacher documents
+      summary: Получить форму загрузки вложения
+      description: Создать параметры вложения и ограниченную S3-форму для своего черновика.
+      operationId: createTeacherDocAttachment
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: doc_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Doc Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AttachmentCreate'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttachmentUpload'
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав на документ
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Документ или вложение не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Документ или файл в неподходящем состоянии
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Вложение превышает допустимый размер
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/teacher-docs/{doc_id}/attachments/{file_id}/complete:
+    post:
+      tags:
+      - Teacher documents
+      summary: Подтвердить загрузку вложения
+      description: Проверить загруженные байты и сохранить защищённую копию файла.
+      operationId: completeTeacherDocAttachment
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: doc_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Doc Id
+      - name: file_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: File Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttachmentResult'
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав на документ
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Документ или вложение не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Документ или файл в неподходящем состоянии
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Вложение превышает допустимый размер
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/teacher-docs/{doc_id}/attachments/{file_id}:
+    delete:
+      tags:
+      - Teacher documents
+      summary: Удалить вложение из черновика
+      description: Удалить связь вложения со своим черновиком.
+      operationId: removeTeacherDocAttachment
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: doc_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Doc Id
+      - name: file_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: File Id
+      responses:
+        '204':
+          description: Successful Response
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав на документ
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Документ или вложение не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Документ или файл в неподходящем состоянии
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Вложение превышает допустимый размер
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/teacher-docs/{doc_id}/attachments/{file_id}/file:
+    get:
+      tags:
+      - Teacher documents
+      summary: Скачать своё подтверждённое вложение
+      description: Выдать файл вложением после авторизации и успешной записи аудита.
+      operationId: downloadTeacherDocAttachment
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: doc_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Doc Id
+      - name: file_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: File Id
+      responses:
+        '200':
+          description: Подтверждённое вложение
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав на документ
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Документ или вложение не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Документ или файл в неподходящем состоянии
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Вложение превышает допустимый размер
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/teacher-docs/{doc_id}/route:
+    post:
+      tags:
+      - Teacher documents
+      summary: Запустить согласование своего документа
+      description: Запустить или подтвердить запуск маршрута, возвращая его состояние
+        только с правом чтения.
+      operationId: startTeacherDocRoute
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: doc_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Doc Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RouteStart'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - $ref: '#/components/schemas/RouteResult'
+                - $ref: '#/components/schemas/RouteStartReceipt'
+                title: Response Startteacherdocroute
+        '400':
+          description: Некорректный маршрут
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав на операцию
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Документ или задача не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Состояние не допускает операцию
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Задача назначена другому пользователю или указан сам согласующий
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Проверка прав или назначений недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    get:
+      tags:
+      - Teacher documents
+      summary: Прочитать маршрут своего документа
+      description: Прочитать последовательность шагов и созданные задачи владельцу.
+      operationId: getTeacherDocRoute
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: doc_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Doc Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RouteResult'
+        '400':
+          description: Некорректный маршрут
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав на операцию
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Документ или задача не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Состояние не допускает операцию
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Задача назначена другому пользователю или указан сам согласующий
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Проверка прав или назначений недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/teacher-docs/tasks/{task_id}/approve:
+    post:
+      tags:
+      - Teacher documents
+      summary: Одобрить текущий шаг документа
+      description: Зафиксировать одобрение назначенного согласующего и перейти к следующему шагу.
+      operationId: approveTeacherDocTask
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Task Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskDecisionResult'
+        '400':
+          description: Некорректный маршрут
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав на операцию
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Документ или задача не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Состояние не допускает операцию
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Задача назначена другому пользователю или указан сам согласующий
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Проверка прав или назначений недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/teacher-docs/tasks/{task_id}/reject:
+    post:
+      tags:
+      - Teacher documents
+      summary: Отклонить текущий шаг документа
+      description: Зафиксировать отказ согласующего и завершить документ отклонением.
+      operationId: rejectTeacherDocTask
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Task Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskDecisionResult'
+        '400':
+          description: Некорректный маршрут
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав на операцию
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Документ или задача не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Состояние не допускает операцию
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Задача назначена другому пользователю или указан сам согласующий
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Проверка прав или назначений недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/teacher-docs/tasks:
+    get:
+      tags:
+      - Teacher documents
+      summary: Получить свои задачи согласования
+      description: Получить страницу доступных задач только текущего согласующего.
+      operationId: listTeacherDocTasks
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: status
+        in: query
+        required: false
+        schema:
+          enum:
+          - pending
+          - approved
+          - rejected
+          type: string
+          default: pending
+          title: Status
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Cursor
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalTaskList'
+        '400':
+          description: Некорректные параметры списка
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Источник данных или проверка прав недоступны
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/teacher-docs/{doc_id}/sed/register:
+    post:
+      tags:
+      - Teacher documents
+      summary: Зарегистрировать свой документ в СЭД
+      description: Зарегистрировать согласованный документ без клиентской подмены его полей.
+      operationId: registerTeacherDocSed
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: doc_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Doc Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocSedResult'
+        '400':
+          description: Некорректный идентификатор
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав на документ или операцию
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Документ или регистрация не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Документ не согласован или вложение не подтверждено
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '501':
+          description: Боевой провайдер СЭД ещё не реализован
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: База данных, проверка прав или провайдер недоступны
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/teacher-docs/{doc_id}/sed:
+    get:
+      tags:
+      - Teacher documents
+      summary: Прочитать статус своего документа в СЭД
+      description: Получить внешний идентификатор и состояние от выбранного провайдера.
+      operationId: getTeacherDocSed
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: doc_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Doc Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocSedResult'
+        '400':
+          description: Некорректный идентификатор
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав на документ или операцию
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Документ или регистрация не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Документ не согласован или вложение не подтверждено
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '501':
+          description: Боевой провайдер СЭД ещё не реализован
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: База данных, проверка прав или провайдер недоступны
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/teacher-docs/{doc_id}/archive:
+    post:
+      tags:
+      - Teacher documents
+      summary: Архивировать свой завершённый документ
+      description: Перевести согласованный или отклонённый документ в личный архив.
+      operationId: archiveTeacherDoc
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: doc_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Doc Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocArchiveResult'
+        '400':
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Нет прав на документ
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Документ или вложение не найдены
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Документ или файл в неподходящем состоянии
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Вложение превышает допустимый размер
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Зависимость недоступна
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
 components:
   securitySchemes:
     statementFileToken:
@@ -6032,6 +8843,748 @@ components:
           schema: {$ref: "#/components/schemas/Problem"}
 
   schemas:
+    ReportExportRequest:
+      properties:
+        type:
+          $ref: '#/components/schemas/ReportType'
+        params:
+          $ref: '#/components/schemas/ReportParameters'
+        format:
+          $ref: '#/components/schemas/ReportFormat'
+      additionalProperties: false
+      type: object
+      required:
+      - type
+      - params
+      - format
+      title: ReportExportRequest
+      description: Вид, параметры и формат синхронного отчёта.
+    ReportFormat:
+      type: string
+      enum:
+      - xlsx
+      - pdf
+      title: ReportFormat
+      description: Форматы файлов отчётов.
+    ReportJobAccepted:
+      properties:
+        job_id:
+          type: string
+          format: uuid
+          title: Job Id
+        status:
+          type: string
+          enum:
+          - queued
+          - running
+          - done
+          - failed
+          title: Status
+      type: object
+      required:
+      - job_id
+      - status
+      title: ReportJobAccepted
+      description: Идентификатор и состояние фонового задания отчёта.
+    ReportJobInfo:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        status:
+          type: string
+          enum:
+          - queued
+          - running
+          - done
+          - failed
+          title: Status
+        error_code:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error Code
+        expires_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Expires At
+      type: object
+      required:
+      - id
+      - status
+      - error_code
+      - expires_at
+      title: ReportJobInfo
+      description: Состояние задания, ошибка обработки и срок действия файла.
+    ReportParameters:
+      properties:
+        offering_id:
+          type: string
+          format: uuid
+          title: Offering Id
+      additionalProperties: false
+      type: object
+      required:
+      - offering_id
+      title: ReportParameters
+      description: Входные параметры отчёта с проверкой границ запрошенного периода.
+    ReportScheduleCreate:
+      properties:
+        cron_expression:
+          type: string
+          maxLength: 128
+          minLength: 9
+          title: Cron Expression
+        request:
+          $ref: '#/components/schemas/ReportExportRequest'
+      additionalProperties: false
+      type: object
+      required:
+      - cron_expression
+      - request
+      title: ReportScheduleCreate
+      description: Параметры ручного расписания без автоматического запуска.
+    ReportScheduleCreated:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+      type: object
+      required:
+      - id
+      title: ReportScheduleCreated
+      description: Идентификатор сохранённого dev-расписания.
+    ReportType:
+      type: string
+      enum:
+      - grades
+      - attendance
+      - workload
+      title: ReportType
+      description: Виды отчётов по учебной деятельности.
+    ReportTypeInfo:
+      properties:
+        type:
+          $ref: '#/components/schemas/ReportType'
+        name:
+          type: string
+          title: Name
+        formats:
+          items:
+            $ref: '#/components/schemas/ReportFormat'
+          type: array
+          title: Formats
+        parameters_schema:
+          additionalProperties: true
+          type: object
+          title: Parameters Schema
+        template_version:
+          type: integer
+          title: Template Version
+      type: object
+      required:
+      - type
+      - name
+      - formats
+      - parameters_schema
+      - template_version
+      title: ReportTypeInfo
+      description: Описание вида отчёта в каталоге.
+    RequestCreate:
+      properties:
+        template_id:
+          type: string
+          format: uuid
+          title: Template Id
+        answers:
+          additionalProperties: true
+          type: object
+          title: Answers
+      additionalProperties: false
+      type: object
+      required:
+      - template_id
+      title: RequestCreate
+      description: Исходные поля черновика без клиентской области или владельца.
+    RequestResponse:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        template_id:
+          type: string
+          format: uuid
+          title: Template Id
+        student_id:
+          type: string
+          format: uuid
+          title: Student Id
+        status:
+          $ref: '#/components/schemas/RequestStatus'
+        template_snapshot:
+          additionalProperties: true
+          type: object
+          title: Template Snapshot
+        answers:
+          additionalProperties: true
+          type: object
+          title: Answers
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        updated_at:
+          type: string
+          format: date-time
+          title: Updated At
+      type: object
+      required:
+      - id
+      - template_id
+      - student_id
+      - status
+      - template_snapshot
+      - answers
+      - created_at
+      - updated_at
+      title: RequestResponse
+      description: Доступная пользователю заявка.
+    RequestStatus:
+      type: string
+      enum:
+      - draft
+      - accepted
+      - in_progress
+      - ready
+      - issued
+      title: RequestStatus
+      description: Состояния заявки от черновика до выдачи результата.
+    RequestUpdate:
+      properties:
+        answers:
+          additionalProperties: true
+          type: object
+          title: Answers
+      additionalProperties: false
+      type: object
+      required:
+      - answers
+      title: RequestUpdate
+      description: Новый набор ответов редактируемого черновика.
+    StudyCertificateCreate:
+      properties:
+        template_id:
+          type: string
+          format: uuid
+          title: Template Id
+        delivery:
+          type: string
+          enum:
+          - electronic
+          - paper
+          title: Delivery
+        pickup_location:
+          anyOf:
+          - type: string
+            maxLength: 255
+            minLength: 1
+          - type: 'null'
+          title: Pickup Location
+      additionalProperties: false
+      type: object
+      required:
+      - template_id
+      - delivery
+      title: StudyCertificateCreate
+      description: Параметры заявки на справку об обучении.
+    TemplateResponse:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        code:
+          type: string
+          title: Code
+        version:
+          type: integer
+          title: Version
+        title:
+          type: string
+          title: Title
+        kind:
+          type: string
+          title: Kind
+        fields:
+          additionalProperties: true
+          type: object
+          title: Fields
+      type: object
+      required:
+      - id
+      - code
+      - version
+      - title
+      - kind
+      - fields
+      title: TemplateResponse
+      description: Опубликованная версия шаблона.
+    TransitionRequest:
+      properties:
+        status:
+          type: string
+          enum:
+          - in_progress
+          - ready
+          - issued
+          title: Status
+      additionalProperties: false
+      type: object
+      required:
+      - status
+      title: TransitionRequest
+      description: Целевое состояние обработки.
+    CreateTrajectory:
+      properties:
+        plan_id:
+          type: string
+          format: uuid
+          title: Plan Id
+        item_id:
+          type: string
+          format: uuid
+          title: Item Id
+        kind:
+          type: string
+          maxLength: 64
+          minLength: 1
+          pattern: ^[^\x00\s](?:[^\x00]*[^\x00\s])?$
+          title: Kind
+        payload:
+          additionalProperties:
+            $ref: '#/components/schemas/JsonValue'
+          type: object
+          title: Payload
+      additionalProperties: false
+      type: object
+      required:
+      - plan_id
+      - item_id
+      - kind
+      title: CreateTrajectory
+      description: Запрос создать назначение для элемента учебного плана.
+    ElectiveChoiceView:
+      properties:
+        plan_id:
+          type: string
+          format: uuid
+          title: Plan Id
+        item_id:
+          type: string
+          format: uuid
+          title: Item Id
+        selected:
+          type: boolean
+          title: Selected
+      type: object
+      required:
+      - plan_id
+      - item_id
+      - selected
+      title: ElectiveChoiceView
+      description: Результат выбора или отмены одного электива.
+    ElectiveRule:
+      properties:
+        minimum:
+          type: integer
+          minimum: 0.0
+          title: Minimum
+        maximum:
+          type: integer
+          minimum: 1.0
+          title: Maximum
+      additionalProperties: false
+      type: object
+      required:
+      - minimum
+      - maximum
+      title: ElectiveRule
+      description: Границы выбора элементов одной группы элективов.
+    IndividualPlanView:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        student_id:
+          type: string
+          format: uuid
+          title: Student Id
+        program_id:
+          type: string
+          format: uuid
+          title: Program Id
+        year:
+          type: integer
+          title: Year
+        max_hours:
+          type: integer
+          title: Max Hours
+        max_credits:
+          type: string
+          title: Max Credits
+        electives_open_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Electives Open At
+        electives_close_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Electives Close At
+        workload:
+          $ref: '#/components/schemas/PlanWorkload'
+        elective_rules:
+          additionalProperties:
+            $ref: '#/components/schemas/ElectiveRule'
+          type: object
+          title: Elective Rules
+        items:
+          items:
+            $ref: '#/components/schemas/PlanItemView'
+          type: array
+          title: Items
+      type: object
+      required:
+      - id
+      - student_id
+      - program_id
+      - year
+      - max_hours
+      - max_credits
+      - electives_open_at
+      - electives_close_at
+      - workload
+      - elective_rules
+      - items
+      title: IndividualPlanView
+      description: Проекция индивидуального плана с нагрузкой и окном записи.
+    JsonValue: {}
+    PlanItemView:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        discipline_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Discipline Id
+        kind:
+          type: string
+          enum:
+          - discipline
+          - practice
+          - research
+          - attestation
+          - facultative
+          title: Kind
+        source_registry_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Source Registry Id
+        title:
+          type: string
+          title: Title
+        hours:
+          type: integer
+          title: Hours
+        credits:
+          type: string
+          title: Credits
+        elective_group:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Elective Group
+        elective_option:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Elective Option
+        topics:
+          items:
+            $ref: '#/components/schemas/TopicProgressView'
+          type: array
+          title: Topics
+        offering_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Offering Id
+        included:
+          type: boolean
+          title: Included
+        earned:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Earned
+        trajectory_ids:
+          items:
+            type: string
+            format: uuid
+          type: array
+          title: Trajectory Ids
+        trajectory_proposals:
+          items:
+            $ref: '#/components/schemas/TrajectoryProposalView'
+          type: array
+          title: Trajectory Proposals
+      type: object
+      required:
+      - id
+      - discipline_id
+      - kind
+      - source_registry_id
+      - title
+      - hours
+      - credits
+      - elective_group
+      - elective_option
+      - topics
+      - offering_id
+      - included
+      - earned
+      - trajectory_ids
+      - trajectory_proposals
+      title: PlanItemView
+      description: Строка ИУП с включением, темами и согласованными траекториями.
+    PlanWorkload:
+      properties:
+        planned_hours:
+          type: integer
+          title: Planned Hours
+        planned_credits:
+          type: string
+          title: Planned Credits
+        earned_hours:
+          type: integer
+          title: Earned Hours
+        earned_credits:
+          type: string
+          title: Earned Credits
+        earned_complete:
+          type: boolean
+          title: Earned Complete
+      type: object
+      required:
+      - planned_hours
+      - planned_credits
+      - earned_hours
+      - earned_credits
+      - earned_complete
+      title: PlanWorkload
+      description: Плановая и подтверждённая заработанная нагрузка.
+    RespondTrajectory:
+      properties:
+        comment:
+          anyOf:
+          - type: string
+            maxLength: 1000
+            minLength: 1
+            pattern: ^[^\x00]+$
+          - type: 'null'
+          title: Comment
+      additionalProperties: false
+      type: object
+      title: RespondTrajectory
+      description: Комментарий к решению студента по предложению.
+    TopicProgressView:
+      properties:
+        topic_id:
+          type: string
+          title: Topic Id
+        title:
+          type: string
+          title: Title
+        done_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Done At
+      type: object
+      required:
+      - topic_id
+      - title
+      - done_at
+      title: TopicProgressView
+      description: Название темы и время её выполнения.
+    TrajectoryHistoryView:
+      properties:
+        sequence:
+          type: integer
+          title: Sequence
+        actor_id:
+          type: string
+          format: uuid
+          title: Actor Id
+        from_status:
+          anyOf:
+          - type: string
+            enum:
+            - draft
+            - proposed
+            - accepted
+            - rejected
+            - active
+            - closed
+          - type: 'null'
+          title: From Status
+        to_status:
+          type: string
+          enum:
+          - draft
+          - proposed
+          - accepted
+          - rejected
+          - active
+          - closed
+          title: To Status
+        comment:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Comment
+        occurred_at:
+          type: string
+          format: date-time
+          title: Occurred At
+      type: object
+      required:
+      - sequence
+      - actor_id
+      - from_status
+      - to_status
+      - comment
+      - occurred_at
+      title: TrajectoryHistoryView
+      description: Запись истории принятия решения по траектории.
+    TrajectoryProgressView:
+      properties:
+        assignment:
+          $ref: '#/components/schemas/TrajectoryView'
+        topics:
+          items:
+            $ref: '#/components/schemas/TopicProgressView'
+          type: array
+          title: Topics
+        gradebook:
+          anyOf:
+          - $ref: '#/components/schemas/GradebookOfferingProgress'
+          - type: 'null'
+      type: object
+      required:
+      - assignment
+      - topics
+      title: TrajectoryProgressView
+      description: Прогресс тем выделенного элемента в пределах назначения.
+    TrajectoryProposalView:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        kind:
+          type: string
+          title: Kind
+        payload:
+          additionalProperties:
+            $ref: '#/components/schemas/JsonValue'
+          type: object
+          title: Payload
+      type: object
+      required:
+      - id
+      - kind
+      - payload
+      title: TrajectoryProposalView
+      description: Адресованное студенту предложение траектории для элемента ИУП.
+    TrajectoryView:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        plan_id:
+          type: string
+          format: uuid
+          title: Plan Id
+        plan_item_id:
+          type: string
+          format: uuid
+          title: Plan Item Id
+        student_id:
+          type: string
+          format: uuid
+          title: Student Id
+        teacher_id:
+          type: string
+          format: uuid
+          title: Teacher Id
+        kind:
+          type: string
+          title: Kind
+        payload:
+          additionalProperties:
+            $ref: '#/components/schemas/JsonValue'
+          type: object
+          title: Payload
+        status:
+          type: string
+          enum:
+          - draft
+          - proposed
+          - accepted
+          - rejected
+          - active
+          - closed
+          title: Status
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        history:
+          items:
+            $ref: '#/components/schemas/TrajectoryHistoryView'
+          type: array
+          title: History
+      type: object
+      required:
+      - id
+      - plan_id
+      - plan_item_id
+      - student_id
+      - teacher_id
+      - kind
+      - payload
+      - status
+      - created_at
+      - history
+      title: TrajectoryView
+      description: Назначение, область и история его согласования.
     RetakeState:
       type: string
       enum:
@@ -9364,3 +12917,431 @@ components:
       - items
       title: SickLeaveStaffList
       description: Страница карточек с индивидуальным ограничением полей по области сотрудника.
+    AttachmentCreate:
+      properties:
+        filename:
+          type: string
+          maxLength: 255
+          minLength: 1
+          pattern: ^[^\x00-\x1f\x7f/\\]+$
+          title: Filename
+        media_type:
+          type: string
+          maxLength: 127
+          minLength: 3
+          pattern: ^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*$
+          title: Media Type
+        size_bytes:
+          type: integer
+          maximum: 2147483647.0
+          exclusiveMinimum: 0.0
+          title: Size Bytes
+      additionalProperties: false
+      type: object
+      required:
+      - filename
+      - media_type
+      - size_bytes
+      title: AttachmentCreate
+      description: Ожидаемые имя, MIME и точный размер нового файла.
+    AttachmentResult:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        filename:
+          type: string
+          title: Filename
+        media_type:
+          type: string
+          title: Media Type
+        size_bytes:
+          type: integer
+          title: Size Bytes
+        ready:
+          type: boolean
+          title: Ready
+      type: object
+      required:
+      - id
+      - filename
+      - media_type
+      - size_bytes
+      - ready
+      title: AttachmentResult
+      description: Метаданные вложения без внутренних ключей хранилища.
+    AttachmentUpload:
+      properties:
+        attachment:
+          $ref: '#/components/schemas/AttachmentResult'
+        upload:
+          $ref: '#/components/schemas/UploadForm'
+      type: object
+      required:
+      - attachment
+      - upload
+      title: AttachmentUpload
+      description: Созданное вложение и форма его загрузки.
+    DocCreate:
+      properties:
+        type:
+          type: string
+          maxLength: 64
+          minLength: 1
+          pattern: ^[^\u0000]+$
+          title: Type
+        title:
+          type: string
+          maxLength: 500
+          minLength: 1
+          pattern: ^[^\u0000]+$
+          title: Title
+      additionalProperties: false
+      type: object
+      required:
+      - type
+      - title
+      title: DocCreate
+      description: Тип и заголовок нового документа без клиентского владельца и статуса.
+    DocList:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/DocResult'
+          type: array
+          title: Items
+        next_cursor:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Next Cursor
+      type: object
+      required:
+      - items
+      title: DocList
+      description: Страница собственных документов в стабильном порядке UUID.
+    DocPatch:
+      properties:
+        type:
+          anyOf:
+          - type: string
+            maxLength: 64
+            minLength: 1
+            pattern: ^[^\u0000]+$
+          - type: 'null'
+          title: Type
+        title:
+          anyOf:
+          - type: string
+            maxLength: 500
+            minLength: 1
+            pattern: ^[^\u0000]+$
+          - type: 'null'
+          title: Title
+      additionalProperties: false
+      type: object
+      title: DocPatch
+      description: Разрешённые изменения полей черновика.
+    DocResult:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        owner_teacher_id:
+          type: string
+          format: uuid
+          title: Owner Teacher Id
+        type:
+          type: string
+          title: Type
+        title:
+          type: string
+          title: Title
+        status:
+          type: string
+          enum:
+          - draft
+          - in_review
+          - approved
+          - rejected
+          - archived
+          title: Status
+        attachments:
+          items:
+            $ref: '#/components/schemas/AttachmentResult'
+          type: array
+          title: Attachments
+      type: object
+      required:
+      - id
+      - owner_teacher_id
+      - type
+      - title
+      - status
+      title: DocResult
+      description: Карточка документа с метаданными вложений.
+    UploadForm:
+      properties:
+        url:
+          type: string
+          title: Url
+        fields:
+          additionalProperties:
+            type: string
+          type: object
+          title: Fields
+        expires_in:
+          type: integer
+          title: Expires In
+          default: 900
+      type: object
+      required:
+      - url
+      - fields
+      title: UploadForm
+      description: Подписанная форма S3, ограниченная одним вложением.
+    ApprovalTaskResult:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        doc_id:
+          type: string
+          format: uuid
+          title: Doc Id
+        step_id:
+          type: string
+          format: uuid
+          title: Step Id
+        assignee_user_id:
+          type: string
+          format: uuid
+          title: Assignee User Id
+        status:
+          type: string
+          enum:
+          - pending
+          - approved
+          - rejected
+          title: Status
+      type: object
+      required:
+      - id
+      - doc_id
+      - step_id
+      - assignee_user_id
+      - status
+      title: ApprovalTaskResult
+      description: Задача конкретного согласующего.
+    RouteResult:
+      properties:
+        doc_id:
+          type: string
+          format: uuid
+          title: Doc Id
+        status:
+          type: string
+          enum:
+          - draft
+          - in_review
+          - approved
+          - rejected
+          - archived
+          title: Status
+        steps:
+          items:
+            $ref: '#/components/schemas/RouteStepResult'
+          type: array
+          title: Steps
+      type: object
+      required:
+      - doc_id
+      - status
+      - steps
+      title: RouteResult
+      description: Состояние документа и последовательность согласования.
+    RouteStart:
+      properties:
+        steps:
+          items:
+            $ref: '#/components/schemas/RouteStepCreate'
+          type: array
+          maxItems: 20
+          minItems: 1
+          title: Steps
+      additionalProperties: false
+      type: object
+      required:
+      - steps
+      title: RouteStart
+      description: Упорядоченный список шагов нового маршрута.
+    RouteStartReceipt:
+      properties:
+        doc_id:
+          type: string
+          format: uuid
+          title: Doc Id
+        route_started:
+          type: boolean
+          const: true
+          title: Route Started
+      additionalProperties: false
+      type: object
+      required:
+      - doc_id
+      - route_started
+      title: RouteStartReceipt
+      description: Квитанция о принятии команды запуска маршрута.
+    RouteStepCreate:
+      properties:
+        assignee_user_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Assignee User Id
+        assignee_role:
+          anyOf:
+          - type: string
+            maxLength: 64
+            minLength: 1
+            pattern: ^[^\u0000]+$
+          - type: 'null'
+          title: Assignee Role
+      additionalProperties: false
+      type: object
+      title: RouteStepCreate
+      description: Единственный адресат одного шага маршрута.
+    RouteStepResult:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        order:
+          type: integer
+          title: Order
+        assignee_role:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Assignee Role
+        assignee_user_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Assignee User Id
+        task:
+          anyOf:
+          - $ref: '#/components/schemas/ApprovalTaskResult'
+          - type: 'null'
+      type: object
+      required:
+      - id
+      - order
+      - assignee_role
+      - assignee_user_id
+      - task
+      title: RouteStepResult
+      description: Шаг маршрута и его созданная задача.
+    TaskDecisionResult:
+      properties:
+        doc_id:
+          type: string
+          format: uuid
+          title: Doc Id
+        status:
+          type: string
+          enum:
+          - draft
+          - in_review
+          - approved
+          - rejected
+          - archived
+          title: Status
+        task:
+          $ref: '#/components/schemas/ApprovalTaskResult'
+        next_task_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Next Task Id
+      type: object
+      required:
+      - doc_id
+      - status
+      - task
+      - next_task_id
+      title: TaskDecisionResult
+      description: Результат решения текущего шага и UUID следующей задачи.
+    ApprovalTaskList:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/ApprovalTaskResult'
+          type: array
+          title: Items
+        next_cursor:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Next Cursor
+      type: object
+      required:
+      - items
+      - next_cursor
+      title: ApprovalTaskList
+      description: Страница доступных задач текущего согласующего.
+    DocSedResult:
+      properties:
+        doc_id:
+          type: string
+          format: uuid
+          title: Doc Id
+        provider:
+          type: string
+          enum:
+          - stub
+          - real
+          title: Provider
+        external_id:
+          type: string
+          title: External Id
+        status:
+          type: string
+          enum:
+          - registered
+          - completed
+          - rejected
+          title: Status
+      type: object
+      required:
+      - doc_id
+      - provider
+      - external_id
+      - status
+      title: DocSedResult
+      description: Внешний идентификатор и независимое от согласования состояние СЭД.
+    DocArchiveResult:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        status:
+          type: string
+          const: archived
+          title: Status
+      type: object
+      required:
+      - id
+      - status
+      title: DocArchiveResult
+      description: Подтверждение архивирования без полей карточки и метаданных файлов.

@@ -41,7 +41,9 @@ class JournalReadAccess:
         self._session = session
         self._access = access
 
-    async def authorize(self, user: User, offering_id: UUID | None = None) -> JournalReadScope:
+    async def authorize(
+        self, user: User, offering_id: UUID | None = None, *, fresh: bool = False
+    ) -> JournalReadScope:
         """Подтвердить область до чтения строк студентов и содержимого шкал."""
         scope = journal_read_scope(user)
         query = select(Offering.id, Offering.group_id).where(scope.offering_predicate())
@@ -51,9 +53,9 @@ class JournalReadAccess:
         allowed = set()
         groups = set()
         for row in rows:
-            if not await self._access.has_access(user.id, "offering", str(row.id), "read"):
+            if not await self._access.has_access(user.id, "offering", str(row.id), "read", fresh=fresh):
                 continue
-            if await self._access.has_access(user.id, "group", row.group_id, "read"):
+            if await self._access.has_access(user.id, "group", row.group_id, "read", fresh=fresh):
                 allowed.add(row.id)
                 groups.add((row.id, row.group_id))
         if offering_id is not None and offering_id not in allowed:

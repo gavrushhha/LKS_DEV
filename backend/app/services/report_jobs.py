@@ -10,7 +10,6 @@ from starlette.concurrency import run_in_threadpool
 
 from app.core.deps import User
 from app.core.errors import ApiError
-from app.domain.report_types import ReportFormat
 from app.models.report_job import ReportJob
 from app.schemas.reports import ReportExportRequest
 from app.services.report_data import ReportDataService
@@ -80,12 +79,7 @@ class ReportJobWorker:
             rows = await self._data.build(user, request.type, request.params)
             content = await run_in_threadpool(render_report, request.type, request.format, rows)
             key = f"reports/{job.owner_id}/{job.id}/{job.claim_token}.{request.format.value}"
-            media = (
-                "application/pdf"
-                if request.format == ReportFormat.PDF
-                else ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-            )
-            await self._files.put(key, content, media)
+            await self._files.put(key, content, request.format.media_type)
             await self._queue.finish(
                 job.id,
                 claim_token=job.claim_token,

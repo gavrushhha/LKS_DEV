@@ -33,7 +33,7 @@ from app.core.documentation import install_stage_documentation
 from app.core.errors import problem_response, register_exception_handlers
 from app.core.lks_db import create_lks_engine
 from app.core.logging import configure_logging, get_logger
-from app.core.report_deps import get_report_data_service
+from app.core.report_deps import build_workload_adapter, get_report_data_service
 from app.core.schedule_cache import ScheduleCache
 from app.core.schedule_snapshot_store import RedisScheduleSnapshotStore
 from app.core.schedule_source_status_store import RedisScheduleSourceStatusStore
@@ -136,14 +136,16 @@ async def _run_report_jobs(app: FastAPI) -> None:
                 worker = ReportJobWorker(
                     ReportJobRepository(queue_session),
                     identity,
-                    get_report_data_service(summary),
+                    get_report_data_service(
+                        summary, build_workload_adapter(app, data_session, report_access)
+                    ),
                     app.state.statement_files,
                 )
                 handled = await worker.run_once()
             if not handled:
                 await asyncio.sleep(2)
-        except (SQLAlchemyError, OSError, ValueError):
-            logger.warning("report_worker_unavailable", exc_info=True)
+        except (SQLAlchemyError, OSError, ValueError) as exc:
+            logger.warning("report_worker_unavailable", error_type=type(exc).__name__)
             await asyncio.sleep(5)
 
 
@@ -320,6 +322,8 @@ async def request_id_middleware(request: Request, call_next: RequestResponseEndp
                 500, "internal_error", "Внутренняя ошибка сервера", trace_id=request_id
             )
         response.headers["X-Request-ID"] = request_id
+        if request.url.path == "/api/v1/teacher-docs" or request.url.path.startswith("/api/v1/teacher-docs/"):
+            response.headers["Cache-Control"] = "private, no-store"
         return response
     finally:
         structlog.contextvars.clear_contextvars()

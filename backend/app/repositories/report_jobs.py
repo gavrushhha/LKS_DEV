@@ -3,12 +3,20 @@
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, or_, select, text
+from sqlalchemy import Update, and_, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.report_job import ReportJob
 from app.schemas.reports import ReportExportRequest
 from app.services.report_jobs import report_request_hash
+
+
+def _update_attempt(job_id: UUID, claim_token: UUID) -> Update:
+    return (
+        update(ReportJob)
+        .where(ReportJob.id == job_id, ReportJob.status == "running", ReportJob.claim_token == claim_token)
+        .returning(ReportJob.id)
+    )
 
 
 class ReportJobRepository:
@@ -64,6 +72,7 @@ class ReportJobRepository:
                 .order_by(ReportJob.created_at, ReportJob.id)
                 .limit(1)
                 .with_for_update(skip_locked=True)
+                .execution_options(populate_existing=True)
             )
             if job is not None:
                 job.status = "running"
@@ -75,17 +84,19 @@ class ReportJobRepository:
     async def finish(self, job_id: UUID, *, claim_token: UUID, file_key: str, expires_at: datetime) -> None:
         """Зафиксировать сохранённый результат занятого задания."""
         async with self._session.begin():
-            query = select(ReportJob).where(ReportJob.id == job_id).with_for_update()
-            job = await self._session.scalar(query)
-            if job is None or job.status != "running" or job.claim_token != claim_token:
+            changed_id = await self._session.scalar(
+                _update_attempt(job_id, claim_token).values(
+                    file_key=file_key, expires_at=expires_at, status="done", error_code=None
+                )
+            )
+            if changed_id is None:
                 raise ValueError("Задание не находится в обработке")
-            job.file_key, job.expires_at, job.status, job.error_code = file_key, expires_at, "done", None
 
     async def fail(self, job_id: UUID, *, claim_token: UUID, error_code: str) -> None:
         """Сохранить код ошибки занятого задания."""
         async with self._session.begin():
-            query = select(ReportJob).where(ReportJob.id == job_id).with_for_update()
-            job = await self._session.scalar(query)
-            if job is None or job.status != "running" or job.claim_token != claim_token:
+            changed_id = await self._session.scalar(
+                _update_attempt(job_id, claim_token).values(status="failed", error_code=error_code)
+            )
+            if changed_id is None:
                 raise ValueError("Задание не находится в обработке")
-            job.status, job.error_code = "failed", error_code

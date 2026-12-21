@@ -1,13 +1,15 @@
 """Проверки нормализации параметров фонового отчёта."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 from uuid import uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from app import main
 from app.core.deps import User, get_current_user
 from app.core.errors import ApiError
 from app.core.lks_db import get_lks_session
@@ -56,7 +58,7 @@ async def test_old_worker_cannot_finish_reclaimed_job():
     session = MagicMock()
     session.begin.return_value.__aenter__ = AsyncMock()
     session.begin.return_value.__aexit__ = AsyncMock(return_value=False)
-    session.scalar = AsyncMock(return_value=SimpleNamespace(status="running", claim_token=uuid4()))
+    session.scalar = AsyncMock(return_value=None)
     with pytest.raises(ValueError):
         await ReportJobRepository(session).finish(
             uuid4(), claim_token=uuid4(), file_key="reports/test", expires_at=datetime.now(UTC)
@@ -114,6 +116,31 @@ async def test_worker_records_denied_access_without_writing():
     assert await ReportJobWorker(queue, identity, data, files).run_once()
     queue.fail.assert_awaited_once_with(job.id, claim_token=job.claim_token, error_code="insufficient_scope")
     files.put.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_worker_retries_policy_read_and_logs_only_error_type(monkeypatch):
+    """Повторить чтение политики после сбоя и записать только тип ошибки."""
+    sessions = MagicMock()
+    sessions.return_value.__aenter__ = AsyncMock(return_value=object())
+    sessions.return_value.__aexit__ = AsyncMock(return_value=False)
+    application = SimpleNamespace(state=SimpleNamespace(db_sessions=sessions, statement_files=object()))
+    read_policy = MagicMock(side_effect=[OSError(), object()])
+    run_once = AsyncMock(return_value=False)
+    sleep = AsyncMock(side_effect=[None, asyncio.CancelledError()])
+    warning = MagicMock()
+    monkeypatch.setattr(StubAccessProvider, "from_file", read_policy)
+    monkeypatch.setattr(main, "ReportJobWorker", MagicMock(return_value=SimpleNamespace(run_once=run_once)))
+    monkeypatch.setattr(main, "asyncio", SimpleNamespace(sleep=sleep))
+    monkeypatch.setattr(main, "logger", SimpleNamespace(warning=warning))
+
+    with pytest.raises(asyncio.CancelledError):
+        await main._run_report_jobs(application)
+
+    warning.assert_called_once_with("report_worker_unavailable", error_type="OSError")
+    assert read_policy.call_count == 2
+    run_once.assert_awaited_once()
+    assert sleep.await_args_list == [call(5), call(2)]
 
 
 @pytest.mark.asyncio

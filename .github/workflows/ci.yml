@@ -123,8 +123,12 @@ jobs:
       LKS_T91_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_journal_test
       LKS_M3_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_journal_test
       LKS_STATEMENTS_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_statements_test
+      LKS_REQUESTS_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_requests_test
       LKS_T21_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_t21_test
       LKS_SICK_LEAVE_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_sick_leave_test
+      LKS_TEACHER_DOCS_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_teacher_docs_test
+      LKS_CURRICULUM_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_curriculum_test
+      LKS_CURRICULUM_SOURCE_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_curriculum_source_test
       LKS_OUTBOX_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_outbox_test
       LKS_T21_RABBITMQ_TEST_DSN: amqp://lks:lks@localhost:5672/lks_t21_test
       LKS_T21_S3_TEST_ENDPOINT: http://127.0.0.1:9000
@@ -161,8 +165,12 @@ jobs:
                   await connection.execute("CREATE DATABASE lks_t8_test")
                   await connection.execute("CREATE DATABASE lks_journal_test")
                   await connection.execute("CREATE DATABASE lks_statements_test")
+                  await connection.execute("CREATE DATABASE lks_requests_test")
                   await connection.execute("CREATE DATABASE lks_t21_test")
                   await connection.execute("CREATE DATABASE lks_sick_leave_test")
+                  await connection.execute("CREATE DATABASE lks_teacher_docs_test")
+                  await connection.execute("CREATE DATABASE lks_curriculum_test")
+                  await connection.execute("CREATE DATABASE lks_curriculum_source_test")
                   await connection.execute("CREATE DATABASE lks_outbox_test")
               finally:
                   await connection.close()
@@ -175,6 +183,26 @@ jobs:
         run: LKS_DB_DSN="$LKS_T91_TEST_DSN" python -m alembic upgrade head
       - name: Migrate dedicated statements test database
         run: LKS_DB_DSN="$LKS_STATEMENTS_TEST_DSN" python -m alembic upgrade head
+      - name: Migrate curriculum test database
+        run: LKS_DB_DSN="$LKS_CURRICULUM_TEST_DSN" python -m alembic upgrade head
+      - name: Migrate dedicated student requests test database
+        run: LKS_DB_DSN="$LKS_REQUESTS_TEST_DSN" python -m alembic upgrade head
+      - name: Student requests PostgreSQL scenarios without skips
+        run: |
+          python -m pytest -o addopts='' -q \
+            tests/integration/test_student_requests_postgres.py \
+            tests/integration/test_student_requests_lifespan_postgres.py --junitxml=student-requests-postgres.xml
+          python - <<'PY'
+          from xml.etree import ElementTree
+
+          report = ElementTree.parse("student-requests-postgres.xml").getroot()
+          suites = [report] if report.tag == "testsuite" else list(report.findall("testsuite"))
+          tests = sum(int(suite.attrib.get("tests", "0")) for suite in suites)
+          skipped = sum(int(suite.attrib.get("skipped", "0")) for suite in suites)
+          if tests < 7 or skipped:
+              raise SystemExit("Обязательные PostgreSQL сценарии заявок должны пройти без пропусков")
+          print(f"PostgreSQL заявок: {tests} сценариев, {skipped} пропусков")
+          PY
       - name: Prepare thesis integration services
         run: |
           LKS_DB_DSN="$LKS_OUTBOX_TEST_DSN" python -m alembic upgrade head
@@ -263,7 +291,37 @@ jobs:
             -e RABBITMQ_DSN=amqp://unused:unused@127.0.0.1:1/ \
             lks-worker-smoke -m scripts.statement_worker --status
       - name: Integration tests
-        run: pytest -q -m integration -k "not test_bulk_500_p95" --ignore=tests/integration/test_statements_postgres.py --ignore=tests/integration/test_statement_t11_postgres.py --ignore=tests/integration/test_statement_workflow_postgres.py --ignore=tests/integration/test_gradebook_reconciliation_postgres.py
+        run: >-
+          pytest -q -m integration -k "not test_bulk_500_p95"
+          --ignore=tests/integration/test_statements_postgres.py
+          --ignore=tests/integration/test_statement_t11_postgres.py
+          --ignore=tests/integration/test_statement_workflow_postgres.py
+          --ignore=tests/integration/test_gradebook_reconciliation_postgres.py
+          --ignore=tests/integration/test_teacher_docs_acceptance.py
+          --ignore=tests/integration/test_student_requests_postgres.py
+          --ignore=tests/integration/test_student_requests_lifespan_postgres.py
+      - name: Teacher documents API acceptance without skips
+        id: teacher_docs_acceptance
+        run: |
+          python -m pytest -o addopts='' -q -m e2e tests/integration/test_teacher_docs_acceptance.py --junitxml=teacher-docs-acceptance.xml
+          python - <<'PY'
+          from xml.etree import ElementTree
+
+          report = ElementTree.parse("teacher-docs-acceptance.xml").getroot()
+          suites = [report] if report.tag == "testsuite" else list(report.findall("testsuite"))
+          tests = sum(int(suite.attrib.get("tests", "0")) for suite in suites)
+          skipped = sum(int(suite.attrib.get("skipped", "0")) for suite in suites)
+          if tests < 4 or skipped:
+              raise SystemExit("Полная приёмка документов должна пройти минимум четырьмя сценариями без пропусков")
+          print(f"Приёмка документов: {tests} сценариев, {skipped} пропусков")
+          PY
+      - name: Upload teacher documents API acceptance
+        if: ${{ always() && steps.teacher_docs_acceptance.outcome != 'skipped' && steps.teacher_docs_acceptance.outcome != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: teacher-docs-api-acceptance
+          path: backend/teacher-docs-acceptance.xml
+          if-no-files-found: error
       - name: Gradebook API e2e without skips
         id: gradebook_e2e
         run: |

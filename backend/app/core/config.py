@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     app_env: Literal["dev", "stage", "prod"] = "dev"
     app_name: str = "lks-education"
     report_schedule_enabled: bool = False
+    report_workload_enabled: bool = False
     journal_utc_offset_minutes: int = Field(default=180, ge=-14 * 60, le=14 * 60)
     log_level: str = "INFO"
 
@@ -62,10 +63,19 @@ class Settings(BaseSettings):
     access_base_url: str = ""
     access_stub_policy_file: str = ""
     files_base_url: str = ""
+    request_edo_enabled: bool = False
     statement_bindings_file: str | None = None
     statement_rating_bindings_file: str | None = None
     statement_pdf_font_path: str = ""
     thesis_s3_bucket: str = ""
+    teacher_docs_s3_bucket: str = ""
+    sed_provider: Literal["stub", "real"] = "stub"
+    teacher_docs_assignees_file: str = ""
+    teacher_docs_s3_endpoint_url: str = ""
+    teacher_docs_s3_region: str = "us-east-1"
+    teacher_docs_s3_access_key: SecretStr = Field(default=SecretStr(""), repr=False)
+    teacher_docs_s3_secret_key: SecretStr = Field(default=SecretStr(""), repr=False)
+    teacher_docs_max_file_bytes: int = Field(default=20 * 1024 * 1024, ge=1, le=2_147_483_647)
     sick_leave_s3_bucket: str = ""
     sick_leave_s3_endpoint_url: str = ""
     sick_leave_s3_region: str = "us-east-1"

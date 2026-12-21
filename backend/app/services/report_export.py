@@ -19,10 +19,12 @@ from app.services.report_catalog import get_report_template, get_template_file
 _FIELDS = {
     ReportType.GRADES: ("student", "avg", "brs_points"),
     ReportType.ATTENDANCE: ("student", "absences", "lates"),
+    ReportType.WORKLOAD: ("planned_hours", "actual_hours"),
 }
 _HEADERS = {
     ReportType.GRADES: ("Студент", "Средний балл", "Баллы БРС"),
     ReportType.ATTENDANCE: ("Студент", "Пропуски", "Опоздания"),
+    ReportType.WORKLOAD: ("План, ч", "Факт, ч"),
 }
 
 
@@ -72,7 +74,7 @@ def render_report(
             for line in values
         ],
         repeatRows=1,
-        colWidths=[220, 130, 130],
+        colWidths=[240, 240] if report_type == ReportType.WORKLOAD else [220, 130, 130],
     )
     table.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.3, colors.grey)]))
     SimpleDocTemplate(output).build([Paragraph(escape(template.title), style), table])

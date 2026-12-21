@@ -1,22 +1,29 @@
 """Схемы параметров и каталога отчётов."""
 
 import re
-from datetime import date
+from datetime import date, datetime
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
-from app.domain.report_types import ReportFormat, ReportType
+from app.domain.report_types import ReportFormat, ReportJobStatus, ReportType
 
 
-class ReportParameters(BaseModel):
-    """Область отчёта и необязательные границы периода."""
+class ReportOfferingParameters(BaseModel):
+    """Параметры отчёта по выбранной дисциплине."""
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     offering_id: UUID
-    date_from: date | None = Field(default=None, alias="from", description="Начало периода")
-    date_to: date | None = Field(default=None, alias="to", description="Конец периода, не ранее начала")
+
+
+class ReportParameters(ReportOfferingParameters):
+    """Входные параметры отчёта с проверкой границ запрошенного периода."""
+
+    # Сохраняем обработку прежних входов, пока доступные источники отклоняют фильтр периода.
+    date_from: SkipJsonSchema[date | None] = Field(default=None, alias="from")
+    date_to: SkipJsonSchema[date | None] = Field(default=None, alias="to")
 
     @model_validator(mode="after")
     def validate_period(self) -> "ReportParameters":
@@ -33,6 +40,28 @@ class ReportExportRequest(BaseModel):
     type: ReportType
     params: ReportParameters
     format: ReportFormat
+
+
+class ReportJobAccepted(BaseModel):
+    """Идентификатор и состояние фонового задания отчёта."""
+
+    job_id: UUID
+    status: ReportJobStatus
+
+
+class ReportJobInfo(BaseModel):
+    """Состояние задания, ошибка обработки и срок действия файла."""
+
+    id: UUID
+    status: ReportJobStatus
+    error_code: str | None
+    expires_at: datetime | None
+
+
+class ReportScheduleCreated(BaseModel):
+    """Идентификатор сохранённого dev-расписания."""
+
+    id: UUID
 
 
 class ReportScheduleCreate(BaseModel):

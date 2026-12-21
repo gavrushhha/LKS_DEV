@@ -13,7 +13,7 @@ from app.domain.report_types import ReportType
 from app.repositories.journal_summary import SummaryInputs
 from app.schemas.reports import ReportParameters
 from app.services.journal_summary import JournalSummaryService
-from app.services.report_data import ReportDataService, SummaryReportAdapter, WorkloadReportAdapter
+from app.services.report_data import ReportDataService, SummaryReportAdapter
 
 
 @pytest.mark.parametrize("report_type", [ReportType.GRADES, ReportType.ATTENDANCE])
@@ -103,7 +103,7 @@ async def test_workload_adapter_passes_through_authorized_source(rows):
     source.read.return_value = rows
     user = User(str(uuid4()), "teacher", ("teacher",))
     params = ReportParameters(offering_id=uuid4())
-    service = ReportDataService({ReportType.WORKLOAD: WorkloadReportAdapter(source)})
+    service = ReportDataService({ReportType.WORKLOAD: source})
     assert await service.build(user, ReportType.WORKLOAD, params) == rows
     source.read.assert_awaited_once_with(user, params)
 
@@ -112,9 +112,11 @@ async def test_workload_access_denial_is_propagated():
     """Не скрывать отказ предметного сервиса нагрузки."""
     source = AsyncMock()
     source.read.side_effect = ApiError(403, "insufficient_scope", "Нет доступа")
-    adapter = WorkloadReportAdapter(source)
+    service = ReportDataService({ReportType.WORKLOAD: source})
     with pytest.raises(ApiError) as error:
-        await adapter.read(User("1", "user", ("teacher",)), ReportParameters(offering_id=uuid4()))
+        await service.build(
+            User("1", "user", ("teacher",)), ReportType.WORKLOAD, ReportParameters(offering_id=uuid4())
+        )
     assert error.value.status_code == 403
 
 

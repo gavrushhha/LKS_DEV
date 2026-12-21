@@ -44,11 +44,12 @@ async def test_manual_schedule_run(found, monkeypatch):
     assert response.status_code == (202 if found else 404)
     if found:
         assert response.json()["job_id"] == str(job_id)
-        service.build.assert_awaited_once()
+        service.authorize.assert_awaited_once()
         enqueue.assert_awaited_once()
     else:
-        service.build.assert_not_awaited()
+        service.authorize.assert_not_awaited()
         enqueue.assert_not_awaited()
+    service.build.assert_not_awaited()
 
 
 async def test_manual_schedule_is_disabled_outside_dev(monkeypatch):
@@ -87,8 +88,9 @@ async def test_create_schedule_validates_cron_and_access(cron, expected, monkeyp
         )
     assert response.status_code == expected
     if expected == 201:
-        service.build.assert_awaited_once()
+        service.authorize.assert_awaited_once()
         session.commit.assert_awaited_once()
     else:
-        service.build.assert_not_awaited()
+        service.authorize.assert_not_awaited()
         session.commit.assert_not_awaited()
+    service.build.assert_not_awaited()

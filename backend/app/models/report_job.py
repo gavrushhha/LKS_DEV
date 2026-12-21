@@ -6,6 +6,7 @@ from datetime import datetime
 from sqlalchemy import JSON, CheckConstraint, DateTime, Index, String, Uuid, func
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.domain.report_types import ReportJobStatus
 from app.models.base import Base
 
 
@@ -24,7 +25,7 @@ class ReportJob(Base):
     owner_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     request: Mapped[dict[str, object]] = mapped_column(JSON, nullable=False)
-    status: Mapped[str] = mapped_column(String(16), nullable=False, server_default="queued")
+    status: Mapped[ReportJobStatus] = mapped_column(String(16), nullable=False, server_default="queued")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

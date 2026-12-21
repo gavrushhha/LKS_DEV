@@ -59,6 +59,6 @@ class JournalSummaryService:
         scope = await self._access.authorize(user, offering_id)
         return await self._repository.count_students(scope, offering_id)
 
-    async def authorize(self, user: User, offering_id: UUID) -> None:
+    async def authorize(self, user: User, offering_id: UUID, *, fresh: bool = False) -> None:
         """Проверить текущий доступ к дисциплине без чтения сводки."""
-        await self._access.authorize(user, offering_id)
+        await self._access.authorize(user, offering_id, fresh=fresh)

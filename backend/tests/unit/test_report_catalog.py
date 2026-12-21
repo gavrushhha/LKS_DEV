@@ -27,7 +27,7 @@ def test_catalog_exposes_supported_types_formats_and_parameter_schema():
         assert set(item.formats) == {"xlsx", "pdf"}
         properties = item.parameters_schema["properties"]
         assert isinstance(properties, dict)
-        assert set(properties) == {"offering_id", "from", "to"}
+        assert set(properties) == {"offering_id"}
         assert item.parameters_schema["additionalProperties"] is False
         assert item.parameters_schema["required"] == ["offering_id"]
         assert item.template_version == 1
