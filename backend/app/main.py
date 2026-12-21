@@ -144,8 +144,8 @@ async def _run_report_jobs(app: FastAPI) -> None:
                 handled = await worker.run_once()
             if not handled:
                 await asyncio.sleep(2)
-        except (SQLAlchemyError, OSError, ValueError):
-            logger.warning("report_worker_unavailable", exc_info=True)
+        except (SQLAlchemyError, OSError, ValueError) as exc:
+            logger.warning("report_worker_unavailable", error_type=type(exc).__name__)
             await asyncio.sleep(5)
 
 
