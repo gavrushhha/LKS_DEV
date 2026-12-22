@@ -68,12 +68,17 @@
    - Предикат `WHERE strpos(lower(b.title_p), lower($1)) > 0` не поддерживается обычным B-tree индексом.
    - При частом вхождении (`'матем'`) запрос обрывается рано по `LIMIT 100` (`Index Scan` по `pk_eppregistryelement`, `12.519 мс`, `910 hit + 314 read`). При редком или пустом поиске (`'несуществующаядисциплина'`) сканируются все 11 012 записей (`25.317 мс`, `8003 hit + 188 read`), а без `ORDER BY b.id` или при изменении статистики планировщик переключается на `Seq Scan`. Полнотекстовый/подстрочный поиск требует GIN-индекса `pg_trgm` по `lower(title_p)` или переноса поиска в слой БД ЛКС / кэша.
 
-## Обязательное согласование запросов с `JOIN > 3` с DBA
+## Условия согласования при замерах запросов расписания
 
-По требованиям работы с репликой `unisirius` все запросы, содержащие более 3 соединений (`JOIN > 3`), подлежат обязательному согласованию с DBA источника перед выводом в промышленную эксплуатацию:
+Для перечисленных ниже запросов расписания и его справочников при этих замерах
+было зафиксировано требование согласования с DBA владельца реплики `unisirius`
+перед промышленным запуском:
 - `SCHEDULE_BY_GROUP`, `SCHEDULE_BY_STUDENT`, `SCHEDULE_BY_TEACHER`, `SCHEDULE_BY_ROOM`, `SCHEDULE_ALL` (включая CTE `group_students`, `matched_event_ids`, `student_histories` и `event_academic_groups`).
 - `HISTORICAL_EVENT_GROUPS` (цепочка `ttevent_t -> ttevent2realedugroup_t -> epp_rgrp_row_t -> com_abs_history_element_t -> stud_prop_history_element_t -> studentstatus_t -> excluded_stu`).
 - `TEACHER_BY_ID`, `TEACHERS_PAGE`, `TEACHERS_BY_NAME` и ветка `'teacher'` в `SCHEDULE_REFERENCE_NAMES` (если считать с базовой таблицей: 3 `JOIN` — `pps_entry_base_t -> personrole_t -> person_t -> identitycard_t`; включается в пакет согласования по запросам к кадрам).
+
+Действующие правила чтения часов описаны в
+[критериях выгрузки учебной нагрузки](../../journal/reports_acceptance.md#выгрузка-нагрузки-по-группе).
 
 ## Детальные планы `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)`
 
