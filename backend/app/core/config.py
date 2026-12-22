@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     app_env: Literal["dev", "stage", "prod"] = "dev"
     app_name: str = "lks-education"
     report_schedule_enabled: bool = False
-    report_workload_enabled: bool = False
+    report_workload_enabled: bool = True
     journal_utc_offset_minutes: int = Field(default=180, ge=-14 * 60, le=14 * 60)
     log_level: str = "INFO"
 

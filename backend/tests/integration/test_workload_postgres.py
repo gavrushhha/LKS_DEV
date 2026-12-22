@@ -20,7 +20,7 @@ from sqlalchemy import delete, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.core.config import settings
+from app.core.config import Settings, settings
 from app.core.deps import User, get_current_user
 from app.core.report_deps import build_workload_adapter, get_report_data_service
 from app.integrations.access import AccessClient
@@ -112,7 +112,10 @@ async def workload_world(monkeypatch):
     provider = AsyncMock(has_access=AsyncMock(return_value=True))
     access = AccessClient(provider)
     monkeypatch.setattr(settings, "app_env", "dev")
-    monkeypatch.setattr(settings, "report_workload_enabled", True)
+    monkeypatch.delenv("REPORT_WORKLOAD_ENABLED", raising=False)
+    monkeypatch.setattr(
+        settings, "report_workload_enabled", Settings(app_env="dev", _env_file=None).report_workload_enabled
+    )
     monkeypatch.setattr(settings, "tandem_db_dsn", SecretStr(dsn))
     monkeypatch.setattr(app.state, "tandem_client", upstream, raising=False)
     monkeypatch.setattr(app.state, "db_sessions", sessions, raising=False)
@@ -296,13 +299,19 @@ async def test_workload_checks_group_bound_rows_before_summing(client, workload_
     _check_xlsx(restored.content)
 
 
-async def test_disabled_workload_stops_http_schedules_worker_and_download(
-    client, workload_world, monkeypatch
+@pytest.mark.parametrize("unavailable", ["disabled", "no-dsn", "no-client"])
+async def test_unavailable_workload_stops_http_schedules_worker_and_download(
+    client, workload_world, monkeypatch, unavailable
 ):
-    """Закрыть все пути нагрузки при настроенном общем источнике и выключенном флаге."""
-    monkeypatch.setattr(settings, "report_workload_enabled", False)
+    """Закрыть все пути нагрузки при отключении или неполной конфигурации источника."""
     connect = AsyncMock()
     monkeypatch.setattr(app.state.tandem_client, "connect", connect)
+    if unavailable == "disabled":
+        monkeypatch.setattr(settings, "report_workload_enabled", False)
+    elif unavailable == "no-dsn":
+        monkeypatch.setattr(settings, "tandem_db_dsn", SecretStr(""))
+    else:
+        monkeypatch.delattr(app.state, "tandem_client")
     files = AsyncMock()
     monkeypatch.setattr(app.state, "statement_files", files, raising=False)
 

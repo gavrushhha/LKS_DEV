@@ -22,14 +22,14 @@ def test_prod_requires_tandem_dsn() -> None:
         )
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-def test_tandem_dsn_requires_explicit_workload_opt_in_in_production(
+@pytest.mark.parametrize("enabled", [True, False])
+def test_workload_enabled_by_default_and_can_be_disabled_in_production(
     enabled: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Разрешить настройку нагрузки отдельно от обязательного подключения Тандема."""
+    """Подключить нагрузку по умолчанию и сохранить возможность отключения."""
     monkeypatch.delenv("REPORT_WORKLOAD_ENABLED", raising=False)
-    if enabled:
-        monkeypatch.setenv("REPORT_WORKLOAD_ENABLED", "true")
+    if not enabled:
+        monkeypatch.setenv("REPORT_WORKLOAD_ENABLED", "false")
     configured = Settings(
         app_env="prod",
         lks_db_dsn=SecretStr("postgresql+asyncpg://user:test@database/lks"),
