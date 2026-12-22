@@ -1,0 +1,39 @@
+groups:
+  - name: lks-observability
+    rules:
+      - alert: LksSourceLag
+        expr: (time() - lks_schedule_source_timestamp_seconds > 900) and (lks_schedule_source_status_known == 1)
+        labels:
+          severity: warning
+        annotations:
+          summary: "Данные источника расписания отстают более 15 минут"
+      - alert: LksHttpServerErrors
+        expr: sum(rate(lks_http_requests_total{status_class="5xx"}[5m])) / clamp_min(sum(rate(lks_http_requests_total[5m])), 0.000000001) > 0.01
+        labels:
+          severity: warning
+        annotations:
+          summary: "Доля ответов 5xx превышает 1% за пять минут"
+      - alert: LksScheduleCircuitOpen
+        expr: lks_schedule_circuit_open == 1
+        labels:
+          severity: warning
+        annotations:
+          summary: "Открыт circuit breaker чтения расписания"
+      - alert: LksScheduleReadErrors
+        expr: sum(rate(lks_schedule_read_attempts_total{outcome="error"}[5m])) / clamp_min(sum(rate(lks_schedule_read_attempts_total[5m])), 0.000000001) > 0.02
+        labels:
+          severity: warning
+        annotations:
+          summary: "Доля ошибок чтения через circuit breaker превышает 2% за пять минут"
+      - alert: LksScheduleCacheHitLatency
+        expr: histogram_quantile(0.95, sum by (le) (rate(lks_schedule_http_request_duration_seconds_bucket{cache_status="hit"}[5m]))) > 0.25
+        labels:
+          severity: warning
+        annotations:
+          summary: "p95 расписания из кэша превышает 250 мс за пять минут"
+      - alert: LksScheduleCacheMissLatency
+        expr: histogram_quantile(0.95, sum by (le) (rate(lks_schedule_http_request_duration_seconds_bucket{cache_status="miss"}[5m]))) > 0.8
+        labels:
+          severity: warning
+        annotations:
+          summary: "p95 расписания при промахе кэша превышает 800 мс за пять минут"

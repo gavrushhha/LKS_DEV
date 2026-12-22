@@ -24,20 +24,28 @@ if GIT is None:
 
 def relevant(path: str, area: str) -> bool:
     """Определить влияние пути на проверки выбранной части проекта."""
-    if path.lower().endswith(".md") or path in SPEC_FILES:
+    if path.lower().endswith(".md"):
         return False
     if path.startswith((".github/workflows/", ".github/scripts/")):
         return True
     if area == "backend":
-        return path.startswith("backend/") and (
-            path.endswith((".py", ".json", ".mako"))
-            or path
-            in {
-                "backend/pyproject.toml",
-                "backend/alembic.ini",
-                "backend/Dockerfile",
-                "backend/.dockerignore",
-            }
+        return (
+            path in SPEC_FILES
+            or path == "docker-compose.t14-test.yml"
+            or path.startswith("infra/observability/")
+            or path.startswith("backend/")
+            and (
+                path.endswith((".py", ".json", ".mako"))
+                or path.startswith("backend/tests/load/")
+                or path == "backend/tests/contract/schemathesis.toml"
+                or path
+                in {
+                    "backend/pyproject.toml",
+                    "backend/alembic.ini",
+                    "backend/Dockerfile",
+                    "backend/.dockerignore",
+                }
+            )
         )
     return path.startswith("frontend/")
 

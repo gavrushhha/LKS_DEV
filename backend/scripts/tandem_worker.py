@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.core.config import get_settings
 from app.core.lks_db import create_lks_engine
+from app.core.logging import configure_logging
 from app.integrations.tandem.client import BusError, TandemBusClient
 from app.integrations.tandem.worker import deliver_one
 from app.models.tandem_outbox import TandemOutbox
@@ -112,7 +113,7 @@ def main() -> int:
     mode.add_argument("--probe", nargs=2, metavar=("ENTITY", "GUID"), help="проверить доступ к записи")
     mode.add_argument("--status", action="store_true", help="показать состояние очереди и причины повторов")
     args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO)
+    configure_logging("INFO" if args.status else get_settings().log_level)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     try:
         if args.status:

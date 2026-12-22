@@ -2,7 +2,7 @@
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Literal, Protocol
 
 from app.core.errors import ApiError
 from app.core.logging import get_logger
@@ -19,6 +19,7 @@ class ScheduleReadResult:
     schedule: ScheduleList
     is_stale: bool
     from_parent_scope: bool = False
+    cache_status: Literal["hit", "miss", "stale", "unknown"] = "unknown"
 
 
 def from_snapshot_or_raise(snapshot: ScheduleList | None) -> ScheduleReadResult:

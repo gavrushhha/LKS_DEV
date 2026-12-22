@@ -6,6 +6,7 @@ import traceback
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
+from time import monotonic
 from typing import Any
 from uuid import uuid4
 
@@ -14,6 +15,8 @@ import httpx
 import structlog
 from botocore.config import Config as S3Config  # type: ignore[import-untyped]
 from fastapi import FastAPI, Request
+from opentelemetry import trace
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic import BaseModel
 from redis.asyncio import Redis
 from redis.asyncio.retry import Retry
@@ -25,18 +28,21 @@ from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 
 from app import __version__
-from app.api.v1 import system
+from app.api.v1 import metrics, system
 from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.dictionary_cache import RedisDictionaryCache, dictionary_cache_prefix
 from app.core.documentation import install_stage_documentation
 from app.core.errors import problem_response, register_exception_handlers
+from app.core.http_metrics import observe_http
 from app.core.lks_db import create_lks_engine
 from app.core.logging import configure_logging, get_logger
+from app.core.outbox_monitor import monitor_outboxes
 from app.core.report_deps import build_workload_adapter, get_report_data_service
 from app.core.schedule_cache import ScheduleCache
 from app.core.schedule_snapshot_store import RedisScheduleSnapshotStore
 from app.core.schedule_source_status_store import RedisScheduleSourceStatusStore
+from app.core.tracing import create_tracing_provider
 from app.integrations.access import AccessClient
 from app.integrations.access_stub import StubAccessProvider
 from app.integrations.http import ExternalHttpClient
@@ -153,6 +159,7 @@ async def _run_report_jobs(app: FastAPI) -> None:
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Открыть общие ресурсы приложения и освободить их при остановке."""
     logger.info("app_started", env=settings.app_env, tandem_mode=settings.tandem_mode)
+    app.state.tracing_provider = create_tracing_provider(settings.otel_traces_endpoint)
     stub = (
         StubAccessProvider.from_file(settings.access_stub_policy_file, environment=settings.app_env)
         if settings.access_stub_policy_file
@@ -272,6 +279,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             access_scope="lks:snapshot:all:v1",
         )
     cleanup = asyncio.create_task(_maintain_bulk_results(app.state.db_sessions))
+    outbox_monitor = asyncio.create_task(
+        monitor_outboxes(
+            app.state.db_sessions, app.state.schedule_source_status, app.state.schedule_status_repository
+        )
+    )
     try:
         yield
     finally:
@@ -280,8 +292,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             with suppress(asyncio.CancelledError):
                 await report_worker
         cleanup.cancel()
+        outbox_monitor.cancel()
         with suppress(asyncio.CancelledError):
             await cleanup
+        with suppress(asyncio.CancelledError):
+            await outbox_monitor
         if app.state.rabbitmq is not None:
             await app.state.rabbitmq.close()
         if app.state.statement_s3_client is not None:
@@ -290,16 +305,22 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await app.state.redis.aclose()
         await app.state.db.dispose()
         await app.state.tandem_client.close()
+        if app.state.tracing_provider is not None:
+            await asyncio.to_thread(app.state.tracing_provider.shutdown)
         logger.info("app_stopped")
 
 
-async def request_id_middleware(request: Request, call_next: RequestResponseEndpoint) -> Response:
+async def _request_id_middleware(request: Request, call_next: RequestResponseEndpoint) -> Response:
     """Связать ответ и безопасные логи с проверенным идентификатором запроса."""
     incoming = request.headers.get("X-Request-ID", "")
     request_id = incoming if re.fullmatch(r"[A-Za-z0-9._-]{1,128}", incoming) else str(uuid4())
     request.state.trace_id = request_id
     structlog.contextvars.clear_contextvars()
     structlog.contextvars.bind_contextvars(trace_id=request_id)
+    span_context = trace.get_current_span().get_span_context()
+    if span_context.is_valid:
+        structlog.contextvars.bind_contextvars(otel_trace_id=f"{span_context.trace_id:032x}")
+    started = monotonic()
     try:
         try:
             response = await call_next(request)
@@ -324,9 +345,53 @@ async def request_id_middleware(request: Request, call_next: RequestResponseEndp
         response.headers["X-Request-ID"] = request_id
         if request.url.path == "/api/v1/teacher-docs" or request.url.path.startswith("/api/v1/teacher-docs/"):
             response.headers["Cache-Control"] = "private, no-store"
+        route = request.scope.get("route")
+        path = getattr(route, "path", "")
+        # Новые версии FastAPI могут возвращать исходный маршрут без префикса включающего router.
+        if (
+            path.startswith("/")
+            and not path.startswith("/api/v1/")
+            and request.url.path.startswith("/api/v1/")
+        ):
+            path = "/api/v1" + path
+        observe_http(
+            path,
+            request.method,
+            response.status_code,
+            monotonic() - started,
+            getattr(request.state, "schedule_cache_status", "unknown"),
+        )
+        if path.endswith("/summary") or path.startswith(("/api/v1/statements", "/api/v1/gradebook")):
+            logger.info(
+                "observability_http_request",
+                route=path,
+                method=request.method,
+                status_code=response.status_code,
+                duration_seconds=max(0.0, monotonic() - started),
+            )
         return response
     finally:
         structlog.contextvars.clear_contextvars()
+
+
+async def request_id_middleware(request: Request, call_next: RequestResponseEndpoint) -> Response:
+    """Связать запрос с входящей трассой, не записывая его содержимое."""
+    provider = getattr(request.app.state, "tracing_provider", None)
+    if provider is None:
+        return await _request_id_middleware(request, call_next)
+    carrier = {"traceparent": request.headers.get("traceparent", "")}
+    parent = TraceContextTextMapPropagator().extract(carrier)
+    tracer = provider.get_tracer("lks.http")
+    with tracer.start_as_current_span(
+        "http.request",
+        context=parent,
+        kind=trace.SpanKind.SERVER,
+        record_exception=False,
+        set_status_on_exception=False,
+    ) as span:
+        response = await _request_id_middleware(request, call_next)
+        span.set_attribute("http.response.status_code", response.status_code)
+        return response
 
 
 async def health() -> dict[str, str]:
@@ -362,6 +427,7 @@ def create_application(identity_provider: IdentityProvider | None = None) -> LKS
         response_model=HealthResponse,
     )
     application.include_router(system.router)
+    application.include_router(metrics.router)
     return application
 
 
