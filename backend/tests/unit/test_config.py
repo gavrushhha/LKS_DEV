@@ -22,6 +22,24 @@ def test_prod_requires_tandem_dsn() -> None:
         )
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_workload_enabled_by_default_and_can_be_disabled_in_production(
+    enabled: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Подключить нагрузку по умолчанию и сохранить возможность отключения."""
+    monkeypatch.delenv("REPORT_WORKLOAD_ENABLED", raising=False)
+    if not enabled:
+        monkeypatch.setenv("REPORT_WORKLOAD_ENABLED", "false")
+    configured = Settings(
+        app_env="prod",
+        lks_db_dsn=SecretStr("postgresql+asyncpg://user:test@database/lks"),
+        tandem_db_dsn=SecretStr("postgresql+asyncpg://readonly:test@source/tandem"),
+        identity_jwks_url="https://identity.example/.well-known/jwks.json",
+        _env_file=None,
+    )
+    assert configured.report_workload_enabled is enabled
+
+
 def test_secret_is_masked() -> None:
     settings = Settings(lks_db_dsn=SecretStr("postgresql+asyncpg://user:password@database/lks"))
     assert "password" not in repr(settings)
