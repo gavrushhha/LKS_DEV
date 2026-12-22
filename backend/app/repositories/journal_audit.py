@@ -57,5 +57,6 @@ def snapshot_attendance(mark: Attendance, *, offering_id: str, group_id: str) ->
         "lesson_id": str(mark.lesson_id),
         "student_id": str(mark.student_id),
         "status": mark.status,
+        "absence_valid": bool(mark.absence_valid),
         "deleted_at": _timestamp(mark.deleted_at),
     }

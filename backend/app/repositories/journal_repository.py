@@ -2,13 +2,10 @@
 
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from functools import cache
-from typing import cast as type_cast
 from uuid import UUID, uuid4
 
-from sqlalchemy import ColumnElement, MetaData, String, Table, and_, cast, func, or_, select, true
+from sqlalchemy import ColumnElement, String, and_, cast, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession, AsyncSessionTransaction
-from sqlalchemy.orm import aliased
 
 from app.core.config import settings
 from app.core.deps import User
@@ -22,10 +19,10 @@ from app.domain.rules import (
     statement_is_locked,
     within_grade_edit_window,
 )
+from app.events.gradebook import mark_gradebook_updated
 from app.events.outbox import publish
 from app.events.types import GRADE_CREATED, GRADE_UPDATED, LESSON_CREATED
 from app.integrations.access import AccessClient
-from app.models.base import Base
 from app.models.grading_scale import GradingScale
 from app.models.journal import (
     AuditRecord,
@@ -36,7 +33,8 @@ from app.models.journal import (
 )
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup, ScheduleTeacher
 from app.repositories.bulk_idempotency import reserve_bulk_request
-from app.repositories.dictionary_read import dictionary_ids_by_guid
+from app.repositories.dictionary_read import dictionary_ids_by_guid, dictionary_model
+from app.repositories.grading_rules import GradingRuleRepository
 from app.repositories.journal_audit import snapshot_grade
 from app.repositories.statement_state import (
     offering_statement_status,
@@ -96,14 +94,6 @@ class LessonForUpdate:
     statement_status: str | None = None
 
 
-@cache
-def _dictionary_model[Model: Base](model: type[Model], schema: str) -> type[Model]:
-    if schema == "education":
-        return model
-    table = type_cast(Table, model.__table__).to_metadata(MetaData(), schema=schema)
-    return aliased(model, table, adapt_on_names=True)
-
-
 def _ref(record_id: UUID | str, name: str | None) -> Ref:
     identifier = str(record_id)
     return Ref(id=identifier, name=(name or "").strip() or identifier)
@@ -132,9 +122,9 @@ class JournalRepository:
         if not scope.unrestricted and scope.teacher_id is None and not scope.group_ids:
             return [], 0
 
-        group_model = _dictionary_model(ScheduleGroup, settings.dictionary_db_schema)
-        discipline_model = _dictionary_model(ScheduleDiscipline, settings.dictionary_db_schema)
-        teacher_model = _dictionary_model(ScheduleTeacher, settings.dictionary_db_schema)
+        group_model = dictionary_model(ScheduleGroup, settings.dictionary_db_schema)
+        discipline_model = dictionary_model(ScheduleDiscipline, settings.dictionary_db_schema)
+        teacher_model = dictionary_model(ScheduleTeacher, settings.dictionary_db_schema)
         disciplines = dictionary_ids_by_guid(discipline_model.source_id, discipline_model.source_guid)
         teachers = dictionary_ids_by_guid(teacher_model.source_id, teacher_model.role_guid)
         discipline_guid = func.replace(cast(Offering.curriculum_unit_id, String), "-", "")
@@ -404,17 +394,10 @@ class JournalRepository:
         if not is_grade_in_scale(value, scale.values):
             raise ApiError(422, "business_rule_violation", "Оценка не входит в шкалу")
         now = datetime.now(UTC)
-        lesson_date = None
         if grade.lesson_id is not None:
             lesson = await self._session.get(Lesson, grade.lesson_id)
             if lesson is None or lesson.offering_id != offering_id:
                 raise ApiError(503, "lesson_unavailable", "Занятие оценки недоступно")
-            lesson_date = lesson.date
-        if not within_grade_edit_window(grade.created_at, now, lesson_date):
-            if not roles & {"methodist", "admin"}:
-                raise ApiError(403, "edit_window_expired", "Правка доступна только методисту")
-            if not (comment or "").strip():
-                raise ApiError(422, "business_rule_violation", "Для поздней правки нужен комментарий")
         try:
             lowering = is_grade_lower(grade.value, value, scale.values, scale.pass_value)
         except ValueError as exc:
@@ -450,6 +433,7 @@ class JournalRepository:
                 "actor_id": str(actor_id),
             },
         )
+        await mark_gradebook_updated(self._session, (grade.student_id,), "journal_grade")
         await self._session.flush()
         return grade
 
@@ -518,6 +502,7 @@ class JournalRepository:
                 "actor_id": str(actor_id),
             },
         )
+        await mark_gradebook_updated(self._session, (grade.student_id,), "journal_grade")
         await self._session.flush()
 
     async def bulk_create_grades(
@@ -587,6 +572,9 @@ class JournalRepository:
                 if lesson_ids
                 else {}
             )
+            pending = (
+                await GradingRuleRepository(self._session).pending_lessons(offering) if lesson_ids else set()
+            )
             existing_rows = await self._session.scalars(
                 select(Grade)
                 .where(
@@ -599,6 +587,7 @@ class JournalRepository:
             )
             grades = {(g.student_id, g.lesson_id, g.grade_type): g for g in existing_rows}
             result = BulkResult(errors=errors)
+            changed_students: set[UUID] = set()
             for index, item in items:
                 if item.student_id not in enrolled:
                     result.errors.append(
@@ -624,6 +613,15 @@ class JournalRepository:
                             )
                         )
                         continue
+                if item.grade_type in {"current", "control"} and item.lesson_id in pending:
+                    result.errors.append(
+                        BulkError(
+                            index=index,
+                            code="grading_element_not_applied",
+                            message="Сначала примените схему с новым элементом контроля",
+                        )
+                    )
+                    continue
                 grade_key = (item.student_id, item.lesson_id, item.grade_type)
                 existing = grades.get(grade_key)
                 if existing is not None:
@@ -634,27 +632,6 @@ class JournalRepository:
                     ):
                         result.skipped += 1
                         continue
-                    if not within_grade_edit_window(
-                        existing.created_at, now, lesson.date if lesson is not None else None
-                    ):
-                        if not set(actor_roles) & {"methodist", "admin"}:
-                            result.errors.append(
-                                BulkError(
-                                    index=index,
-                                    code="edit_window_expired",
-                                    message="Правка доступна только методисту",
-                                )
-                            )
-                            continue
-                        if not (item.comment or "").strip():
-                            result.errors.append(
-                                BulkError(
-                                    index=index,
-                                    code="comment_required",
-                                    message="Для поздней правки нужен комментарий",
-                                )
-                            )
-                            continue
                     try:
                         lowering = is_grade_lower(existing.value, item.value, scale.values, scale.pass_value)
                     except ValueError:
@@ -713,6 +690,7 @@ class JournalRepository:
                     )
                     result.applied += 1
                     result.updated += 1
+                    changed_students.add(item.student_id)
                     continue
                 grade_id = uuid4()
                 grade = Grade(
@@ -752,8 +730,10 @@ class JournalRepository:
                 grades[grade_key] = grade
                 result.applied += 1
                 result.created += 1
+                changed_students.add(item.student_id)
             result.errors.sort(key=lambda error: error.index)
             if record is not None:
                 record.result = result.model_dump(mode="json")
+            await mark_gradebook_updated(self._session, changed_students, "journal_grade")
             await self._session.flush()
             return result

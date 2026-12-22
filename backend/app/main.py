@@ -38,6 +38,7 @@ from app.core.http_metrics import observe_http
 from app.core.lks_db import create_lks_engine
 from app.core.logging import configure_logging, get_logger
 from app.core.outbox_monitor import monitor_outboxes
+from app.core.report_deps import build_workload_adapter, get_report_data_service
 from app.core.schedule_cache import ScheduleCache
 from app.core.schedule_snapshot_store import RedisScheduleSnapshotStore
 from app.core.schedule_source_status_store import RedisScheduleSourceStatusStore
@@ -53,11 +54,17 @@ from app.integrations.statement_files import LocalStatementFiles, S3StatementFil
 from app.models.journal import AttendanceBulkRequestRecord, BulkRequestRecord
 from app.models.statement_support import StatementImportRequest
 from app.repositories.dictionary_repository import DictionaryRepository
+from app.repositories.journal_summary import JournalSummaryRepository
 from app.repositories.lks_dictionaries import LksDictionarySource
+from app.repositories.report_jobs import ReportJobRepository
 from app.repositories.schedule_repository import ScheduleRepository
 from app.services.bell_schedule_service import BellScheduleService, LksBellScheduleSource
+from app.services.brs_calculation import TandemSummaryCalculation
 from app.services.dictionary_service import DictionaryService
+from app.services.journal_read_access import JournalReadAccess
+from app.services.journal_summary import JournalSummaryService
 from app.services.lks_schedule_source import LksScheduleSource
+from app.services.report_jobs import ReportJobWorker
 from app.services.schedule_circuit_breaker import ScheduleCircuitBreaker
 from app.services.schedule_service import ScheduleService
 from app.services.statement_policy import StatementWorkflowPolicy
@@ -117,6 +124,35 @@ async def _maintain_bulk_results(sessions: async_sessionmaker[AsyncSession]) -> 
         except (SQLAlchemyError, OSError):
             logger.warning("bulk_result_cleanup_failed", exc_info=True)
         await asyncio.sleep(60)
+
+
+async def _run_report_jobs(app: FastAPI) -> None:
+    """Обрабатывать очередь с отдельными сессиями и dev-идентификацией."""
+    while True:
+        try:
+            async with app.state.db_sessions() as queue_session, app.state.db_sessions() as data_session:
+                identity = StubAccessProvider.from_file(settings.access_stub_policy_file, environment="dev")
+                # Для фонового задания права и личность должны происходить из одной актуальной политики.
+                report_access = AccessClient(identity)
+                summary = JournalSummaryService(
+                    JournalSummaryRepository(data_session),
+                    JournalReadAccess(data_session, report_access),
+                    TandemSummaryCalculation(),
+                )
+                worker = ReportJobWorker(
+                    ReportJobRepository(queue_session),
+                    identity,
+                    get_report_data_service(
+                        summary, build_workload_adapter(app, data_session, report_access)
+                    ),
+                    app.state.statement_files,
+                )
+                handled = await worker.run_once()
+            if not handled:
+                await asyncio.sleep(2)
+        except (SQLAlchemyError, OSError, ValueError) as exc:
+            logger.warning("report_worker_unavailable", error_type=type(exc).__name__)
+            await asyncio.sleep(5)
 
 
 @asynccontextmanager
@@ -210,6 +246,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.statement_files = LocalStatementFiles(Path(settings.statement_files_directory))
     else:
         app.state.statement_files = UnconfiguredStatementFiles()
+    app.state.report_worker_available = bool(
+        settings.app_env == "dev"
+        and stub
+        and (settings.statement_files_directory or settings.statement_s3_bucket)
+    )
+    report_worker = asyncio.create_task(_run_report_jobs(app)) if app.state.report_worker_available else None
     app.state.schedule_service = None
     app.state.bell_schedule_service = None
     if settings.app_env == "dev" and settings.schedule_mock_enabled:
@@ -245,6 +287,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        if report_worker is not None:
+            report_worker.cancel()
+            with suppress(asyncio.CancelledError):
+                await report_worker
         cleanup.cancel()
         outbox_monitor.cancel()
         with suppress(asyncio.CancelledError):
@@ -297,6 +343,8 @@ async def _request_id_middleware(request: Request, call_next: RequestResponseEnd
                 500, "internal_error", "Внутренняя ошибка сервера", trace_id=request_id
             )
         response.headers["X-Request-ID"] = request_id
+        if request.url.path == "/api/v1/teacher-docs" or request.url.path.startswith("/api/v1/teacher-docs/"):
+            response.headers["Cache-Control"] = "private, no-store"
         route = request.scope.get("route")
         path = getattr(route, "path", "")
         # Новые версии FastAPI могут возвращать исходный маршрут без префикса включающего router.

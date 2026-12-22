@@ -26,6 +26,9 @@ class User:
     schedule_child_ids: tuple[str, ...] = ()
     journal_child_group_ids: tuple[str, ...] = ()
     managed_group_ids: tuple[str, ...] = ()
+    gradebook_group_ids: tuple[str, ...] = ()
+    gradebook_offering_ids: tuple[UUID, ...] = ()
+    managed_offering_ids: tuple[UUID, ...] = ()
 
 
 def grade_actor_id(user: User) -> UUID:

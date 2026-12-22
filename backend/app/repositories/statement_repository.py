@@ -4,13 +4,16 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from uuid import UUID, uuid4
 
-from sqlalchemy import ColumnElement, and_, cast, false, func, or_, select, text, true
+from sqlalchemy import ColumnElement, DateTime, String, and_, cast, false, func, or_, select, text, true
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.core.deps import User
 from app.core.errors import ApiError
 from app.domain.statement_workflow import SOURCE_STATES, statement_state
+from app.events.gradebook import mark_gradebook_updated
+from app.models.gradebook import JOURNAL_PROJECTION_SOURCE, GradebookEntry
 from app.models.grading_scale import GradingScale
 from app.models.journal import AuditRecord, Offering, Statement
 from app.models.statement_support import (
@@ -137,6 +140,23 @@ class StatementRepository:
         period.reopened_at, period.reopened_by, period.reason = datetime.now(UTC), actor, reason
         await self.session.flush()
 
+    async def _reopened_gradebook_students(self, record: Statement) -> set[UUID]:
+        """Найти владельцев локальных итогов, устаревших при смене поколения периода."""
+        students = await self.session.scalars(
+            select(GradebookEntry.student_id)
+            .join(Statement, cast(Statement.id, String) == GradebookEntry.source_statement_id)
+            .where(
+                GradebookEntry.source == JOURNAL_PROJECTION_SOURCE,
+                GradebookEntry.publication_state == "published",
+                GradebookEntry.offering_id == record.offering_id,
+                Statement.offering_id == record.offering_id,
+                Statement.period_id == record.period_id,
+                or_(Statement.period_generation < record.period_generation, Statement.id == record.id),
+            )
+            .distinct()
+        )
+        return set(students)
+
     async def period_closed(self, offering_id: UUID, period_id: UUID) -> bool:
         """Проверить закрытие текущего поколения выбранного периода."""
         generation = await self.generation(offering_id, period_id)
@@ -169,6 +189,103 @@ class StatementRepository:
                 select(StatementRevision)
                 .where(StatementRevision.statement_id == statement_id)
                 .order_by(StatementRevision.revision.desc())
+            )
+        )
+
+    async def last_rating_snapshot(self, record: Statement) -> StatementResponse | None:
+        """Прочитать редакцию после штатного расчёта в текущем поколении периода."""
+        before = aliased(StatementRevision)
+        snapshot = await self.session.scalar(
+            select(StatementRevision.snapshot)
+            .join(
+                before,
+                and_(
+                    before.statement_id == StatementRevision.statement_id,
+                    before.revision + 1 == StatementRevision.revision,
+                ),
+            )
+            .outerjoin(
+                StatementPeriod,
+                and_(
+                    StatementPeriod.offering_id == record.offering_id,
+                    StatementPeriod.period_id == record.period_id,
+                ),
+            )
+            .where(
+                StatementRevision.statement_id == record.id,
+                before.action == "refresh_rating",
+                StatementRevision.revision < record.workflow_revision,
+                or_(StatementPeriod.reopened_at.is_(None), before.created_at >= StatementPeriod.reopened_at),
+            )
+            .order_by(StatementRevision.revision.desc())
+            .limit(1)
+        )
+        return StatementResponse.model_validate(snapshot) if snapshot is not None else None
+
+    async def replacement_predecessor(
+        self, record: Statement, predecessor_id: UUID
+    ) -> tuple[StatementResponse, bool] | None:
+        """Найти утратившее силу последнее закрытие и признак единственности его редакции."""
+        period = await self.session.get(StatementPeriod, (record.offering_id, record.period_id))
+        previous = await self.session.get(Statement, predecessor_id)
+        if (
+            period is None
+            or record.closed_at is None
+            or record.closed_at <= period.reopened_at
+            or record.period_generation != period.generation
+            or previous is None
+            or (previous.offering_id, previous.period_id) != (record.offering_id, record.period_id)
+        ):
+            return None
+
+        reopened = (
+            await self.session.scalars(
+                select(StatementRevision.snapshot)
+                .where(
+                    StatementRevision.statement_id == predecessor_id,
+                    StatementRevision.action == "reopen",
+                    StatementRevision.revision < previous.workflow_revision,
+                )
+                .order_by(StatementRevision.revision.desc())
+                .limit(2)
+            )
+        ).all()
+        if previous.status == "closed":
+            if previous.period_generation >= period.generation:
+                return None
+            snapshot = statement_snapshot(previous)
+            only_closure = not reopened
+        elif reopened:
+            snapshot = StatementResponse.model_validate(reopened[0])
+            only_closure = len(reopened) == 1
+        else:
+            return None
+
+        if (
+            (snapshot.id, snapshot.offering_id, snapshot.period_id)
+            != (predecessor_id, record.offering_id, record.period_id)
+            or snapshot.closed_at is None
+            or snapshot.closed_at >= period.reopened_at
+            or snapshot.source_identity_hash is None
+        ):
+            return None
+        return snapshot, only_closure
+
+    async def has_earlier_closure(self, proof: StatementResponse) -> bool:
+        """Проверить, хранит ли архив другое время закрытия этой ведомости."""
+        archived_close = StatementRevision.snapshot["closed_at"].as_string()
+        return bool(
+            await self.session.scalar(
+                select(
+                    select(1)
+                    .where(
+                        StatementRevision.statement_id == proof.id,
+                        StatementRevision.revision < proof.workflow_revision,
+                        archived_close.is_not(None),
+                        cast(archived_close, DateTime(timezone=True)) != proof.closed_at,
+                    )
+                    .exists()
+                )
             )
         )
 
@@ -334,7 +451,8 @@ class StatementRepository:
         record = await self.session.scalar(
             select(Statement).where(Statement.source_guid == snapshot.source_guid).with_for_update()
         )
-        before = statement_snapshot(record).model_dump(mode="json") if record else None
+        previous_snapshot = statement_snapshot(record) if record is not None else None
+        before = previous_snapshot.model_dump(mode="json") if previous_snapshot is not None else None
         previous_identity = record.source_identity_hash if record else None
         if imported and record is not None:
             if snapshot.source_identity_hash is None:
@@ -743,5 +861,11 @@ class StatementRepository:
                         attempts=0,
                     )
                 )
+            affected = {row.student_id for row in snapshot.rows}
+            if previous_snapshot is not None:
+                affected.update(row.student_id for row in previous_snapshot.rows)
+            if action == "reopen":
+                affected.update(await self._reopened_gradebook_students(record))
+            await mark_gradebook_updated(self.session, affected, "statement")
         await self.session.flush()
         return record

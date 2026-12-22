@@ -43,6 +43,11 @@ services:
       LKS_DB_DSN: postgresql+asyncpg://lks:lks@postgres:5432/lks
       REDIS_DSN: redis://redis:6379/0
       RABBITMQ_DSN: amqp://lks:lks@rabbitmq:5672/
+      SICK_LEAVE_RECIPIENT_BINDINGS_FILE: /bindings/recipients.json
+      TEACHER_DOCS_ASSIGNEES_FILE: ${TEACHER_DOCS_ASSIGNEES_FILE:-/teacher-docs-bindings/assignees.json}
+    volumes:
+      - ${SICK_LEAVE_RECIPIENT_BINDINGS_HOST_DIR:-./secrets/sick-leave}:/bindings:ro
+      - ${TEACHER_DOCS_ASSIGNEES_HOST_DIR:-./secrets/teacher-docs}:/teacher-docs-bindings:ro
     ports: ["8000:8000"]
     depends_on:
       postgres: {condition: service_healthy}
@@ -84,6 +89,24 @@ services:
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}
     command: sh -c "alembic upgrade head && python -m scripts.refresh_schedule"
+    restart: unless-stopped
+    healthcheck:
+      disable: true
+
+  sick-leave-notifications:
+    build: ./backend
+    profiles: ["sick-leave-notifications"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      LKS_DB_DSN: postgresql+asyncpg://lks:lks@postgres:5432/lks
+      SICK_LEAVE_RECIPIENT_BINDINGS_FILE: /bindings/recipients.json
+    volumes:
+      - ${SICK_LEAVE_RECIPIENT_BINDINGS_HOST_DIR:-./secrets/sick-leave}:/bindings:ro
+    depends_on:
+      postgres: {condition: service_healthy}
+    command: python -m scripts.sick_leave_notifications
     restart: unless-stopped
     healthcheck:
       disable: true

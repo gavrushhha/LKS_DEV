@@ -14,7 +14,11 @@ from app.core.journal_deps import AttendanceServiceDep, JournalHistoryServiceDep
 from app.core.lks_db import LksSessionDep
 from app.core.schedule_deps import get_schedule_service
 from app.core.summary_deps import JournalSummaryServiceDep
-from app.schemas.attendance import AttendanceBulkRequest
+from app.schemas.attendance import (
+    AttendanceBulkRequest,
+    AttendanceRespectfulRequest,
+    AttendanceRespectfulResult,
+)
 from app.schemas.journal import (
     BulkResult,
     GradeBulkRequest,
@@ -339,8 +343,8 @@ async def delete_grade(
         "До 200 записей за вызов, идемпотентно по Idempotency-Key. "
         "Требуются право записи в дисциплину через access и занятие этой дисциплины. "
         "Преподаватель ведёт только свою дисциплину. Отказ в доступе — 403, "
-        "недоступная проверка прав — 503. До 30 календарных дней включительно действует обычная запись; "
-        "позже только methodist/admin с непустой причиной reason. Срок проверяется и при replay."
+        "недоступная проверка прав — 503. Давность занятия не ограничивает запись; "
+        "состояние ведомости и актуальные права проверяются также при replay. Все изменения аудируются."
     ),
     response_description="Результат",
     responses={
@@ -354,7 +358,7 @@ async def delete_grade(
             (403, "Недостаточно прав или ведомость закрыта"),
             (404, "Дисциплина или занятие не найдено"),
             (409, "Ключ использован для другого запроса"),
-            (422, "Для поздней записи отсутствует причина"),
+            (422, "Нарушение бизнес-правил"),
             (503, "Зависимость недоступна"),
         )
     },
@@ -370,6 +374,36 @@ async def bulk_upsert_attendance(
     return await service.bulk_upsert(offering_id, user, idempotency_key, request)
 
 
+@router.post(
+    "/offerings/{offering_id}/attendance/{attendance_id}/respectful",
+    operation_id="markAttendanceRespectful",
+    summary="Признать пропуск уважительным по справке",
+    description=(
+        "Действующие права записи журнала, зачисление студента и открытая ведомость обязательны. "
+        "Нужна привязанная отправленная справка с файлом и согласием. "
+        "Изменяется только признак уважительности, статус присутствия сохраняется. "
+        "Повтор не создаёт дубли аудита и событий; права и состояние проверяются заново."
+    ),
+    responses={
+        **_READ_ERRORS,
+        **_grade_errors(400, 409, 422),
+        404: {
+            "description": "Пропуск дисциплины не найден",
+            "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
+        },
+    },
+)
+async def mark_attendance_respectful(
+    offering_id: UUID,
+    attendance_id: UUID,
+    data: AttendanceRespectfulRequest,
+    user: CurrentUser,
+    service: AttendanceServiceDep,
+) -> AttendanceRespectfulResult:
+    """Подтвердить уважительность существующего пропуска через API журнала."""
+    return await service.mark_respectful(offering_id, attendance_id, data.sick_leave_id, user)
+
+
 @router.get(
     "/offerings/{offering_id}/summary",
     operation_id="getJournalSummary",
@@ -377,8 +411,8 @@ async def bulk_upsert_attendance(
     description=(
         "Рассчитать текущие показатели по проверенным правилам Тандема и текущим локальным "
         "оценкам/посещаемости после серверного ограничения области. Неизвестный risk возвращается "
-        "как null с явными risk_status/risk_reasons и происхождением основания. Применяется локальная "
-        "политика владельца требований: weighted минимум 3.0, average минимум 3, пропуски строго >25%. "
+        "как null с risk_status=unknown и причиной risk_policy_unconfirmed: "
+        "правила риска для конкретных дисциплин ещё не согласованы. "
         "GET не обновляет сохранённый рейтинг ведомости. Неполные данные не превращаются в false; "
         "отсутствующие или несовместимые правила дают отдельную ошибку 503."
     ),

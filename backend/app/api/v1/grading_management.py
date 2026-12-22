@@ -10,7 +10,10 @@ from app.core.deps import CurrentUser
 from app.core.errors import PROBLEM_CONTENT_TYPE
 from app.core.grading_scale_deps import ResourceGradingScaleServiceDep
 from app.core.lks_db import LksSessionDep
+from app.schemas.dictionaries import GradingScale
 from app.schemas.grading_management import (
+    ControlElementCreate,
+    ControlElementPatch,
     GradingScaleReplace,
     GradingScaleVersionResponse,
     OfferingSchemeResponse,
@@ -108,6 +111,16 @@ async def read_scheme(offering_id: UUID, user: CurrentUser, service: Schemes) ->
     return await service.read(user, offering_id)
 
 
+@router.get(
+    "/journal/offerings/{offering_id}/grading-scheme/templates",
+    operation_id="listOfferingGradingTemplates",
+    summary="Доступные шаблоны для дисциплины",
+)
+async def list_templates(offering_id: UUID, user: CurrentUser, service: Schemes) -> list[GradingScale]:
+    """Прочитать варианты выбора без глобального доступа к чужим дисциплинам."""
+    return await service.templates(user, offering_id)
+
+
 @router.post(
     "/journal/offerings/{offering_id}/grading-scheme",
     operation_id="assignOfferingGradingScheme",
@@ -116,7 +129,7 @@ async def read_scheme(offering_id: UUID, user: CurrentUser, service: Schemes) ->
 async def assign_scheme(
     offering_id: UUID, data: SchemeAssign, user: CurrentUser, service: Schemes
 ) -> dict[str, UUID]:
-    """Выбрать шаблон отдельным действием methodist в зоне либо admin."""
+    """Выбрать шаблон своего offering либо управляемой зоны с отдельным assign."""
     return {"revision_id": await service.assign(user, offering_id, data)}
 
 
@@ -130,6 +143,46 @@ async def edit_scheme(
 ) -> dict[str, UUID]:
     """Изменить свою draft-схему в разрешённой роли и области."""
     return {"revision_id": await service.edit(user, offering_id, data)}
+
+
+@router.delete(
+    "/journal/offerings/{offering_id}/grading-scheme/control-elements/{element_id}",
+    operation_id="archiveOfferingControlElement",
+    summary="Архивировать работу с сохранением оценок",
+)
+async def archive_control(
+    offering_id: UUID, element_id: UUID, user: CurrentUser, service: Schemes
+) -> dict[str, UUID]:
+    """Исключить работу из новой формулы без удаления её оценок и истории."""
+    revision, identifier = await service.control(user, offering_id, element_id, None)
+    return {"revision_id": revision, "element_id": identifier}
+
+
+@router.post(
+    "/journal/offerings/{offering_id}/grading-scheme/control-elements",
+    operation_id="createOfferingControlElement",
+    summary="Добавить пустую контрольную работу в draft",
+    status_code=201,
+)
+async def create_control(
+    offering_id: UUID, data: ControlElementCreate, user: CurrentUser, service: Schemes
+) -> dict[str, UUID]:
+    """Создать локальную работу без оценок; доставка настроек планируется после apply."""
+    revision, identifier = await service.control(user, offering_id, None, data)
+    return {"revision_id": revision, "element_id": identifier}
+
+
+@router.patch(
+    "/journal/offerings/{offering_id}/grading-scheme/control-elements/{element_id}",
+    operation_id="updateOfferingControlElement",
+    summary="Изменить название или вес работы в draft",
+)
+async def patch_control(
+    offering_id: UUID, element_id: UUID, data: ControlElementPatch, user: CurrentUser, service: Schemes
+) -> dict[str, UUID]:
+    """Изменить работу без переноса оценок или смены занятия."""
+    revision, identifier = await service.control(user, offering_id, element_id, data)
+    return {"revision_id": revision, "element_id": identifier}
 
 
 @router.delete(
@@ -188,6 +241,18 @@ async def return_scheme(
 ) -> dict[str, UUID]:
     """Сохранить прежнюю review-редакцию и создать новый draft."""
     return {"revision_id": await service.transition(user, offering_id, "return", data)}
+
+
+@router.post(
+    "/journal/offerings/{offering_id}/grading-scheme/recall",
+    operation_id="recallOfferingGradingScheme",
+    summary="Отозвать согласование настроек",
+)
+async def recall_scheme(
+    offering_id: UUID, data: SchemeAction, user: CurrentUser, service: Schemes
+) -> dict[str, UUID]:
+    """Создать новый draft, сохранив историю и прежнюю применённую формулу."""
+    return {"revision_id": await service.recall(user, offering_id, data)}
 
 
 @router.post(

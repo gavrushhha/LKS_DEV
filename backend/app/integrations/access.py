@@ -38,13 +38,15 @@ class AccessClient:
         self._redis = redis
         self._namespace = namespace
 
-    async def has_access(self, user_id: str, resource: str, resource_id: str, action: str) -> bool:
-        """Проверить право, кэшируя только достоверное решение на 60 секунд."""
+    async def has_access(
+        self, user_id: str, resource: str, resource_id: str, action: str, *, fresh: bool = False
+    ) -> bool:
+        """Проверить право; для обязательной актуальной проверки запросить источник напрямую."""
         if self._provider is None:
             raise ApiError(503, "access_unavailable", "Проверка прав не настроена")
         identity = json.dumps([self._namespace, user_id, resource, resource_id, action], ensure_ascii=False)
         key = "access:decision:v1:" + sha256(identity.encode()).hexdigest()
-        if self._redis is not None:
+        if self._redis is not None and not fresh:
             try:
                 async with asyncio.timeout(0.6):
                     cached = await self._redis.get(key)

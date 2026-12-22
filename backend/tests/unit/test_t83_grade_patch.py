@@ -21,6 +21,8 @@ from app.repositories.journal_repository import JournalRepository
 from app.schemas.journal import GradePatchRequest
 from app.services.journal_service import JournalService
 
+pytestmark = pytest.mark.usefixtures("trusted_resource_access", "isolated_gradebook_updates")
+
 
 def setup_repository(hours: int = 1):
     """Подготовить синтетическую оценку и подмену сессии."""
@@ -88,11 +90,12 @@ async def test_patch_requires_comment(hours, value) -> None:
     session.add.assert_not_called()
 
 
-async def test_patch_saves_change_and_audit() -> None:
+async def test_patch_saves_change_and_audit(isolated_gradebook_updates: AsyncMock) -> None:
     """Записать старое и новое значение при разрешённой правке."""
     repo, session, grade, actor = setup_repository()
     old_tag = grade_etag(grade.id, grade.updated_at)
     updated = await repo.patch_grade(grade.id, actor, "4", "Причина изменения", old_tag, ("teacher",))
+    isolated_gradebook_updates.assert_awaited_once_with(session, (grade.student_id,), "journal_grade")
     assert updated.value == "4"
     assert grade_etag(grade.id, grade.updated_at) != old_tag
     audit = session.add.call_args.args[0]
@@ -219,23 +222,24 @@ async def test_patch_closed_statement_rejected() -> None:
     session.add.assert_not_called()
 
 
-async def test_old_lesson_rejected_until_role_is_verified() -> None:
-    """Блокировать старую правку до подключения доверенной роли методиста."""
+@pytest.mark.parametrize("age", [31, 365])
+async def test_teacher_can_edit_old_lesson_with_audit(age) -> None:
+    """Разрешить преподавателю давнюю правку своей оценки с прежним аудитом."""
     repo, session, grade, actor = setup_repository()
     grade.lesson_id = uuid4()
     scale = GradingScale(id=uuid4(), name="Тест", values=["4", "5"])
     lesson = Lesson(
         id=grade.lesson_id,
         offering_id=grade.offering_id,
-        date=(datetime.now(UTC) - timedelta(days=31)).date(),
+        date=(datetime.now(UTC) - timedelta(days=age)).date(),
     )
     session.get = AsyncMock(side_effect=[scale, lesson])
-    with pytest.raises(ApiError) as error:
-        await repo.patch_grade(
-            grade.id, actor, "4", "Причина изменения", grade_etag(grade.id, grade.updated_at), ("teacher",)
-        )
-    assert error.value.code == "edit_window_expired"
-    session.add.assert_not_called()
+    result = await repo.patch_grade(
+        grade.id, actor, "4", "Причина изменения", grade_etag(grade.id, grade.updated_at), ("teacher",)
+    )
+    assert result.value == "4"
+    audit = session.add.call_args.args[0]
+    assert audit.actor_id == actor and audit.before["value"] == "5" and audit.after["value"] == "4"
 
 
 async def test_other_teacher_cannot_patch_grade() -> None:
@@ -401,6 +405,3 @@ async def test_patch_route_runs_service_and_repository(client: AsyncClient, monk
     finally:
         app.dependency_overrides.pop(get_current_user, None)
         app.dependency_overrides.pop(get_lks_session, None)
-
-
-pytestmark = pytest.mark.usefixtures("trusted_resource_access")

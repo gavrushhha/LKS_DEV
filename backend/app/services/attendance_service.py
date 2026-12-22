@@ -13,7 +13,7 @@ from app.core.errors import ApiError
 from app.core.logging import get_logger
 from app.integrations.access import AccessClient
 from app.repositories.attendance_repository import AttendanceRepository
-from app.schemas.attendance import AttendanceBulkItem, AttendanceBulkRequest
+from app.schemas.attendance import AttendanceBulkItem, AttendanceBulkRequest, AttendanceRespectfulResult
 from app.schemas.journal import BulkError, BulkResult
 from app.services.journal_access import JournalAccess
 
@@ -31,14 +31,7 @@ class AttendanceService:
         self._access = access
         self._authorizer = authorizer
 
-    async def bulk_upsert(
-        self,
-        offering_id: UUID,
-        user: User,
-        key: UUID,
-        request: AttendanceBulkRequest,
-    ) -> BulkResult:
-        """Проверить автора и строки запроса, затем сохранить результат одной транзакцией."""
+    async def _require_write(self, offering_id: UUID, user: User) -> UUID:
         if not set(user.roles) & {"teacher", "methodist", "admin"}:
             raise ApiError(403, "insufficient_scope", "Нет прав на отметку посещаемости")
         actor_id = grade_actor_id(user)
@@ -55,6 +48,37 @@ class AttendanceService:
             raise ApiError(503, "access_unavailable", "Не получено решение о доступе")
         if self._authorizer is not None:
             await self._authorizer.require(user, offering_id, "write", missing_code="offering_not_found")
+        return actor_id
+
+    async def mark_respectful(
+        self,
+        offering_id: UUID,
+        attendance_id: UUID,
+        sick_leave_id: UUID,
+        user: User,
+    ) -> AttendanceRespectfulResult:
+        """Подтвердить уважительность по справке с действующими правами записи журнала."""
+        if not set(user.roles) & {"teacher", "methodist", "admin"}:
+            raise ApiError(403, "insufficient_scope", "Нет прав на отметку посещаемости")
+        # Репозиторий проверяет роль, обе области и свежие права под блокировкой дисциплины.
+        actor_id = grade_actor_id(user)
+        return await self._repository.mark_respectful(
+            offering_id,
+            attendance_id,
+            sick_leave_id,
+            actor_id,
+            user.roles,
+        )
+
+    async def bulk_upsert(
+        self,
+        offering_id: UUID,
+        user: User,
+        key: UUID,
+        request: AttendanceBulkRequest,
+    ) -> BulkResult:
+        """Проверить автора и строки запроса, затем сохранить результат одной транзакцией."""
+        actor_id = await self._require_write(offering_id, user)
         payload = json.dumps(
             request.model_dump(
                 mode="json", warnings=False, exclude={"reason"} if request.reason is None else set()

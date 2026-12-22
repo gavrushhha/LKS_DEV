@@ -85,7 +85,9 @@ async def test_teacher_cannot_use_foreign_offering_even_with_broad_stub_permissi
 def journal_http(monkeypatch):
     """Подготовить реальные SQL-данные и заменить только асинхронный транспорт SQLite."""
     monkeypatch.setattr(settings, "dictionary_db_schema", "education")
-    engine = create_engine("sqlite://").execution_options(schema_translate_map={"education": None})
+    engine = create_engine("sqlite://").execution_options(
+        schema_translate_map={"education": None, "app": None}
+    )
     Base.metadata.create_all(engine)
     with Session(engine, expire_on_commit=False) as session:
         teacher, student, other_student, offering, denied = [uuid4() for _ in range(5)]
@@ -200,7 +202,9 @@ async def test_offering_totals_and_pagination_exclude_denied_resources(client, j
 def offering_list_http(monkeypatch):
     """Подготовить пересекающиеся фильтры списка и настоящий SQL без внешних сервисов."""
     monkeypatch.setattr(settings, "dictionary_db_schema", "education")
-    engine = create_engine("sqlite://").execution_options(schema_translate_map={"education": None})
+    engine = create_engine("sqlite://").execution_options(
+        schema_translate_map={"education": None, "app": None}
+    )
     Base.metadata.create_all(engine)
     with Session(engine, expire_on_commit=False) as session:
         teacher, other_teacher, period, other_period = [uuid4() for _ in range(4)]

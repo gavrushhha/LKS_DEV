@@ -1,20 +1,22 @@
 """Штатный расчёт сводки над текущими разрешёнными записями локального журнала."""
 
+import asyncio
 from collections import Counter
 from datetime import UTC, datetime, timedelta
+from threading import Lock
 from time import perf_counter
 from uuid import UUID
 
 from app.core.config import settings
 from app.core.errors import ApiError
 from app.core.logging import get_logger
-from app.domain.brs import ALGORITHM_VERSION, WEIGHTED_SCRIPT, Mark, current_rating
+from app.domain.brs import ALGORITHM_VERSION, Mark, calculation_events, current_rating
 from app.domain.risk import (
     RISK_POLICY_VERSION,
-    WEIGHTED_ADMISSION_MINIMUM,
     AttendanceRecord,
     BasisRecord,
     absence_risk,
+    valid_absence,
 )
 from app.models.journal import Attendance, Grade
 from app.repositories.journal_summary import SummaryInputs
@@ -23,11 +25,13 @@ from app.schemas.summary import RiskAttendanceBasis, RiskReason, StudentSummary
 
 logger = get_logger(__name__)
 _metrics: Counter[str] = Counter()
+_metrics_lock = Lock()
 
 
 def calculation_metrics() -> dict[str, int]:
     """Получить счётчики вычислений без оценок и идентификаторов студентов."""
-    return dict(_metrics)
+    with _metrics_lock:
+        return dict(_metrics)
 
 
 def assess_risk(
@@ -54,10 +58,14 @@ class TandemSummaryCalculation:
 
     async def calculate(self, inputs: SummaryInputs) -> list[StudentSummary]:
         """Вычислить текущий рейтинг без чтения чужих строк или изменения ведомости."""
+        return await asyncio.to_thread(self._calculate, inputs)
+
+    def _calculate(self, inputs: SummaryInputs) -> list[StudentSummary]:
         started = perf_counter()
         checked = inputs.rules
         if checked is None:
-            _metrics["brs_rules_unavailable_total"] += 1
+            with _metrics_lock:
+                _metrics["brs_rules_unavailable_total"] += 1
             logger.warning("brs_rules_unavailable", reason="missing_snapshot")
             raise ApiError(
                 503, "brs_rules_unavailable", "Для дисциплины ещё не импортированы проверенные правила БРС"
@@ -74,7 +82,9 @@ class TandemSummaryCalculation:
             raise ApiError(
                 503, "brs_mapping_inconsistent", "Строка студента не связана с контингентом источника"
             )
-        events = {event.lesson_id: event for event in rules.events if event.lesson_id is not None}
+        events = {
+            event.lesson_id: event for event in calculation_events(rules) if event.lesson_id is not None
+        }
         grades: dict[tuple[UUID, UUID], Grade] = {}
         attendance: dict[tuple[UUID, UUID], Attendance] = {}
         try:
@@ -84,6 +94,8 @@ class TandemSummaryCalculation:
                     continue
                 if grade.lesson_id is None or grade.lesson_id not in events:
                     raise ValueError("Оценка не связана с колонкой источника")
+                if events[grade.lesson_id].archived:
+                    continue
                 key = (grade.student_id, grade.lesson_id)
                 if key in grades:
                     raise ValueError("Несколько оценок соответствуют одной колонке источника")
@@ -93,6 +105,8 @@ class TandemSummaryCalculation:
                     "present",
                     "absent",
                     "late",
+                    "excused",
+                    "sick",
                 }:
                     raise ValueError("Посещаемость не связана с поддерживаемой колонкой источника")
                 attendance[(mark.student_id, mark.lesson_id)] = mark
@@ -100,6 +114,7 @@ class TandemSummaryCalculation:
             for student in inputs.students:
                 marks = []
                 lates = 0
+                # Архивируем работу, но сохраняем отметку занятия в посещаемости.
                 for lesson_id, event in events.items():
                     current_grade = grades.get((student.id, lesson_id))
                     absence = attendance.get((student.id, lesson_id))
@@ -109,13 +124,13 @@ class TandemSummaryCalculation:
                         lates += 1
                     marks.append(
                         Mark(
-                            event.source_event_id,
+                            event.event_id,
                             event.module_id,
-                            event.kind,
+                            "other" if event.archived else event.kind,
                             float(current_grade.value) if current_grade is not None else None,
-                            absence.status == "absent" if absence is not None else None,
-                            absence.absence_valid if absence is not None else False,
-                            event.weight,
+                            absence.status in {"absent", "excused", "sick"} if absence else None,
+                            valid_absence(absence) if absence else False,
+                            None if event.archived else event.weight,
                         )
                     )
                 computed = current_rating(rules, tuple(marks))
@@ -137,28 +152,8 @@ class TandemSummaryCalculation:
                     frozenset(lesson.id for lesson in inputs.lessons if lesson.date > journal_today),
                     now,
                 )
-                below = (
-                    computed.rating < WEIGHTED_ADMISSION_MINIMUM
-                    if rules.script_hash == WEIGHTED_SCRIPT and computed.rating is not None
-                    else computed.below_admission
-                )
-                risk = (
-                    True
-                    if below is True or absence_result.value is True
-                    else (False if below is False and absence_result.value is False else None)
-                )
-                reasons: list[RiskReason] = []
-                if risk is None:
-                    if below is None:
-                        reasons.append("empty_average")
-                    if absence_result.value is None:
-                        reasons.append(
-                            "absence_basis_unavailable"
-                            if absence_result.unknown_lessons
-                            else "attendance_marks_missing"
-                            if absence_result.unmarked_lessons
-                            else "no_completed_lessons"
-                        )
+                # Формула рейтинга не задаёт согласованную политику риска дисциплины.
+                reasons: list[RiskReason] = ["risk_policy_unconfirmed"]
                 rows.append(
                     StudentSummary(
                         student=Ref(id=str(student.id), name=student.name),
@@ -167,10 +162,10 @@ class TandemSummaryCalculation:
                         grades_count=computed.marks_count,
                         absences=computed.absences,
                         lates=lates,
-                        risk=risk,
-                        risk_status="unknown" if risk is None else "known",
+                        risk=None,
+                        risk_status="unknown",
                         risk_reasons=reasons,
-                        calculation_status="partial" if risk is None else "calculated",
+                        calculation_status="partial",
                         source_allowed=computed.source_allowed,
                         script_hash=rules.script_hash,
                         rule_revision=checked.revision,
@@ -179,8 +174,8 @@ class TandemSummaryCalculation:
                         attendance_points=computed.attendance_points,
                         attendance_percent=computed.attendance_percent,
                         risk_policy_version=RISK_POLICY_VERSION,
-                        risk_below_admission=below,
-                        risk_absence_excess=absence_result.value,
+                        risk_below_admission=None,
+                        risk_absence_excess=None,
                         risk_basis=RiskAttendanceBasis(
                             numerator=absence_result.numerator,
                             confirmed_denominator=absence_result.denominator,
@@ -192,15 +187,18 @@ class TandemSummaryCalculation:
                     )
                 )
         except (ValueError, OverflowError) as exc:
-            _metrics["brs_calculation_invalid_total"] += 1
+            with _metrics_lock:
+                _metrics["brs_calculation_invalid_total"] += 1
             logger.warning(
                 "brs_calculation_invalid", error_type=type(exc).__name__, script_hash=rules.script_hash
             )
             raise ApiError(
                 503, "brs_data_inconsistent", "Данные журнала не соответствуют привязанным правилам БРС"
             ) from exc
-        _metrics["brs_calculations_total"] += 1
-        _metrics["brs_partial_rows_total"] += sum(row.risk is None for row in rows)
+        partial_rows = sum(row.risk is None for row in rows)
+        with _metrics_lock:
+            _metrics["brs_calculations_total"] += 1
+            _metrics["brs_partial_rows_total"] += partial_rows
         logger.info(
             "brs_calculated",
             algorithm=ALGORITHM_VERSION,

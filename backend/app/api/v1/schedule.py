@@ -1,8 +1,6 @@
 """Расписание — чтение снимков Т2 в БД ЛКС с кэшированием."""
 
 import asyncio
-import hashlib
-import re
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, Literal
 
@@ -11,6 +9,7 @@ from fastapi import APIRouter, Depends, Header, Path, Query, Request, Response
 from app.core.config import settings
 from app.core.deps import User, require_roles
 from app.core.errors import PROBLEM_CONTENT_TYPE, ApiError, problem_response
+from app.core.http_cache import etag_matches, weak_etag
 from app.core.logging import get_logger
 from app.core.schedule_access import authorize_schedule, can_read_entry, unrestricted
 from app.core.schedule_deps import get_bell_schedule_service, get_schedule_service
@@ -37,8 +36,6 @@ logger = get_logger(__name__)
 SourceId = Annotated[str, Query(pattern=DICTIONARY_ID_PATTERN)]
 LessonType = Literal["lecture", "practice", "lab", "seminar", "exam", "consultation", "other"]
 
-_ENTITY_TAG = r'(?:W/)?"[\x21\x23-\x7e\x80-\xff]*"'
-_ENTITY_TAG_LIST = re.compile(rf"(?:{_ENTITY_TAG}[ \t]*)?(?:,[ \t]*(?:{_ENTITY_TAG}[ \t]*)?)*")
 _SCHEDULE_ERRORS: dict[int | str, dict[str, Any]] = {
     code: {
         "description": description,
@@ -61,21 +58,7 @@ def _schedule_etag(schedule: ScheduleList, view: str = "flat") -> str:
     payload = schedule.model_dump_json(exclude={"items": {"__all__": {"source": {"fetched_at"}}}})
     if view != "flat":
         payload = f"{view}:{payload}"
-    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
-    return f'W/"{digest}"'
-
-
-def _etag_matches(if_none_match: str | None, etag: str) -> bool:
-    """Сравнить валидаторы GET по правилам слабого сравнения."""
-    if if_none_match is None:
-        return False
-    value = if_none_match.strip(" \t")
-    if value == "*":
-        return True
-    if _ENTITY_TAG_LIST.fullmatch(value) is None:
-        return False
-    opaque_tag = etag.removeprefix("W/")
-    return any(tag.removeprefix("W/") == opaque_tag for tag in re.findall(_ENTITY_TAG, value))
+    return weak_etag(payload)
 
 
 @router.get(
@@ -204,7 +187,7 @@ async def get_schedule(
     response.headers["Cache-Control"] = "private, no-cache"
     # HTTP допускает несколько строк одного заголовка со списком валидаторов.
     validators = ",".join(request.headers.getlist("if-none-match")) if if_none_match is not None else None
-    if _etag_matches(validators, etag):
+    if etag_matches(validators, etag):
         return Response(status_code=304, headers=dict(response.headers))
     if view == "by_day":
         days: dict[date, list[ScheduleEntry]] = {}

@@ -62,6 +62,7 @@ async def management(prepared, monkeypatch):
             (role,),
             schedule_group_ids=(offering.group_id,) if role in {"student", "curator"} else (),
             managed_group_ids=(offering.group_id,) if zone else (),
+            managed_offering_ids=(offering.id,) if zone else (),
             schedule_child_ids=(str(prepared.world.students[0]),) if role == "parent" else (),
             journal_child_group_ids=(offering.group_id,) if role == "parent" else (),
         )
@@ -133,7 +134,7 @@ async def test_full_workflow_and_explicit_apply_do_not_update_statement_or_sourc
     )
     assert summary.status_code == 200
     assert summary.json()["students"][0]["brs_points"] == 3.1
-    assert summary.json()["students"][0]["risk_below_admission"] is False
+    assert summary.json()["students"][0]["risk_below_admission"] is None
     async with management.sessions() as session:
         assert (await session.get(Statement, statement_id)).rows == [{"rating": 9}]
         assert await session.scalar(select(func.count()).select_from(TandemOutbox)) == outbox_before
@@ -166,9 +167,9 @@ async def test_return_preserves_history_and_requires_reason(client, management):
 
 @pytest.mark.parametrize(
     "role,zone",
-    [("student", True), ("curator", True), ("parent", True), ("teacher", True), ("methodist", False)],
+    [("student", True), ("curator", True), ("parent", True), ("methodist", False)],
 )
-async def test_assign_requires_admin_or_methodist_trusted_zone(client, management, role, zone):
+async def test_assign_rejects_reader_and_unmanaged_methodist(client, management, role, zone):
     """Не перенести curator/обычные group IDs или пустую managed-зону в право назначения."""
     management.login(role, zone=zone)
     response = await client.post(
@@ -288,9 +289,18 @@ def basis_body(student, lesson, *, is_class=True):
 
 async def confirm_basis(client, management, extra=None):
     """Подтвердить базовые события и необязательное локальное extra через защищённый HTTP."""
-    async with management.sessions() as session:
+    async with management.sessions.begin() as session:
         first = await session.scalar(
             select(Lesson.id).where(Lesson.offering_id == management.offering.id).order_by(Lesson.pair_number)
+        )
+        # Дата занятия должна предшествовать подтверждению в часовом поясе журнала.
+        lessons = [first, management.prepared.second_lesson]
+        if extra is not None:
+            lessons.append(extra)
+        await session.execute(
+            update(Lesson)
+            .where(Lesson.id.in_(lessons))
+            .values(date=datetime.now(UTC).date() - timedelta(days=2))
         )
     student = management.prepared.world.students[0]
     items = [
@@ -308,9 +318,9 @@ async def confirm_basis(client, management, extra=None):
     return response
 
 
-@pytest.mark.parametrize("status,expected", [("present", False), ("late", False), ("absent", True)])
-async def test_known_risk_uses_confirmed_local_basis(client, management, status, expected):
-    """Рассчитать bool по фактам с audit/provenance, не используя сырую source посещаемость."""
+@pytest.mark.parametrize("status", ["present", "late", "absent"])
+async def test_confirmed_basis_does_not_approve_risk_policy(client, management, status):
+    """Сохранить факты и происхождение без универсального решения о риске."""
     await confirm_basis(client, management)
     async with management.sessions.begin() as session:
         await session.execute(
@@ -326,15 +336,14 @@ async def test_known_risk_uses_confirmed_local_basis(client, management, status,
     )
     assert response.status_code == 200, response.text
     row = response.json()["students"][0]
-    assert row["risk"] is expected and row["risk_status"] == "known"
+    assert row["risk"] is None and row["risk_status"] == "unknown"
+    assert row["risk_reasons"] == ["risk_policy_unconfirmed"]
     assert row["risk_basis"]["confirmed_denominator"] == 1
     assert row["risk_basis"]["provenance"] == ["local_confirmation"]
 
 
-@pytest.mark.parametrize("extra_status,expected", [(None, None), ("present", False), ("absent", True)])
-async def test_extra_lesson_business_risk_without_changing_script_points(
-    client, management, extra_status, expected
-):
+@pytest.mark.parametrize("extra_status", [None, "present", "absent"])
+async def test_extra_lesson_business_risk_without_changing_script_points(client, management, extra_status):
     """Учитывать unmapped extra без двойного mapped, сохраняя source-формулу БРС."""
     extra = uuid4()
     student = management.prepared.world.students[0]
@@ -367,7 +376,7 @@ async def test_extra_lesson_business_risk_without_changing_script_points(
     assert response.status_code == 200, response.text
     row = response.json()["students"][0]
     assert row["brs_points"] == before
-    assert row["risk"] is expected and row["risk_basis"]["confirmed_denominator"] == 2
+    assert row["risk"] is None and row["risk_basis"]["confirmed_denominator"] == 2
     assert row["risk_basis"]["unmarked_lessons"] == int(extra_status is None)
 
 
@@ -649,8 +658,8 @@ async def test_average_empty_event_mapping_cannot_be_applied_over_current_grades
     assert response.status_code == 409 and response.json()["code"] == "grading_data_incompatible"
 
 
-async def test_weighted_admission_minimum_is_separate_from_source_allowed(client, management):
-    """Применить делегированный минимум 3, не выдавая source isAllowed за отсутствие риска."""
+async def test_low_weighted_rating_does_not_approve_risk_policy(client, management):
+    """Не выдавать низкий рейтинг или source isAllowed за согласованное правило риска."""
     async with management.sessions.begin() as session:
         await session.execute(
             update(Grade).where(Grade.student_id == management.prepared.world.students[0]).values(value="0")
@@ -661,7 +670,7 @@ async def test_weighted_admission_minimum_is_separate_from_source_allowed(client
         )
     ).json()["students"][0]
     assert row["brs_points"] < 3 and row["source_allowed"] is True
-    assert row["risk"] is True and row["risk_below_admission"] is True
+    assert row["risk"] is None and row["risk_below_admission"] is None
 
 
 async def test_previous_active_without_revision_or_descendants_remains_readable_and_not_deletable(
@@ -709,3 +718,15 @@ async def test_previous_active_without_revision_or_descendants_remains_readable_
     management.login("student")
     response = await client.get(f"/api/v1/grading-scales/{old}")
     assert response.status_code == 200 and response.json()["archived"] is True
+
+
+@pytest.mark.parametrize(
+    "foreign,denied,expected", [(False, False, 200), (True, False, 403), (False, True, 403)]
+)
+async def test_teacher_assign_requires_own_offering_and_grant(client, management, foreign, denied, expected):
+    """Разрешить выбор своей схемы без расширения области или обхода assign."""
+    management.login("teacher", identifier=uuid4() if foreign else None, deny=("assign",) if denied else ())
+    response = await client.post(
+        management.path, json={"scale_id": str(management.offering.grading_scale_id)}
+    )
+    assert response.status_code == expected, response.text
