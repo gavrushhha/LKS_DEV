@@ -16,6 +16,7 @@ from app.models.curriculum import IndividualPlan, PlanItem, TopicProgress, Traje
 from app.models.journal import Offering
 from app.models.schedule_dictionary import ScheduleDiscipline
 from app.repositories.curriculum import (
+    match_offerings,
     offering_matches_discipline,
     offering_registry_id,
     plan_items,
@@ -29,15 +30,15 @@ from app.schemas.curriculum import (
 )
 
 
-async def _check_catalog(session: AsyncSession, snapshot: CurriculumSnapshot) -> None:
+async def _check_catalog(session: AsyncSession, snapshot: CurriculumSnapshot) -> dict[str, str | None]:
     discipline_ids = {item.discipline_id for item in snapshot.items if item.discipline_id is not None}
     discipline_guids: dict[str, str | None] = {}
     if discipline_ids:
         discipline = dictionary_model(ScheduleDiscipline, settings.dictionary_db_schema)
         disciplines = await session.execute(
-            select(discipline.source_id, discipline.source_guid).where(
-                discipline.source_id.in_(discipline_ids)
-            )
+            select(discipline.source_id, discipline.source_guid)
+            .where(discipline.source_id.in_(discipline_ids))
+            .with_for_update(read=True)
         )
         discipline_guids = {row.source_id: row.source_guid for row in disciplines}
         if discipline_guids.keys() != discipline_ids:
@@ -48,7 +49,7 @@ async def _check_catalog(session: AsyncSession, snapshot: CurriculumSnapshot) ->
         (item.discipline_id, item.offering_id) for item in snapshot.items if item.offering_id is not None
     ]
     if not linked_items:
-        return
+        return discipline_guids
     offerings = await session.execute(
         select(Offering.id, offering_registry_id()).where(
             Offering.id.in_({offering_id for _, offering_id in linked_items})
@@ -65,6 +66,47 @@ async def _check_catalog(session: AsyncSession, snapshot: CurriculumSnapshot) ->
             raise ApiError(
                 422, "invalid_curriculum_offering", "Связь реализации с дисциплиной не подтверждена"
             )
+    return discipline_guids
+
+
+async def _resolve_offerings(
+    session: AsyncSession, snapshot: CurriculumSnapshot, existing: dict[str, PlanItem]
+) -> tuple[CurriculumSnapshot, dict[str, UUID]]:
+    guids = await _check_catalog(session, snapshot)
+    keys = {
+        item.source_item_id: (
+            item.offering_key.registry_id,
+            item.offering_key.part_id,
+            item.offering_key.period_id,
+        )
+        for item in snapshot.items
+        if item.offering_key is not None
+        and item.discipline_id is not None
+        and offering_matches_discipline(guids[item.discipline_id], item.offering_key.registry_id)
+    }
+    if not keys:
+        return snapshot, {}
+    retained = {
+        k: item.offering_id for k, item in existing.items() if k in keys and item.offering_id is not None
+    }
+    links = await match_offerings(session, snapshot.student_id, keys, retained)
+    # Новая реализация изменила бы область уже созданной траектории.
+    pending = {existing[k].id: k for k in existing.keys() & links.keys() if existing[k].offering_id is None}
+    if pending:
+        assigned = await session.scalars(
+            select(TrajectoryAssignment.plan_item_id).where(
+                TrajectoryAssignment.plan_item_id.in_(list(pending))
+            )
+        )
+        for item_id in assigned:
+            links.pop(pending[item_id], None)
+    items = [
+        item.model_copy(update={"offering_id": links[item.source_item_id], "offering_key": None})
+        if item.source_item_id in links
+        else item
+        for item in snapshot.items
+    ]
+    return snapshot.model_copy(update={"items": items}), links
 
 
 def _apply_header(plan: IndividualPlan, snapshot: CurriculumSnapshot) -> None:
@@ -95,7 +137,7 @@ async def import_confirmed_plan(
     existing = await session.scalar(statement)
     if existing is not None:
         return await _existing_snapshot(session, existing, snapshot, source_kind)
-    await _check_catalog(session, snapshot)
+    resolved, _ = await _resolve_offerings(session, snapshot, {})
 
     plan = IndividualPlan(
         id=uuid4(),
@@ -116,7 +158,7 @@ async def import_confirmed_plan(
             raise
         return await _existing_snapshot(session, concurrent, snapshot, source_kind)
 
-    session.add_all(PlanItem(plan_id=plan.id, **item.model_dump()) for item in snapshot.items)
+    session.add_all(PlanItem(plan_id=plan.id, **item.model_dump()) for item in resolved.items)
     await publish(session, CURRICULUM_PLAN_IMPORTED, str(plan.id), {"plan_id": str(plan.id)})
     await session.flush()
     return plan.id
@@ -136,7 +178,9 @@ async def _existing_snapshot(
         raise _snapshot_conflict()
     if source_kind == "native" and plan.source_kind != "native":
         raise _snapshot_conflict()
-    items = {item.source_item_id: item for item in await plan_items(session, plan.id)}
+    # До блокировки плана другая сессия могла уже заполнить пустую ссылку.
+    items = {item.source_item_id: item for item in await plan_items(session, plan.id, refresh=True)}
+    snapshot, automatic = await _resolve_offerings(session, snapshot, items)
     incoming = {item.source_item_id: item for item in snapshot.items}
     existing = CurriculumSnapshot.model_validate(
         {
@@ -157,10 +201,18 @@ async def _existing_snapshot(
         }
     )
     compared_fields = {"items", "source_updated_at"}
-    if existing.model_dump(exclude=compared_fields) == snapshot.model_dump(
-        exclude=compared_fields
-    ) and incoming == {item.source_item_id: item for item in existing.items}:
-        await _check_catalog(session, snapshot)
+    # Появление закрепления в ЛКС не создаёт новую редакцию того же плана.
+    for saved in existing.items:
+        if saved.offering_id is None:
+            saved.offering_id = automatic.get(saved.source_item_id)
+    if existing.model_dump(exclude=compared_fields) == snapshot.model_dump(exclude=compared_fields) and {
+        key: item.model_dump() for key, item in incoming.items()
+    } == {item.source_item_id: item.model_dump() for item in existing.items}:
+        if plan.source_updated_at is None or (
+            snapshot.source_updated_at is not None and snapshot.source_updated_at >= plan.source_updated_at
+        ):
+            for key, offering_id in automatic.items():
+                items[key].offering_id = offering_id
         # Подтверждение той же редакции отсекает более ранние конкурирующие наблюдения.
         if snapshot.source_updated_at is not None and (
             plan.source_updated_at is None or snapshot.source_updated_at > plan.source_updated_at
@@ -187,7 +239,6 @@ async def _refresh(
     incoming: dict[str, CurriculumItemSnapshot],
     snapshot: CurriculumSnapshot,
 ) -> None:
-    await _check_catalog(session, snapshot)
     selected = await selected_item_ids(session, plan.id)
     removed = [item for key, item in existing.items() if key not in incoming]
     _check_updated_workload(existing, incoming, selected, snapshot)

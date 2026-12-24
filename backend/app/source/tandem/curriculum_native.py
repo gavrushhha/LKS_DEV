@@ -15,6 +15,7 @@ from app.schemas.curriculum import (
     Credits,
     CurriculumInput,
     CurriculumItemSnapshot,
+    CurriculumOfferingKey,
     CurriculumSnapshot,
     CurriculumSourceKind,
     ElectiveRule,
@@ -74,6 +75,7 @@ class NativeCurriculumRules(CurriculumInput):
 
 class _Assignment(BaseModel):
     id: int
+    student_id: int
     block_id: int
     regular_block_id: int | None
     customeduplan_id: int | None
@@ -94,6 +96,9 @@ class _PlanRow(BaseModel):
     is_group: bool
     group_size: int | None
     registry_id: int | None
+    registry_guid: str | None
+    part_guid: str | None
+    period_guid: str | None
     discipline_id: int | None
     practice_id: int | None
     attestation_id: int | None
@@ -155,6 +160,19 @@ def _item_kind(row: _PlanRow) -> PlanItemKind:
     raise CurriculumSourceUnavailable("Категория элемента или связь с реестром не подтверждена")
 
 
+def _offering_key(parts: list[_Part]) -> CurriculumOfferingKey | None:
+    keys = {(p.row.registry_guid, p.row.part_guid, p.row.period_guid) for p in parts}
+    if len(keys) != 1:
+        return None
+    registry, part, period = keys.pop()
+    if not registry or not part or not period:
+        return None
+    try:
+        return CurriculumOfferingKey(registry_id=UUID(registry), part_id=UUID(part), period_id=UUID(period))
+    except ValueError:
+        return None
+
+
 def _make_item(parts: list[_Part]) -> CurriculumItemSnapshot:
     first = parts[0]
     row = first.row
@@ -174,6 +192,7 @@ def _make_item(parts: list[_Part]) -> CurriculumItemSnapshot:
         source_item_id=str(row.item_guid),
         kind=first.kind,
         discipline_id=str(row.registry_id) if catalogue else None,
+        offering_key=_offering_key(parts) if catalogue else None,
         source_registry_id=None if catalogue else str(row.registry_id),
         title=row.title,
         hours=sum(part.load[0] for part in parts) // 100,
@@ -389,6 +408,10 @@ class NativeTandemCurriculumSource:
                     term_numbers,
                     assignment.regular_block_id if regular_terms else None,
                     regular_terms,
+                    [period["workplan_id"] for period in periods],
+                    [period["year_id"] for period in periods],
+                    [period["term_id"] for period in periods],
+                    assignment.student_id,
                 )
                 return _snapshot(
                     student_id,

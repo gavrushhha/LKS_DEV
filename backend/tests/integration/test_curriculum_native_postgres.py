@@ -16,9 +16,11 @@ from sqlalchemy import func, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.models.courses import DisciplineOffering
 from app.models.curriculum import IndividualPlan, PlanItem
+from app.models.journal import JournalStudent, Offering
 from app.models.outbox import OutboxEvent
-from app.models.schedule_dictionary import ScheduleDiscipline
+from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup
 from app.schemas.curriculum import CurriculumItemSnapshot, CurriculumSnapshot
 from app.services.curriculum_import import import_confirmed_plan
 
@@ -65,11 +67,19 @@ CREATE TABLE IF NOT EXISTS session_doc_slot_t (
 CREATE TABLE IF NOT EXISTS session_mark_t (id bigint PRIMARY KEY, slot_id bigint);
 CREATE TABLE IF NOT EXISTS session_transfer_op_t (id bigint PRIMARY KEY, targetmark_id bigint);
 CREATE TABLE IF NOT EXISTS epp_student_wpe_part_t (id bigint PRIMARY KEY, studentwpe_id bigint);
-CREATE TABLE IF NOT EXISTS epp_student_wpe_t (id bigint PRIMARY KEY, student_id bigint, year_id bigint);
+CREATE TABLE IF NOT EXISTS epp_student_wpe_t (
+    id bigint PRIMARY KEY, student_id bigint, year_id bigint, sourcerow_id bigint, term_id bigint,
+    registryelementpart_id bigint, part_id bigint, removaldate_p timestamp
+);
+CREATE TABLE IF NOT EXISTS epp_year_part_t (
+    id bigint PRIMARY KEY, year_id bigint, part_id bigint, guid_p varchar
+);
 CREATE TABLE IF NOT EXISTS term_t (id bigint PRIMARY KEY, intvalue_p integer);
 CREATE TABLE IF NOT EXISTS epp_wprow_t (id bigint PRIMARY KEY, workplan_id bigint, sourcerow_id bigint);
 CREATE TABLE IF NOT EXISTS epp_wprow_regel_t (id bigint PRIMARY KEY, registryelementpart_id bigint);
-CREATE TABLE IF NOT EXISTS epp_reg_element_part_t (id bigint PRIMARY KEY, registryelement_id bigint);
+CREATE TABLE IF NOT EXISTS epp_reg_element_part_t (
+    id bigint PRIMARY KEY, registryelement_id bigint, guid_p varchar
+);
 CREATE TABLE IF NOT EXISTS epp_epvrow_base_t (
     id bigint PRIMARY KEY, guid_p text, owner_id bigint, excludedfromload_p boolean
 );
@@ -84,7 +94,7 @@ CREATE TABLE IF NOT EXISTS epp_c_reg_struct_t (
 CREATE TABLE IF NOT EXISTS epp_epvrowterm_t (
     id bigint PRIMARY KEY, row_id bigint, term_id bigint, labor_p bigint
 );
-CREATE TABLE IF NOT EXISTS epp_reg_base_t (id bigint PRIMARY KEY, title_p text);
+CREATE TABLE IF NOT EXISTS epp_reg_base_t (id bigint PRIMARY KEY, title_p text, guid_p varchar);
 CREATE TABLE IF NOT EXISTS epp_reg_discipline_t (id bigint PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS epp_reg_action_practice_t (id bigint PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS epp_reg_action_attestation_t (id bigint PRIMARY KEY);
@@ -299,6 +309,108 @@ async def test_cli_reads_annual_assignment_and_recovers_from_unsupported_option(
     assert (
         preserved.source_revision == refreshed.source_revision and preserved_item.hours == 76 and count == 2
     )
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["new", "later", "two_terms", "other_student", "other_year", "other_term", "other_part", "removed"],
+)
+async def test_cli_resolves_effective_offering(two_databases, tmp_path, case) -> None:
+    """Связать перенесённую строку версии рабочего плана только по однозначной работе студента."""
+    source, sessions, source_url, target_url = two_databases
+    base, student, rules = await _seed(source, sessions)
+    rules_file = tmp_path / "rules.json"
+    rules_file.write_text(json.dumps(rules), encoding="utf-8")
+    registry, part, period, offering = (uuid4() for _ in range(4))
+    row = base if case == "two_terms" else base + 7
+    if row != base:
+        await source.execute(
+            "INSERT INTO epp_epvrow_base_t VALUES ($1, $2, $3, false)", row, str(uuid4()), base
+        )
+        await source.execute("INSERT INTO epp_epvrow_distr_t VALUES ($1, 'Вторая строка', NULL)", row)
+        await source.execute("INSERT INTO epp_epvrow_regel_t VALUES ($1, $2, $2)", row, base)
+        await source.execute("UPDATE epp_epvrowterm_t SET row_id=$1 WHERE id=$2", row, base + 3)
+    await source.execute("UPDATE epp_reg_base_t SET guid_p=$1 WHERE id=$2", registry.hex.upper(), base)
+    await source.execute("UPDATE epp_reg_element_part_t SET guid_p=$1 WHERE id=$2", str(part), base)
+    await source.execute("INSERT INTO epp_wprow_t VALUES ($1, $2, $3)", base + 8, base + 4, row)
+    await source.execute("INSERT INTO epp_wprow_regel_t VALUES ($1, $2)", base + 8, base)
+    await source.execute(
+        "INSERT INTO epp_year_part_t VALUES ($1, $2, $3, $4), ($5, $2, $6, $7)",
+        base + 9,
+        base,
+        base + 10,
+        str(period),
+        base + 11,
+        base + 12,
+        str(uuid4()),
+    )
+    await source.execute(
+        "INSERT INTO epp_student_wpe_t VALUES ($1, $1, $1, $1, $2, $1, $3, NULL), "
+        "($4, $5, $6, $4, $7, $8, $9, CASE WHEN $10 THEN now() END)",
+        base,
+        base + 1,
+        base + 12,
+        base + 8,
+        base + int(case == "other_student"),
+        base + int(case == "other_year"),
+        base + (3 if case == "other_term" else 2),
+        base + int(case == "other_part"),
+        base + 10,
+        case == "removed",
+    )
+    async with sessions.begin() as session:
+        discipline = await session.get(ScheduleDiscipline, str(base))
+        discipline.source_guid = str(registry)
+        session.add(ScheduleGroup(source_id=str(base)))
+        session.add(JournalStudent(id=student, group_id=str(base), name="Студент"))
+        await session.flush()
+        session.add(
+            Offering(
+                id=offering, group_id=str(base), curriculum_unit_id=part, teacher_id=uuid4(), period_id=period
+            )
+        )
+
+    async def read(events=1):
+        result = await _invoke(student, rules_file, source_url, target_url)
+        assert result.returncode == 0 and result.stdout.strip() == "current", result.stderr
+        async with sessions.begin() as session:
+            plan = await session.scalar(select(IndividualPlan).where(IndividualPlan.student_id == student))
+            items = await session.scalars(select(PlanItem).where(PlanItem.plan_id == plan.id))
+            event = select(func.count()).select_from(OutboxEvent).where(OutboxEvent.subject == str(plan.id))
+            assert await session.scalar(event) == events
+            return plan.source_revision, {item.id: (item.title, item.offering_id) for item in items}
+
+    if case == "later":
+        before, old = await read()
+        assert all(link is None for _, link in old.values())
+    async with sessions.begin() as session:
+        session.add(
+            DisciplineOffering(
+                offering_id=offering,
+                registry_id=registry,
+                part_id=part,
+                active=True,
+                title="Учебная дисциплина",
+            )
+        )
+    revision, links = await read()
+    if case in {"new", "later"}:
+        assert set(links.values()) == {("Тестовая дисциплина", None), ("Вторая строка", offering)}
+        assert await read() == (revision, links)
+        if case == "later":
+            assert revision == before and old.keys() == links.keys()
+        else:
+            async with sessions.begin() as session:
+                (await session.get(DisciplineOffering, offering)).active = False
+            assert await read() == (revision, links)
+            await source.execute("UPDATE epp_epvrowterm_load_t SET hours_p=4000 WHERE id=$1", base + 1)
+            refreshed, after = await read(events=2)
+            assert refreshed != revision and after == links
+            await source.execute("UPDATE epp_year_part_t SET guid_p=$1 WHERE id=$2", str(uuid4()), base + 9)
+            conflict = await _invoke(student, rules_file, source_url, target_url)
+            assert conflict.stdout.strip().splitlines()[-1] == "cached"
+    else:
+        assert all(link is None for _, link in links.values())
 
 
 async def test_cli_rejects_incomplete_year_without_snapshot(two_databases, tmp_path) -> None:

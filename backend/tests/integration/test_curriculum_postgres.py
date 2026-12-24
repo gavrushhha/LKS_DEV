@@ -1,6 +1,7 @@
 """Приёмка ИУП, учебных траекторий и read-only синхронизации на PostgreSQL."""
 
 import asyncio
+import json
 import os
 from collections import Counter
 from datetime import UTC, datetime, timedelta
@@ -19,11 +20,17 @@ from app.core.deps import User
 from app.core.errors import ApiError
 from app.integrations.access import AccessClient
 from app.main import app
+from app.models.courses import DisciplineOffering
 from app.models.curriculum import IndividualPlan, PlanItem, TrajectoryAssignment
 from app.models.journal import JournalStudent, Offering
 from app.models.outbox import OutboxEvent
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup
-from app.schemas.curriculum import CurriculumItemSnapshot, CurriculumSnapshot, ElectiveRule
+from app.schemas.curriculum import (
+    CurriculumItemSnapshot,
+    CurriculumOfferingKey,
+    CurriculumSnapshot,
+    ElectiveRule,
+)
 from app.services.curriculum import change_elective, complete_topic, get_plan
 from app.services.curriculum_import import import_confirmed_plan
 from app.services.curriculum_sync import sync_curriculum_plan
@@ -113,6 +120,23 @@ async def _plan(sessions, snapshot: CurriculumSnapshot) -> tuple[UUID, dict[str,
         plan_id = await import_confirmed_plan(session, snapshot)
         plan = await get_plan(session, plan_id)
         return plan_id, {item.title: item.id for item in plan.items}
+
+
+async def _binding(sessions, offering):
+    key = CurriculumOfferingKey(
+        registry_id=offering.curriculum_unit_id, part_id=uuid4(), period_id=offering.period_id
+    )
+    async with sessions.begin() as session:
+        session.add(
+            DisciplineOffering(
+                offering_id=offering.id,
+                registry_id=key.registry_id,
+                part_id=key.part_id,
+                title="Дисциплина",
+                active=True,
+            )
+        )
+    return key
 
 
 async def _events(session, *subjects: UUID) -> Counter[str]:
@@ -496,11 +520,15 @@ async def test_progress_reads_topics_and_marks_from_one_plan_revision(
 
 
 @pytest.mark.parametrize("schema", ["education", "public"])
+@pytest.mark.parametrize("automatic", [True, False])
 async def test_cached_bound_plan_checks_current_discipline(
-    client, sessions, snapshot, bound_offering, monkeypatch, schema
+    client, sessions, snapshot, bound_offering, monkeypatch, schema, automatic
 ) -> None:
     """Использовать сохранённый план только при подтверждённой связке с дисциплиной."""
-    snapshot.items[0].offering_id = bound_offering.id
+    if automatic:
+        snapshot.items[0].offering_key = await _binding(sessions, bound_offering)
+    else:
+        snapshot.items[0].offering_id = bound_offering.id
     discipline_id = snapshot.items[0].discipline_id
     schema_options = {"schema_translate_map": {"education": schema}}
     if schema == "public":
@@ -522,6 +550,11 @@ async def test_cached_bound_plan_checks_current_discipline(
     monkeypatch.setattr(settings, "dictionary_db_schema", schema)
     plan_id, items = await _plan(sessions, snapshot)
     provider, _ = _auth(sessions, snapshot.student_id, bound_offering.teacher_id)
+    response = await client.get(
+        f"/api/v1/curriculum/me?year={USER_YEAR}", headers={"Authorization": "Bearer student"}
+    )
+    base = next(row for row in response.json()["items"] if row["title"] == "base")
+    assert base["offering_id"] == str(bound_offering.id) and "offering_key" not in base
     teacher = {"Authorization": "Bearer teacher"}
     url = "/api/v1/trajectories/assignments"
     body = {"plan_id": str(plan_id), "item_id": str(items["base"]), "kind": "topic"}
@@ -533,6 +566,18 @@ async def test_cached_bound_plan_checks_current_discipline(
     assert created.status_code == 201
     assignment_id = UUID(created.json()["id"])
     assert (await client.get(f"{url}/{assignment_id}/progress", headers=teacher)).status_code == 200
+
+    if automatic:
+        for active, group in [(False, bound_offering.group_id), (True, None)]:
+            async with sessions.begin() as session:
+                (await session.get(DisciplineOffering, bound_offering.id)).active = active
+                (await session.get(JournalStudent, snapshot.student_id)).group_id = group
+            async with sessions.begin() as session:
+                assert await import_confirmed_plan(session, snapshot) == plan_id
+            assert (await client.post(url, json=body, headers=teacher)).status_code == 403
+            assert (await client.get(f"{url}/{assignment_id}/progress", headers=teacher)).status_code == 403
+        async with sessions.begin() as session:
+            (await session.get(JournalStudent, snapshot.student_id)).group_id = bound_offering.group_id
 
     source.read_curriculum.return_value = snapshot
     for source_guid in (None, str(uuid4())):
@@ -567,6 +612,78 @@ async def test_cached_bound_plan_checks_current_discipline(
             "curriculum.plan.imported": 1,
             "curriculum.trajectory.assigned": 1,
         }
+
+
+async def _another_teacher(session, key, group_id):
+    duplicate = Offering(
+        id=uuid4(),
+        teacher_id=uuid4(),
+        curriculum_unit_id=key.registry_id,
+        period_id=key.period_id,
+        group_id=group_id,
+    )
+    session.add(duplicate)
+    await session.flush()
+    session.add(
+        DisciplineOffering(
+            offering_id=duplicate.id,
+            registry_id=key.registry_id,
+            part_id=key.part_id,
+            title="Дисциплина",
+            active=True,
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "case", ["group", "inactive", "registry", "part", "period", "unit", "ambiguous", "second_teacher"]
+)
+async def test_no_speculative_offering(sessions, snapshot, bound_offering, case) -> None:
+    """Оставить дисциплину без реализации при расхождении ключей или нескольких преподавателях."""
+    key = await _binding(sessions, bound_offering)
+    snapshot.items[0].offering_key = key
+    if case == "second_teacher":
+        await _plan(sessions, snapshot)
+    async with sessions.begin() as session:
+        if case == "group":
+            student = await session.get(JournalStudent, snapshot.student_id)
+            student.group_id = str(uuid4().int % 10**17)
+        elif case == "inactive":
+            binding = await session.get(DisciplineOffering, bound_offering.id)
+            binding.active = False
+        elif case == "unit":
+            offering = await session.get(Offering, bound_offering.id)
+            offering.curriculum_unit_id = uuid4()
+        elif case in {"ambiguous", "second_teacher"}:
+            await _another_teacher(session, key, bound_offering.group_id)
+        else:
+            setattr(key, f"{case}_id", uuid4())
+    plan_id, _ = await _plan(sessions, snapshot)
+    async with sessions.begin() as session:
+        expected = {"base": bound_offering.id} if case == "second_teacher" else {}
+        items = (await get_plan(session, plan_id)).items
+        assert {item.title: item.offering_id for item in items if item.offering_id} == expected
+
+
+async def test_import_refreshes_retained_links(sessions, snapshot, bound_offering) -> None:
+    """Не заменить подтверждённую в другой сессии связь из-за устаревшего состояния строки."""
+    plan_id, items = await _plan(sessions, snapshot)
+    key = await _binding(sessions, bound_offering)
+    snapshot.items[0].offering_key = key
+    async with sessions() as first:
+        async with first.begin():
+            stale = await first.get(PlanItem, items["base"])
+            assert stale.offering_id is None
+        async with sessions.begin() as second:
+            assert await import_confirmed_plan(second, snapshot) == plan_id
+        async with sessions.begin() as second:
+            (await second.get(DisciplineOffering, bound_offering.id)).active = False
+            await _another_teacher(second, key, bound_offering.group_id)
+        async with first.begin():
+            assert await import_confirmed_plan(first, snapshot) == plan_id
+            assert stale.offering_id == bound_offering.id
+    async with sessions.begin() as session:
+        assert (await session.get(PlanItem, items["base"])).offering_id == bound_offering.id
 
 
 async def test_import_rejects_mismatched_offering(sessions, snapshot, bound_offering) -> None:
@@ -681,6 +798,11 @@ async def test_refresh_preserves_scope_of_existing_assignment(
         item = await session.get(PlanItem, items["base"])
         assert item.offering_id is None
         assert await _events(session, plan_id) == {"curriculum.plan.imported": 1}
+
+    snapshot.items[0].offering_key = await _binding(sessions, bound_offering)
+    async with sessions.begin() as session:
+        assert await import_confirmed_plan(session, snapshot) == plan_id
+        assert (await session.get(PlanItem, items["base"])).offering_id is None
 
 
 async def test_concurrent_imports(sessions, snapshot) -> None:
@@ -870,9 +992,12 @@ async def test_new_source_revision_preserves_choices_and_marks(sessions, snapsho
         assert (await _events(session, plan_id))["curriculum.plan.refreshed"] == 1
 
 
-async def test_read_only_source_and_local_fallback(sessions, snapshot, monkeypatch) -> None:
+async def test_read_only_source_and_local_fallback(sessions, snapshot, bound_offering, monkeypatch) -> None:
     """Сверить ограниченное чтение, повтор и резерв при недоступном представлении."""
     schema = f"curriculum_test_{uuid4().hex[:12]}"
+    payload = snapshot.model_dump(mode="json")
+    key = await _binding(sessions, bound_offering)
+    payload["items"][0]["offering_key"] = key.model_dump(mode="json")
     async with sessions.begin() as session:
         await session.execute(text(f"CREATE SCHEMA {schema}"))
         await session.execute(
@@ -885,7 +1010,7 @@ async def test_read_only_source_and_local_fallback(sessions, snapshot, monkeypat
             {
                 "student_id": snapshot.student_id,
                 "year": snapshot.year,
-                "snapshot": snapshot.model_dump_json(),
+                "snapshot": json.dumps(payload),
             },
         )
         await session.execute(
@@ -903,6 +1028,10 @@ async def test_read_only_source_and_local_fallback(sessions, snapshot, monkeypat
         assert current.status == "current" and current.plan_id is not None
         async with sessions.begin() as session:
             assert await sync_curriculum_plan(session, source, snapshot.student_id, snapshot.year) == current
+            items = (await get_plan(session, current.plan_id)).items
+            assert {item.title: item.offering_id for item in items if item.offering_id} == {
+                "base": bound_offering.id
+            }
             assert await _events(session, current.plan_id) == {"curriculum.plan.imported": 1}
             await session.execute(text(f"DROP VIEW {schema}.plans"))
         async with sessions.begin() as session:
