@@ -46,6 +46,7 @@ async def sync_courses(session: AsyncSession, source: CourseSource, teacher_id: 
 
     selected: set[UUID] = set()
     units: set[tuple[str, UUID]] = set()
+    new_offerings: list[Offering] = []
     new_bindings: list[DisciplineOffering] = []
     for row in assignments:
         group = str(row.group_id)
@@ -58,7 +59,7 @@ async def sync_courses(session: AsyncSession, source: CourseSource, teacher_id: 
             identifier = candidates.pop()
         else:
             identifier = uuid4()
-            session.add(
+            new_offerings.append(
                 Offering(
                     id=identifier,
                     teacher_id=teacher_id,
@@ -88,6 +89,15 @@ async def sync_courses(session: AsyncSession, source: CourseSource, teacher_id: 
     for identifier, previous in bindings.items():
         previous.active = identifier in selected
     await session.flush()
+    if new_offerings:
+        # Изменения из Тандема не должны попадать обратно в исходящую очередь.
+        capture = await session.scalar(text("SELECT current_setting('lks.tandem_capture', true)"))
+        await session.execute(text("SET LOCAL lks.tandem_capture = 'off'"))
+        session.add_all(new_offerings)
+        await session.flush()
+        await session.execute(
+            text("SELECT set_config('lks.tandem_capture', :value, true)"), {"value": capture or ""}
+        )
     session.add_all(new_bindings)
     await session.flush()
     return len(selected)

@@ -141,6 +141,8 @@ jobs:
       LKS_TEACHER_DOCS_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_teacher_docs_test
       LKS_CURRICULUM_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_curriculum_test
       LKS_CURRICULUM_SOURCE_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_curriculum_source_test
+      LKS_COURSES_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_courses_test
+      LKS_COURSES_SOURCE_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_courses_source_test
       LKS_OUTBOX_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_outbox_test
       LKS_T21_RABBITMQ_TEST_DSN: amqp://lks:lks@localhost:5672/lks_t21_test
       LKS_T21_S3_TEST_ENDPOINT: http://127.0.0.1:9000
@@ -183,6 +185,8 @@ jobs:
                   await connection.execute("CREATE DATABASE lks_teacher_docs_test")
                   await connection.execute("CREATE DATABASE lks_curriculum_test")
                   await connection.execute("CREATE DATABASE lks_curriculum_source_test")
+                  await connection.execute("CREATE DATABASE lks_courses_test")
+                  await connection.execute("CREATE DATABASE lks_courses_source_test")
                   await connection.execute("CREATE DATABASE lks_outbox_test")
               finally:
                   await connection.close()
