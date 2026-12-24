@@ -1,4 +1,4 @@
-"""Проверки статической спецификации и недоступной политики дисциплин."""
+"""Проверки статической спецификации и обязательных зависимостей дисциплин."""
 
 from uuid import uuid4
 
@@ -31,8 +31,8 @@ def test_courses_contract():
 
 
 @pytest.mark.parametrize("role", ["teacher", "student", "parent", "curator", "methodist", "admin"])
-async def test_unconfigured_course_policy(client, monkeypatch, role):
-    """Исключить получение прав журнала по аналогии при отсутствии политики дисциплин."""
+async def test_missing_course_access_client(client, monkeypatch, role):
+    """Отсутствие обязательного клиента ресурсных прав не даёт доступ ни одной роли."""
     base = f"/api/v1/courses/{uuid4()}"
     operations = [("GET", "/api/v1/courses")]
     for kind in ("rpd", "fos"):
@@ -45,5 +45,5 @@ async def test_unconfigured_course_policy(client, monkeypatch, role):
     for method, route in operations:
         response = await client.request(method, route)
         assert response.status_code == 503
-        assert response.json()["code"] == "course_policy_unavailable"
+        assert response.json()["code"] == "access_unavailable"
         assert response.headers["content-type"] == "application/problem+json"

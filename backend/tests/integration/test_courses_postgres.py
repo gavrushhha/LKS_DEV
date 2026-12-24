@@ -128,6 +128,16 @@ async def test_pdf_lifecycle(sessions, client, synthetic_pdf, monkeypatch):
     teacher, period = uuid4(), uuid4()
     allowed = await _offering(sessions, teacher, period, _group(), uuid4())
     foreign = await _offering(sessions, uuid4(), period, _group(), uuid4())
+    async with sessions.begin() as session:
+        session.add(
+            DisciplineOffering(
+                offering_id=allowed,
+                registry_id=(await session.get(Offering, allowed)).curriculum_unit_id,
+                part_id=uuid4(),
+                title="Курс",
+                active=True,
+            )
+        )
     actor = User(str(teacher), "synthetic", ("teacher",))
     policy = AsyncMock()
     policy.scope.return_value = frozenset({allowed})
@@ -423,10 +433,18 @@ async def test_large_access_scope(sessions, client, monkeypatch):
         await session.execute(
             text("""
             INSERT INTO education.offering (id, teacher_id, group_id, period_id, curriculum_unit_id)
-            SELECT gen_random_uuid(), gen_random_uuid(), :group, :period, gen_random_uuid()
+            SELECT gen_random_uuid(), :teacher, :group, :period, gen_random_uuid()
             FROM generate_series(1, 32769)
         """),
-            {"group": group, "period": period},
+            {"group": group, "period": period, "teacher": actor.id},
+        )
+        await session.execute(
+            text("""
+            INSERT INTO app.discipline_offering (offering_id, registry_id, part_id, title, active)
+            SELECT id, curriculum_unit_id, gen_random_uuid(), 'Курс', true
+            FROM education.offering WHERE period_id=:period AND group_id=:group
+            """),
+            {"period": period, "group": group},
         )
         ids = list(
             await session.scalars(select(Offering.id).where(Offering.group_id == group).order_by(Offering.id))
@@ -446,6 +464,13 @@ async def test_large_access_scope(sessions, client, monkeypatch):
     finally:
         async with sessions.begin() as session:
             await session.execute(text("SET LOCAL lks.tandem_capture = 'off'"))
+            await session.execute(
+                delete(DisciplineOffering).where(
+                    DisciplineOffering.offering_id.in_(
+                        select(Offering.id).where(Offering.period_id == period)
+                    )
+                )
+            )
             await session.execute(
                 delete(Offering).where(Offering.period_id == period, Offering.group_id == group)
             )
@@ -579,6 +604,23 @@ async def test_teacher_scope_after_withdrawal(sessions, client, monkeypatch):
         assert (await service.get(actor, new, group)).id == new
 
 
+async def wait_for_update(sessions, pid, request):
+    """Не завершать импорт, пока проверяемый запрос не ждёт его блокировки."""
+    while True:
+        async with sessions() as watcher:
+            blocked = await watcher.scalar(
+                text(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' "
+                    "AND :pid = ANY(pg_blocking_pids(pid)) AND query ILIKE '%FOR UPDATE%')"
+                ),
+                {"pid": pid},
+            )
+        assert not request.done()
+        if blocked:
+            return
+        await asyncio.sleep(0.02)
+
+
 @pytest.mark.parametrize(
     ("restore", "roles", "group_allowed", "expected"),
     [
@@ -623,19 +665,7 @@ async def test_basis_after_assignment_lock(
             await sync_courses(importer, source, teacher, period)
             pid = await importer.scalar(text("SELECT pg_backend_pid()"))
             request = tasks.create_task(client.put(url, json=payload))
-            while True:
-                async with sessions() as watcher:
-                    blocked = await watcher.scalar(
-                        text(
-                            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' "
-                            "AND :pid = ANY(pg_blocking_pids(pid)) AND query ILIKE '%FOR UPDATE%')"
-                        ),
-                        {"pid": pid},
-                    )
-                assert not request.done()
-                if blocked:
-                    break
-                await asyncio.sleep(0.02)
+            await wait_for_update(sessions, pid, request)
 
     response = request.result()
     assert response.status_code == expected
