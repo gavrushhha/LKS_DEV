@@ -2825,6 +2825,246 @@
         }
       }
     },
+    "/api/v1/workload": {
+      "get": {
+        "tags": [
+          "Workload"
+        ],
+        "summary": "Получить план, факт и отклонение нагрузки",
+        "description": "Получить нагрузку за учебный период с исключением повторов в итогах.",
+        "operationId": "getWorkload",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "teacher_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Teacher Id"
+            }
+          },
+          {
+            "name": "period_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Period Id"
+            }
+          },
+          {
+            "name": "offering_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Offering Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkloadResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Некорректные параметры",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Требуется аутентификация",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Недостаточно прав",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Назначения за период не найдены",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Недоступна проверка прав или согласованный снимок",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/workload/export": {
+      "get": {
+        "tags": [
+          "Workload"
+        ],
+        "summary": "Скачать учебную нагрузку в Excel",
+        "description": "Выгрузить те же показатели периода и повторно проверить право перед выдачей.",
+        "operationId": "exportWorkload",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "teacher_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Teacher Id"
+            }
+          },
+          {
+            "name": "period_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Period Id"
+            }
+          },
+          {
+            "name": "offering_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Offering Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Учебная нагрузка в формате XLSX",
+            "headers": {
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Некорректные параметры",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Требуется аутентификация",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Недостаточно прав",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Назначения за период не найдены",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Недоступна проверка прав или согласованный снимок",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/gradebook/{student_id}/semesters": {
       "get": {
         "tags": [
@@ -21821,6 +22061,233 @@
         ],
         "title": "WorkResult",
         "description": "Карточка работы."
+      },
+      "WorkloadDiscipline": {
+        "properties": {
+          "planned_hours": {
+            "type": "string",
+            "title": "Planned Hours"
+          },
+          "actual_hours": {
+            "type": "string",
+            "title": "Actual Hours"
+          },
+          "delta_hours": {
+            "type": "string",
+            "title": "Delta Hours",
+            "description": "Факт минус план в академических часах"
+          },
+          "offering_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Offering Id"
+          },
+          "curriculum_unit_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Curriculum Unit Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "planned_hours",
+          "actual_hours",
+          "delta_hours",
+          "offering_id",
+          "curriculum_unit_id"
+        ],
+        "title": "WorkloadDiscipline",
+        "description": "Часы реализации дисциплины с полным объёмом общих занятий."
+      },
+      "WorkloadHours": {
+        "properties": {
+          "planned_hours": {
+            "type": "string",
+            "title": "Planned Hours"
+          },
+          "actual_hours": {
+            "type": "string",
+            "title": "Actual Hours"
+          },
+          "delta_hours": {
+            "type": "string",
+            "title": "Delta Hours",
+            "description": "Факт минус план в академических часах"
+          }
+        },
+        "type": "object",
+        "required": [
+          "planned_hours",
+          "actual_hours",
+          "delta_hours"
+        ],
+        "title": "WorkloadHours",
+        "description": "Академические часы и отклонение факта от плана."
+      },
+      "WorkloadRate": {
+        "properties": {
+          "staff_rate": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Staff Rate"
+          },
+          "period_fraction": {
+            "type": "string",
+            "title": "Period Fraction"
+          }
+        },
+        "type": "object",
+        "required": [
+          "staff_rate",
+          "period_fraction"
+        ],
+        "title": "WorkloadRate",
+        "description": "Доля штатной ставки и доля периода по одному назначению."
+      },
+      "WorkloadResponse": {
+        "properties": {
+          "teacher_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Teacher Id"
+          },
+          "period_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Period Id"
+          },
+          "date_from": {
+            "type": "string",
+            "format": "date",
+            "title": "Date From"
+          },
+          "date_to": {
+            "type": "string",
+            "format": "date",
+            "title": "Date To"
+          },
+          "as_of": {
+            "type": "string",
+            "format": "date-time",
+            "title": "As Of"
+          },
+          "disciplines": {
+            "items": {
+              "$ref": "#/components/schemas/WorkloadDiscipline"
+            },
+            "type": "array",
+            "title": "Disciplines"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/WorkloadHours"
+          },
+          "rates": {
+            "items": {
+              "$ref": "#/components/schemas/WorkloadRate"
+            },
+            "type": "array",
+            "title": "Rates"
+          },
+          "supplements": {
+            "items": {
+              "$ref": "#/components/schemas/WorkloadSupplement"
+            },
+            "type": "array",
+            "title": "Supplements"
+          }
+        },
+        "type": "object",
+        "required": [
+          "teacher_id",
+          "period_id",
+          "date_from",
+          "date_to",
+          "as_of",
+          "disciplines",
+          "totals",
+          "rates",
+          "supplements"
+        ],
+        "title": "WorkloadResponse",
+        "description": "Нагрузка преподавателя за полный учебный период без повторного учёта потоков."
+      },
+      "WorkloadSupplement": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "compensation",
+              "incentive"
+            ],
+            "title": "Kind"
+          },
+          "date_from": {
+            "type": "string",
+            "format": "date",
+            "title": "Date From"
+          },
+          "date_to": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date To"
+          },
+          "amount_rub": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount Rub"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "unit": {
+            "type": "string",
+            "enum": [
+              "rub",
+              "base_percent",
+              "base_factor",
+              "monthly_fund_percent"
+            ],
+            "title": "Unit"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "date_from",
+          "date_to",
+          "amount_rub",
+          "value",
+          "unit"
+        ],
+        "title": "WorkloadSupplement",
+        "description": "Назначенная доплата с единицей исходного значения и суммой в рублях."
       }
     },
     "securitySchemes": {
