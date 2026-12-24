@@ -17,7 +17,7 @@ excluded_stu AS MATERIALIZED (
 )
 """.strip()
 
-_ACTIVE_EVENT_PREDICATES = """
+ACTIVE_EVENT_PREDICATES = """
       v.primary_p IS TRUE AND v.archival_p IS FALSE
       AND e.date_p >= $2::date AND e.date_p < ($3::date + 1)
       AND (v.datefrom_p IS NULL OR e.date_p >= v.datefrom_p)
@@ -122,7 +122,7 @@ def _standard_matched_events(filter_condition: str, *, order_by: str = "e.date_p
       AND __FILTER_CONDITION__
     ORDER BY __ORDER_BY__
     LIMIT $4
-    """.replace("__ACTIVE_EVENT_PREDICATES__", _ACTIVE_EVENT_PREDICATES)
+    """.replace("__ACTIVE_EVENT_PREDICATES__", ACTIVE_EVENT_PREDICATES)
         .replace("__FILTER_CONDITION__", filter_condition)
         .replace("__ORDER_BY__", order_by)
     )
@@ -223,7 +223,7 @@ matched_event_ids AS (
       AND (gr.dateto_p IS NULL OR gr.dateto_p >= (e.date_p + 1)::timestamp)
       AND (gr.exclude_date IS NULL OR gr.exclude_date > e.date_p)
 )
-""".replace("__ACTIVE_EVENT_PREDICATES__", _ACTIVE_EVENT_PREDICATES),
+""".replace("__ACTIVE_EVENT_PREDICATES__", ACTIVE_EVENT_PREDICATES),
     matched_events_sql="""
     SELECT e.id, e.date_p, b.number_p AS bellentrynumber_p, e.starttime_p, e.endtime_p,
            e.activity_p, e.place_p, e.pps_p, e.students_p, e.sysupdatedate_p,
