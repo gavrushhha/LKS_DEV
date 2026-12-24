@@ -11,10 +11,9 @@ from redis.asyncio import Redis
 from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
 
-from app.core.errors import ApiError
-from app.core.schedule_cache import SCHEDULE_CACHE_REVISION_KEY, ScheduleCache
+from app.core.schedule_cache import ScheduleCache
 from app.core.schedule_cache_keys import build_schedule_cache_key
-from app.services.bell_schedule_service import BellScheduleResult, BellScheduleService, catalog_from_intervals
+from app.services.bell_schedule_service import BellScheduleResult, BellScheduleService
 from app.services.schedule_service import ScheduleService
 from app.source.mock.schedule import GROUP_101_ID, MockScheduleSource
 
@@ -81,8 +80,10 @@ async def test_live_redis_ttl_hit_expiry_and_invalidation() -> None:
 async def test_bell_backup_is_not_overwritten_by_old_generation() -> None:
     """Сохранить новый резерв после завершения чтения старого поколения."""
     started, resume = asyncio.Event(), asyncio.Event()
-    outdated = BellScheduleResult(catalog_from_intervals([(1, "09:00", "10:30")]))
-    current = BellScheduleResult(catalog_from_intervals([(2, "10:40", "12:10")]))
+    outdated = await MockScheduleSource().fetch_bells()
+    current = await MockScheduleSource().fetch_bells()
+    current.revision = uuid4()
+    current.schedules = []
 
     async def read_old() -> BellScheduleResult:
         started.set()
@@ -102,16 +103,16 @@ async def test_bell_backup_is_not_overwritten_by_old_generation() -> None:
         pending = asyncio.create_task(old_service.read())
         try:
             await asyncio.wait_for(started.wait(), timeout=3)
-            await redis.incr(SCHEDULE_CACHE_REVISION_KEY)
+            await service.cache.invalidate(current.revision)
             assert await service.read() == current
             resume.set()
             assert await pending == outdated
 
-            await redis.delete(service._key)
-            source.fetch_bells.side_effect = ApiError(503, "schedule_source_unavailable", "Тестовый сбой")
+            await redis.delete(service.cache.key)
+            source.fetch_bells.side_effect = ConnectionError("Тестовый сбой")
             backup = await service.read()
             assert backup.is_stale and backup.schedules == current.schedules
         finally:
             resume.set()
             await asyncio.gather(pending, return_exceptions=True)
-            await redis.delete(service._key, "snapshot:" + service._key)
+            await redis.delete(service.cache.key, service.cache.backup, service.cache.revision)

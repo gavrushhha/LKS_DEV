@@ -64,7 +64,7 @@ class ScheduleList(BaseModel):
 
 
 class BellPair(BaseModel):
-    """Подтверждённые номер пары и время из загруженных занятий."""
+    """Номер пары и местное время звонков внутри одной сетки."""
 
     number: int = Field(ge=1, le=10)
     starts_at: str = Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
@@ -79,11 +79,21 @@ class BellPair(BaseModel):
 
 
 class BellSchedule(BaseModel):
-    """Набор уникальных интервалов пар из опубликованного расписания ЛКС."""
+    """Активная сетка звонков с общей подписью и парами по возрастанию номера."""
 
-    id: str
+    id: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
     name: str
     pairs: list[BellPair]
+
+    @model_validator(mode="after")
+    def validate_schedule(self) -> "BellSchedule":
+        """Проверить ID, общую подпись и отсутствие конфликтов в копиях каталога."""
+        numbers = [pair.number for pair in self.pairs]
+        if int(self.id) >= 2**63 or numbers != sorted(set(numbers)):
+            raise ValueError("Некорректный идентификатор или порядок пар")
+        if not self.name.strip() or self.name not in settings.bell_schedule_public_titles:
+            self.name = f"Сетка {self.id}"
+        return self
 
 
 class RoomBusyInterval(BaseModel):

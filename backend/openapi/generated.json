@@ -570,11 +570,47 @@
           "Schedule"
         ],
         "summary": "Звонковое расписание",
-        "description": "Уникальные интервалы пар из загруженного расписания ЛКС, без выдуманных пропущенных пар.",
+        "description": "Активные сетки по числовому ID. Для неизвестной или отключённой сетки возвращается пустой массив.",
         "operationId": "listBellSchedules",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "bell_schedule_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Положительный ID сетки в диапазоне bigint. Укажите не более одного раза.",
+              "title": "Bell Schedule Id"
+            },
+            "description": "Положительный ID сетки в диапазоне bigint. Укажите не более одного раза."
+          }
+        ],
         "responses": {
           "200": {
             "description": "Список звонковых расписаний",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BellSchedule"
+                  },
+                  "title": "Response Listbellschedules"
+                }
+              }
+            },
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -590,15 +626,14 @@
                   ]
                 }
               }
-            },
+            }
+          },
+          "400": {
+            "description": "Некорректные параметры расписания",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/BellSchedule"
-                  },
-                  "type": "array",
-                  "title": "Response Listbellschedules"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -633,12 +668,7 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        }
       }
     },
     "/api/v1/schedule/source-status": {
@@ -15810,12 +15840,13 @@
           "ends_at"
         ],
         "title": "BellPair",
-        "description": "Подтверждённые номер пары и время из загруженных занятий."
+        "description": "Номер пары и местное время звонков внутри одной сетки."
       },
       "BellSchedule": {
         "properties": {
           "id": {
             "type": "string",
+            "pattern": "^[1-9][0-9]{0,18}$",
             "title": "Id"
           },
           "name": {
@@ -15837,7 +15868,7 @@
           "pairs"
         ],
         "title": "BellSchedule",
-        "description": "Набор уникальных интервалов пар из опубликованного расписания ЛКС."
+        "description": "Активная сетка звонков с общей подписью и парами по возрастанию номера."
       },
       "BrsThreshold": {
         "properties": {

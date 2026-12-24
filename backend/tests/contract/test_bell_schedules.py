@@ -1,4 +1,4 @@
-"""Контракт времени пар Т4.4, кэш и ошибки HTTP."""
+"""Контракт сеток звонков, кэш и ошибки HTTP."""
 
 import json
 from copy import deepcopy
@@ -14,11 +14,9 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 
 from app.core.config import settings
 from app.core.deps import User, get_current_user
-from app.core.schedule_cache import SCHEDULE_CACHE_REVISION_KEY
 from app.core.schedule_deps import get_bell_schedule_service
 from app.main import app
-from app.services.bell_schedule_service import BellScheduleResult, BellScheduleService
-from app.services.schedule_circuit_breaker import ScheduleCircuitBreaker
+from app.services.bell_schedule_service import BellScheduleService
 from app.source.mock.schedule import MockScheduleSource
 from scripts.export_openapi import verify_openapi_contract
 
@@ -32,34 +30,31 @@ SPEC = yaml.safe_load(
 
 @pytest.fixture
 def bells(monkeypatch):
-    """Подключить реальные тестовые занятия и изолированный кэш."""
+    """Подключить тестовый каталог и изолированный кэш."""
     monkeypatch.setattr(settings, "app_env", "dev")
     monkeypatch.setattr(settings, "tandem_mode", "replica")
     monkeypatch.setattr(settings, "schedule_mock_enabled", True)
     source = MockScheduleSource()
     source.fetch_bells = AsyncMock(wraps=source.fetch_bells)
-    stored = {SCHEDULE_CACHE_REVISION_KEY: "0"}
+    stored = {}
     redis = Mock(spec=Redis)
-    redis.get = AsyncMock(side_effect=lambda key: stored.get(key))
+    redis.mget = AsyncMock(side_effect=lambda *keys: [stored.get(key) for key in keys])
 
-    async def write(_lua, count, key, revision_key, backup_key, revision, value, ttl, backup_ttl):
-        assert count == 3 and 0 < int(ttl) <= 60 and int(backup_ttl) >= int(ttl)
-        if stored[revision_key] == revision:
+    async def write(_lua, count, revision_key, key, backup_key, revision, value, ttl, backup_ttl):
+        assert count == 3 and 0 < int(ttl) <= 60 and int(backup_ttl) <= 48 * 3600
+        if stored.setdefault(revision_key, revision) == revision:
             stored[key] = value
-            stored[backup_key] = value
+            if int(backup_ttl) > 0:
+                stored[backup_key] = value
 
     redis.eval = AsyncMock(side_effect=write)
     service = BellScheduleService(source, redis, scope="test")
-    breaker = ScheduleCircuitBreaker()
     monkeypatch.setitem(app.dependency_overrides, get_bell_schedule_service, lambda: service)
-    monkeypatch.setattr(app.state, "schedule_breaker", breaker, raising=False)
-    monkeypatch.setattr(app.state, "schedule_source_status", None, raising=False)
-    monkeypatch.setattr(app.state, "schedule_status_repository", None, raising=False)
-    return source, redis, stored, breaker
+    return source, redis, stored, service.cache
 
 
 async def test_catalog_and_cache(client, bells):
-    """Сверить время с занятиями, убрать дубликаты и повторно прочитать без источника."""
+    """Получить несколько сеток и отфильтровать общий кэш по ID."""
     first = await client.get(URL, headers=AUTH)
     assert first.status_code == 200
     expected = [(1, "09:00", "10:30"), (2, "10:40", "12:10"), (3, "13:00", "14:30")]
@@ -69,37 +64,51 @@ async def test_catalog_and_cache(client, bells):
     assert first.headers["Cache-Control"] == "no-store"
     assert (await client.get(URL, headers=AUTH)).json() == first.json()
     bells[0].fetch_bells.assert_awaited_once()
-    bells[2][SCHEDULE_CACHE_REVISION_KEY] = "1"
-    assert (await client.get(URL, headers=AUTH)).status_code == 200
-    assert bells[0].fetch_bells.await_count == 2
+    assert first.headers["X-Data-Stale"] == "false"
+    assert [item["id"] for item in first.json()] == ["7", "12"]
+    assert (await client.get(URL + "?bell_schedule_id=12", headers=AUTH)).json() == [first.json()[1]]
+    assert (await client.get(URL + "?bell_schedule_id=0007", headers=AUTH)).json() == [first.json()[0]]
+    assert (await client.get(URL + "?bell_schedule_id=9223372036854775807", headers=AUTH)).json() == []
+    bells[0].fetch_bells.assert_awaited_once()
+
+
+@pytest.mark.parametrize("value", ["", "0", "-1", "x", "１", "7&bell_schedule_id=7", "9223372036854775808"])
+async def test_invalid_filter(client, bells, value):
+    """Отклонить неверный или повторный параметр до чтения кэша."""
+    result = await client.get(f"{URL}?bell_schedule_id={value}", headers=AUTH)
+    assert result.status_code == 400 and result.json()["code"] == "validation_error"
+    assert result.headers["content-type"] == "application/problem+json"
+    bells[1].mget.assert_not_awaited()
 
 
 async def test_redis_failure(client, bells):
     """Прочитать источник при недоступном Redis."""
-    bells[1].get.side_effect = RedisConnectionError("test")
+    bells[1].mget.side_effect = RedisConnectionError("test")
     assert (await client.get(URL, headers=AUTH)).status_code == 200
-    bells[1].eval.assert_not_awaited()
+    bells[0].fetch_bells.assert_awaited_once()
 
 
 async def test_corrupted_cache(client, bells):
     """Не отдавать повреждённое время из кэша."""
     await client.get(URL, headers=AUTH)
-    for key in list(bells[2]):
-        if key != SCHEDULE_CACHE_REVISION_KEY:
-            bells[2][key] = json.dumps({"revision": "0", "schedules": [{"id": "x"}]})
+    bells[2][bells[3].key] = json.dumps({"revision": "0", "schedules": [{"id": "x"}]})
     assert (await client.get(URL, headers=AUTH)).status_code == 200
     assert bells[0].fetch_bells.await_count == 2
 
 
 async def test_empty_published_data(client, bells):
     """Отдать пустой список при подтверждённой пустой публикации."""
-    bells[0].fetch_bells = AsyncMock(return_value=BellScheduleResult([]))
+    data = await MockScheduleSource().fetch_bells()
+    data.schedules = []
+    bells[0].fetch_bells = AsyncMock(return_value=data)
     response = await client.get(URL, headers=AUTH)
     assert response.status_code == 200 and response.json() == []
 
 
 async def test_unavailable(client, bells):
     """Не маскировать недоступность источника пустым списком."""
+    old = bells[3].key.replace("v2:", "v1:")
+    bells[2][old] = bells[2]["snapshot:" + old] = json.dumps({"schedules": [{"id": "lks-observed"}]})
     bells[0].available = False
     response = await client.get(URL, headers=AUTH)
     assert response.status_code == 503 and response.json()["code"] == "schedule_source_unavailable"
@@ -108,6 +117,7 @@ async def test_unavailable(client, bells):
 async def test_no_auth(client, bells):
     """Не раскрывать данные без токена."""
     assert (await client.get(URL)).status_code == 401
+    bells[1].mget.assert_not_awaited()
     bells[0].fetch_bells.assert_not_awaited()
 
 
@@ -122,6 +132,7 @@ async def test_unknown_role_denied(client, bells, monkeypatch):
     """Отклонить неизвестную роль до чтения источника."""
     monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: User("u", "u", ("unknown",)))
     assert (await client.get(URL, headers=AUTH)).status_code == 403
+    bells[1].mget.assert_not_awaited()
     bells[0].fetch_bells.assert_not_awaited()
 
 
@@ -129,9 +140,8 @@ async def test_stale_publication(client, bells, monkeypatch):
     """Не терять возраст снимка при кэшировании времени пар."""
     monkeypatch.setattr(settings, "tandem_mode", "snapshot")
     data = await MockScheduleSource().fetch_bells()
-    bells[0].fetch_bells = AsyncMock(
-        return_value=BellScheduleResult(data.schedules, datetime.now(UTC) - timedelta(hours=25))
-    )
+    data.data_as_of = datetime.now(UTC) - timedelta(hours=25)
+    bells[0].fetch_bells = AsyncMock(return_value=data)
     first = await client.get(URL, headers=AUTH)
     repeat = await client.get(URL, headers=AUTH)
     assert first.headers["X-Data-Stale"] == repeat.headers["X-Data-Stale"] == "true"
@@ -145,22 +155,23 @@ def test_contract():
 async def test_bell_backup_on_source_failure(client, bells):
     """Вернуть резерв с явным stale при отказе БД после истечения свежего кэша."""
     first = await client.get(URL, headers=AUTH)
-    for key in list(bells[2]):
-        if key.startswith("schedule:v1:"):
-            del bells[2][key]
+    del bells[2][bells[3].key]
     bells[0].available = False
-    response = await client.get(URL, headers=AUTH)
+    response = await client.get(URL + "?bell_schedule_id=12", headers=AUTH)
     assert response.status_code == 200
-    assert response.json() == first.json()
+    assert response.json() == [first.json()[1]]
     assert response.headers["X-Data-Stale"] == "true"
+    assert (await client.get(URL + "?bell_schedule_id=2", headers=AUTH)).json() == []
+    backup = json.loads(bells[2][bells[3].backup])
+    backup["data_as_of"] = (datetime.now(UTC) - timedelta(hours=49)).isoformat()
+    bells[2][bells[3].backup] = json.dumps(backup)
+    assert (await client.get(URL, headers=AUTH)).status_code == 503
 
 
 async def test_bell_circuit_breaker_short_circuits_to_backup(client, bells):
     """При открытом circuit breaker сразу отдавать резерв без нового ожидания источника."""
     first = await client.get(URL, headers=AUTH)
-    for key in list(bells[2]):
-        if key.startswith("schedule:v1:"):
-            del bells[2][key]
+    del bells[2][bells[3].key]
     bells[0].available = False
     # Первый сбой открывает circuit breaker и отдаёт резерв.
     second = await client.get(URL, headers=AUTH)
