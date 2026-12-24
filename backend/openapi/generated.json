@@ -11294,25 +11294,70 @@
           "Dictionaries"
         ],
         "summary": "Учебные группы",
-        "description": "Получить группы из кэша или локальной копии Т2.",
+        "description": "Искать по полному или краткому названию группы, включая архивные группы. Порядок по числовому ID.",
         "operationId": "listGroups",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "pattern": "^[^\\u0000]+$",
+              "description": "Обязательная подстрока без учёта регистра, включая кириллицу. После удаления пробелов по краям от 1 до 200 символов без NUL. Символы %, _, / и обратная косая черта ищутся буквально.",
+              "title": "Q"
+            },
+            "description": "Обязательная подстрока без учёта регистра, включая кириллицу. После удаления пробелов по краям от 1 до 200 символов без NUL. Символы %, _, / и обратная косая черта ищутся буквально."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 20,
+              "minimum": 1,
+              "description": "Максимум результатов без пагинации",
+              "default": 20,
+              "title": "Limit"
+            },
+            "description": "Максимум результатов без пагинации"
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Successful Response",
+            "description": "Совпадения в пределах limit или пустой массив",
             "content": {
               "application/json": {
                 "schema": {
+                  "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/DictionaryItem"
                   },
-                  "type": "array",
-                  "title": "Response Listgroups"
+                  "title": "Response Listgroups",
+                  "maxItems": 20
+                }
+              }
+            },
+            "headers": {
+              "X-Results-Truncated": {
+                "description": "true, если совпадений больше limit. Иначе false. Для уточнения измените q.",
+                "required": true,
+                "schema": {
+                  "type": "boolean"
                 }
               }
             }
           },
-          "401": {
-            "description": "Требуется аутентификация",
+          "400": {
+            "description": "validation_error с полем ошибки. Обязателен непустой q. Запрещены повторы q и limit, параметры after_id, cursor, offset и page.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11321,8 +11366,8 @@
               }
             }
           },
-          "503": {
-            "description": "Источник справочников недоступен или содержит некорректные данные",
+          "401": {
+            "description": "Требуется аутентификация",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11340,13 +11385,18 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Источник справочников недоступен или содержит некорректные данные",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        }
       }
     },
     "/api/v1/dictionaries/disciplines": {
@@ -11355,7 +11405,7 @@
           "Dictionaries"
         ],
         "summary": "Дисциплины",
-        "description": "Получить страницу дисциплин с поиском по коду и названию в БД Т2.",
+        "description": "Искать по названию или коду (непустой user_code, иначе number). Порядок по числовому ID.",
         "operationId": "listDisciplines",
         "security": [
           {
@@ -11366,21 +11416,16 @@
           {
             "name": "q",
             "in": "query",
-            "required": false,
+            "required": true,
             "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "maxLength": 200
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Подстрока кода или названия; нулевой символ недопустим",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "pattern": "^[^\\u0000]+$",
+              "description": "Обязательная подстрока без учёта регистра, включая кириллицу. После удаления пробелов по краям от 1 до 200 символов без NUL. Символы %, _, / и обратная косая черта ищутся буквально.",
               "title": "Q"
             },
-            "description": "Подстрока кода или названия; нулевой символ недопустим"
+            "description": "Обязательная подстрока без учёта регистра, включая кириллицу. После удаления пробелов по краям от 1 до 200 символов без NUL. Символы %, _, / и обратная косая черта ищутся буквально."
           },
           {
             "name": "limit",
@@ -11388,34 +11433,18 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "maximum": 200,
+              "maximum": 20,
               "minimum": 1,
-              "default": 50,
+              "description": "Максимум результатов без пагинации",
+              "default": 20,
               "title": "Limit"
-            }
-          },
-          {
-            "name": "after_id",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "maxLength": 19,
-                  "pattern": "^[1-9][0-9]{0,18}$"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "After Id"
-            }
+            },
+            "description": "Максимум результатов без пагинации"
           }
         ],
         "responses": {
           "200": {
-            "description": "Successful Response",
+            "description": "Совпадения в пределах limit или пустой массив",
             "content": {
               "application/json": {
                 "schema": {
@@ -11423,21 +11452,23 @@
                   "items": {
                     "$ref": "#/components/schemas/DictionaryItem"
                   },
-                  "title": "Response Listdisciplines"
+                  "title": "Response Listdisciplines",
+                  "maxItems": 20
                 }
               }
             },
             "headers": {
-              "X-Next-Cursor": {
-                "description": "ID для after_id следующей страницы; отсутствует на последней странице",
+              "X-Results-Truncated": {
+                "description": "true, если совпадений больше limit. Иначе false. Для уточнения измените q.",
+                "required": true,
                 "schema": {
-                  "type": "string"
+                  "type": "boolean"
                 }
               }
             }
           },
-          "401": {
-            "description": "Требуется аутентификация",
+          "400": {
+            "description": "validation_error с полем ошибки. Обязателен непустой q. Запрещены повторы q и limit, параметры after_id, cursor, offset и page.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11446,8 +11477,8 @@
               }
             }
           },
-          "503": {
-            "description": "Источник справочников недоступен или содержит некорректные данные",
+          "401": {
+            "description": "Требуется аутентификация",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11466,8 +11497,8 @@
               }
             }
           },
-          "400": {
-            "description": "Некорректные параметры запроса",
+          "503": {
+            "description": "Источник справочников недоступен или содержит некорректные данные",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11485,25 +11516,70 @@
           "Dictionaries"
         ],
         "summary": "Преподаватели",
-        "description": "Получить преподавателей из кэша или локальной копии Т2.",
+        "description": "Искать по ФИО без пустых частей, включая выбывших преподавателей. Порядок по числовому ID.",
         "operationId": "listTeachers",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "pattern": "^[^\\u0000]+$",
+              "description": "Обязательная подстрока без учёта регистра, включая кириллицу. После удаления пробелов по краям от 1 до 200 символов без NUL. Символы %, _, / и обратная косая черта ищутся буквально.",
+              "title": "Q"
+            },
+            "description": "Обязательная подстрока без учёта регистра, включая кириллицу. После удаления пробелов по краям от 1 до 200 символов без NUL. Символы %, _, / и обратная косая черта ищутся буквально."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 20,
+              "minimum": 1,
+              "description": "Максимум результатов без пагинации",
+              "default": 20,
+              "title": "Limit"
+            },
+            "description": "Максимум результатов без пагинации"
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Successful Response",
+            "description": "Совпадения в пределах limit или пустой массив",
             "content": {
               "application/json": {
                 "schema": {
+                  "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/DictionaryItem"
                   },
-                  "type": "array",
-                  "title": "Response Listteachers"
+                  "title": "Response Listteachers",
+                  "maxItems": 20
+                }
+              }
+            },
+            "headers": {
+              "X-Results-Truncated": {
+                "description": "true, если совпадений больше limit. Иначе false. Для уточнения измените q.",
+                "required": true,
+                "schema": {
+                  "type": "boolean"
                 }
               }
             }
           },
-          "401": {
-            "description": "Требуется аутентификация",
+          "400": {
+            "description": "validation_error с полем ошибки. Обязателен непустой q. Запрещены повторы q и limit, параметры after_id, cursor, offset и page.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11512,8 +11588,8 @@
               }
             }
           },
-          "503": {
-            "description": "Источник справочников недоступен или содержит некорректные данные",
+          "401": {
+            "description": "Требуется аутентификация",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11531,13 +11607,18 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Источник справочников недоступен или содержит некорректные данные",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        }
       }
     },
     "/api/v1/dictionaries/rooms": {
@@ -11546,25 +11627,70 @@
           "Dictionaries"
         ],
         "summary": "Аудитории",
-        "description": "Получить аудитории из кэша или локальной копии Т2.",
+        "description": "Искать по названию или номеру аудитории. Порядок по числовому ID.",
         "operationId": "listRooms",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "pattern": "^[^\\u0000]+$",
+              "description": "Обязательная подстрока без учёта регистра, включая кириллицу. После удаления пробелов по краям от 1 до 200 символов без NUL. Символы %, _, / и обратная косая черта ищутся буквально.",
+              "title": "Q"
+            },
+            "description": "Обязательная подстрока без учёта регистра, включая кириллицу. После удаления пробелов по краям от 1 до 200 символов без NUL. Символы %, _, / и обратная косая черта ищутся буквально."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 20,
+              "minimum": 1,
+              "description": "Максимум результатов без пагинации",
+              "default": 20,
+              "title": "Limit"
+            },
+            "description": "Максимум результатов без пагинации"
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Successful Response",
+            "description": "Совпадения в пределах limit или пустой массив",
             "content": {
               "application/json": {
                 "schema": {
+                  "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/DictionaryItem"
                   },
-                  "type": "array",
-                  "title": "Response Listrooms"
+                  "title": "Response Listrooms",
+                  "maxItems": 20
+                }
+              }
+            },
+            "headers": {
+              "X-Results-Truncated": {
+                "description": "true, если совпадений больше limit. Иначе false. Для уточнения измените q.",
+                "required": true,
+                "schema": {
+                  "type": "boolean"
                 }
               }
             }
           },
-          "401": {
-            "description": "Требуется аутентификация",
+          "400": {
+            "description": "validation_error с полем ошибки. Обязателен непустой q. Запрещены повторы q и limit, параметры after_id, cursor, offset и page.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11573,8 +11699,8 @@
               }
             }
           },
-          "503": {
-            "description": "Источник справочников недоступен или содержит некорректные данные",
+          "401": {
+            "description": "Требуется аутентификация",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11592,13 +11718,18 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Источник справочников недоступен или содержит некорректные данные",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        }
       }
     },
     "/api/v1/dictionaries/grading-scales": {
@@ -11607,25 +11738,70 @@
           "Dictionaries"
         ],
         "summary": "Шкалы оценивания",
-        "description": "Получить шкалы с явным null для незаполненных необязательных полей.",
+        "description": "Искать по названию неархивного шаблона шкалы. Порядок по названию, затем ID.",
         "operationId": "listGradingScales",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "pattern": "^[^\\u0000]+$",
+              "description": "Обязательная подстрока без учёта регистра, включая кириллицу. После удаления пробелов по краям от 1 до 200 символов без NUL. Символы %, _, / и обратная косая черта ищутся буквально.",
+              "title": "Q"
+            },
+            "description": "Обязательная подстрока без учёта регистра, включая кириллицу. После удаления пробелов по краям от 1 до 200 символов без NUL. Символы %, _, / и обратная косая черта ищутся буквально."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 20,
+              "minimum": 1,
+              "description": "Максимум результатов без пагинации",
+              "default": 20,
+              "title": "Limit"
+            },
+            "description": "Максимум результатов без пагинации"
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Successful Response",
+            "description": "Совпадения в пределах limit или пустой массив",
             "content": {
               "application/json": {
                 "schema": {
+                  "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/GradingScale"
                   },
-                  "type": "array",
-                  "title": "Response Listgradingscales"
+                  "title": "Response Listgradingscales",
+                  "maxItems": 20
+                }
+              }
+            },
+            "headers": {
+              "X-Results-Truncated": {
+                "description": "true, если совпадений больше limit. Иначе false. Для уточнения измените q.",
+                "required": true,
+                "schema": {
+                  "type": "boolean"
                 }
               }
             }
           },
-          "401": {
-            "description": "Требуется аутентификация",
+          "400": {
+            "description": "validation_error с полем ошибки. Обязателен непустой q. Запрещены повторы q и limit, параметры after_id, cursor, offset и page.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11634,8 +11810,8 @@
               }
             }
           },
-          "503": {
-            "description": "Источник справочников недоступен или содержит некорректные данные",
+          "401": {
+            "description": "Требуется аутентификация",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11653,13 +11829,18 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Источник справочников недоступен или содержит некорректные данные",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        }
       }
     },
     "/api/v1/grading-scales": {

@@ -2,14 +2,14 @@
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 
 from app.core.deps import require_roles
 from app.core.dictionary_deps import DictionaryServiceDep
 from app.core.discipline_deps import DisciplineServiceDep
-from app.core.errors import PROBLEM_CONTENT_TYPE
+from app.core.errors import ApiError, problem_docs
 from app.core.grading_scale_deps import GradingScaleServiceDep
-from app.schemas.dictionaries import DictionaryItem, GradingScale
+from app.schemas.dictionaries import DictionaryItem, DictionaryResult, DictionarySearch, GradingScale
 
 router = APIRouter(
     prefix="/dictionaries",
@@ -17,25 +17,50 @@ router = APIRouter(
     dependencies=[Depends(require_roles("student", "teacher", "methodist", "curator", "admin"))],
 )
 _DICTIONARY_RESPONSES: dict[int | str, dict[str, Any]] = {
-    401: {
-        "description": "Требуется аутентификация",
-        "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
+    200: {
+        "description": "Совпадения в пределах limit или пустой массив",
+        "headers": {
+            "X-Results-Truncated": {
+                "description": "true, если совпадений больше limit. Иначе false. Для уточнения измените q.",
+                "required": True,
+                "schema": {"type": "boolean"},
+            }
+        },
+        "content": {"application/json": {"schema": {"maxItems": 20}}},
     },
-    503: {
-        "description": "Источник справочников недоступен или содержит некорректные данные",
-        "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
-    },
-    403: {
-        "description": "Недостаточно прав для чтения справочников",
-        "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
-    },
+    **problem_docs(
+        {
+            400: (
+                "validation_error с полем ошибки. Обязателен непустой q. "
+                "Запрещены повторы q и limit, параметры after_id, cursor, offset и page."
+            ),
+            401: "Требуется аутентификация",
+            403: "Недостаточно прав для чтения справочников",
+            503: "Источник справочников недоступен или содержит некорректные данные",
+        }
+    ),
 }
-_DISCIPLINE_BAD_REQUEST: dict[int | str, dict[str, Any]] = {
-    400: {
-        "description": "Некорректные параметры запроса",
-        "content": {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}},
-    },
-}
+
+
+async def _search(request: Request, search: Annotated[DictionarySearch, Query()]) -> DictionarySearch:
+    params = request.query_params
+    for field in ("q", "limit", "after_id", "cursor", "offset", "page"):
+        if field in params and (field not in ("q", "limit") or len(params.getlist(field)) > 1):
+            raise ApiError(
+                400,
+                "validation_error",
+                "Ошибка валидации",
+                errors=[{"field": f"query.{field}", "message": "Пагинация и повторы параметров запрещены"}],
+            )
+    return search
+
+
+SearchDep = Annotated[DictionarySearch, Depends(_search)]
+
+
+def _results[T](response: Response, result: DictionaryResult[T]) -> list[T]:
+    response.headers["X-Results-Truncated"] = "true" if result.truncated else "false"
+    return result.items
 
 
 @router.get(
@@ -45,9 +70,11 @@ _DISCIPLINE_BAD_REQUEST: dict[int | str, dict[str, Any]] = {
     response_model_exclude_none=True,
     responses=_DICTIONARY_RESPONSES,
 )
-async def list_groups(service: DictionaryServiceDep) -> list[DictionaryItem]:
-    """Получить группы из кэша или локальной копии Т2."""
-    return await service.list_items("groups")
+async def list_groups(
+    response: Response, search: SearchDep, service: DictionaryServiceDep
+) -> list[DictionaryItem]:
+    """Искать по полному или краткому названию группы, включая архивные группы. Порядок по числовому ID."""
+    return _results(response, await service.list_items("groups", search))
 
 
 @router.get(
@@ -55,34 +82,13 @@ async def list_groups(service: DictionaryServiceDep) -> list[DictionaryItem]:
     summary="Дисциплины",
     operation_id="listDisciplines",
     response_model_exclude_none=True,
-    responses={
-        **_DICTIONARY_RESPONSES,
-        **_DISCIPLINE_BAD_REQUEST,
-        200: {
-            "headers": {
-                "X-Next-Cursor": {
-                    "description": "ID для after_id следующей страницы; отсутствует на последней странице",
-                    "schema": {"type": "string"},
-                }
-            }
-        },
-    },
+    responses=_DICTIONARY_RESPONSES,
 )
 async def list_disciplines(
-    response: Response,
-    service: DisciplineServiceDep,
-    q: Annotated[
-        str | None,
-        Query(max_length=200, description="Подстрока кода или названия; нулевой символ недопустим"),
-    ] = None,
-    limit: Annotated[int, Query(ge=1, le=200)] = 50,
-    after_id: Annotated[str | None, Query(pattern=r"^[1-9][0-9]{0,18}$", max_length=19)] = None,
+    response: Response, search: SearchDep, service: DisciplineServiceDep
 ) -> list[DictionaryItem]:
-    """Получить страницу дисциплин с поиском по коду и названию в БД Т2."""
-    result = await service.list_items(q, limit=limit, after_id=after_id)
-    if result.next_cursor is not None:
-        response.headers["X-Next-Cursor"] = result.next_cursor
-    return result.items
+    """Искать по названию или коду (непустой user_code, иначе number). Порядок по числовому ID."""
+    return _results(response, await service.list_items(search))
 
 
 @router.get(
@@ -92,9 +98,11 @@ async def list_disciplines(
     response_model_exclude_none=True,
     responses=_DICTIONARY_RESPONSES,
 )
-async def list_teachers(service: DictionaryServiceDep) -> list[DictionaryItem]:
-    """Получить преподавателей из кэша или локальной копии Т2."""
-    return await service.list_items("teachers")
+async def list_teachers(
+    response: Response, search: SearchDep, service: DictionaryServiceDep
+) -> list[DictionaryItem]:
+    """Искать по ФИО без пустых частей, включая выбывших преподавателей. Порядок по числовому ID."""
+    return _results(response, await service.list_items("teachers", search))
 
 
 @router.get(
@@ -104,9 +112,11 @@ async def list_teachers(service: DictionaryServiceDep) -> list[DictionaryItem]:
     response_model_exclude_none=True,
     responses=_DICTIONARY_RESPONSES,
 )
-async def list_rooms(service: DictionaryServiceDep) -> list[DictionaryItem]:
-    """Получить аудитории из кэша или локальной копии Т2."""
-    return await service.list_items("rooms")
+async def list_rooms(
+    response: Response, search: SearchDep, service: DictionaryServiceDep
+) -> list[DictionaryItem]:
+    """Искать по названию или номеру аудитории. Порядок по числовому ID."""
+    return _results(response, await service.list_items("rooms", search))
 
 
 @router.get(
@@ -115,6 +125,8 @@ async def list_rooms(service: DictionaryServiceDep) -> list[DictionaryItem]:
     operation_id="listGradingScales",
     responses=_DICTIONARY_RESPONSES,
 )
-async def list_grading_scales(service: GradingScaleServiceDep) -> list[GradingScale]:
-    """Получить шкалы с явным null для незаполненных необязательных полей."""
-    return await service.list_scales()
+async def list_grading_scales(
+    response: Response, search: SearchDep, service: GradingScaleServiceDep
+) -> list[GradingScale]:
+    """Искать по названию неархивного шаблона шкалы. Порядок по названию, затем ID."""
+    return _results(response, await service.list_scales(search))

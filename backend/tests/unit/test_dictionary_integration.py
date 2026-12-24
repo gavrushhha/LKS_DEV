@@ -19,7 +19,7 @@ from app.core.errors import ApiError
 from app.core.lks_db import get_lks_session
 from app.main import app, lifespan
 from app.repositories.dictionary_repository import DictionaryRepository
-from app.schemas.dictionaries import DictionaryItem
+from app.schemas.dictionaries import DictionaryItem, DictionaryResult, DictionarySearch
 from app.services.dictionary_service import DictionaryService
 
 BACKEND = Path(__file__).resolve().parents[2]
@@ -48,7 +48,9 @@ async def test_database_failure_is_problem_json(client, monkeypatch, kind):
     cache.write = AsyncMock()
     service = DictionaryService(DictionaryRepository(source), cache, 60)
     monkeypatch.setitem(app.dependency_overrides, get_dictionary_service, lambda: service)
-    response = await client.get(f"/api/v1/dictionaries/{kind}", headers={"Authorization": "Bearer test"})
+    response = await client.get(
+        f"/api/v1/dictionaries/{kind}", params={"q": "ИОП"}, headers={"Authorization": "Bearer test"}
+    )
     assert response.status_code == 503
     assert response.json()["code"] == "schedule_source_unavailable"
     assert response.json()["trace_id"]
@@ -58,12 +60,14 @@ async def test_database_failure_is_problem_json(client, monkeypatch, kind):
 async def test_old_mock_cache_is_ignored():
     source = Mock()
     item = DictionaryItem(id="1806179651563067007", name="ИОП-ИТ-24/1", source_system="tandem")
-    source.fetch = AsyncMock(return_value=[item])
+    source.fetch = AsyncMock(return_value=DictionaryResult(items=[item], truncated=False))
     cache = Mock()
     cache.read = AsyncMock(side_effect=lambda key: "old mock" if key == "dictionaries:groups" else None)
     cache.write = AsyncMock()
-    result = await DictionaryService(DictionaryRepository(source), cache, 60).list_items("groups")
-    assert result == [item]
+    result = await DictionaryService(DictionaryRepository(source), cache, 60).list_items(
+        "groups", DictionarySearch(q="ИОП")
+    )
+    assert result.items == [item]
     source.fetch.assert_awaited_once()
     assert cache.read.await_args.args[0] != "dictionaries:groups"
 
@@ -71,12 +75,16 @@ async def test_old_mock_cache_is_ignored():
 async def test_wrong_source_in_new_cache_is_replaced():
     item = DictionaryItem(id="1", name="ИОП-ИТ-24/1", source_system="tandem")
     source = Mock()
-    source.fetch = AsyncMock(return_value=[item])
+    source.fetch = AsyncMock(return_value=DictionaryResult(items=[item], truncated=False))
     cache = Mock()
-    cache.read = AsyncMock(return_value=json.dumps([{"id": "1", "name": "mock", "source_system": "mock"}]))
+    cache.read = AsyncMock(
+        return_value=json.dumps(
+            {"items": [{"id": "1", "name": "mock", "source_system": "mock"}], "truncated": False}
+        )
+    )
     cache.write = AsyncMock()
     service = DictionaryService(DictionaryRepository(source), cache, 60, source_system="tandem")
-    assert await service.list_items("groups") == [item]
+    assert (await service.list_items("groups", DictionarySearch(q="ИОП"))).items == [item]
     source.fetch.assert_awaited_once()
     cache.write.assert_awaited_once()
 

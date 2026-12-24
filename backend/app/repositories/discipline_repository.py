@@ -1,4 +1,4 @@
-"""Постраничный поиск дисциплин в локальной копии Т2."""
+"""Поиск дисциплин в локальной копии."""
 
 import asyncio
 
@@ -9,8 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import ApiError
 from app.core.logging import get_logger
 from app.models.schedule_dictionary import DICTIONARY_CODE_WHITESPACE, ScheduleDiscipline
-from app.repositories.dictionary_read import read_dictionary_page
-from app.schemas.dictionaries import DictionaryItem, DictionaryPage
+from app.repositories.dictionary_read import read_dictionary_records
+from app.schemas.dictionaries import DictionaryItem, DictionaryResult, DictionarySearch
 
 logger = get_logger(__name__)
 
@@ -24,22 +24,20 @@ def _code(record: ScheduleDiscipline) -> str | None:
 
 
 class DisciplineRepository:
-    """Поиск по коду и названию в SQL с ограничением размера страницы."""
+    """Поиск по коду и названию в SQL с ограничением выдачи."""
 
     def __init__(self, session: AsyncSession, *, timeout_seconds: float = 10.0) -> None:
         """Принять read-only сессию общего пула Т2 и таймаут чтения."""
         self._session = session
         self._timeout_seconds = timeout_seconds
 
-    async def page(self, query: str, *, after_id: str | None, limit: int) -> DictionaryPage:
-        """Получить только подходящие записи текущей страницы из БД."""
+    async def search(self, search: DictionarySearch) -> DictionaryResult[DictionaryItem]:
+        """Получить совпадения по названию и отображаемому коду."""
         try:
             async with asyncio.timeout(self._timeout_seconds):
-                records, cursor = await read_dictionary_page(
-                    self._session, "discipline", after_id=after_id, limit=limit, query=query or None
-                )
+                records = await read_dictionary_records(self._session, "discipline", search)
                 items = []
-                for record in records:
+                for record in records[: search.limit]:
                     if (
                         not isinstance(record, ScheduleDiscipline)
                         or not record.title
@@ -54,7 +52,7 @@ class DisciplineRepository:
                             source_system="tandem",
                         )
                     )
-                return DictionaryPage(items=items, next_cursor=cursor)
+                return DictionaryResult(items=items, truncated=len(records) > search.limit)
         except (SQLAlchemyError, OSError, TimeoutError) as exc:
             logger.warning("discipline_source_unavailable", error_type=type(exc).__name__)
             raise ApiError(503, "schedule_source_unavailable", "Источник дисциплин недоступен") from exc

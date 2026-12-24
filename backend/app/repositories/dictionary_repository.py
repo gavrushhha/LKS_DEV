@@ -7,16 +7,16 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.errors import ApiError
 from app.core.logging import get_logger
-from app.schemas.dictionaries import DictionaryItem, DictionaryKind
+from app.schemas.dictionaries import DictionaryItem, DictionaryKind, DictionaryResult, DictionarySearch
 
 logger = get_logger(__name__)
 
 
 class DictionarySource(Protocol):
-    """Контракт источника полного справочника."""
+    """Контракт источника поиска по справочнику."""
 
-    async def fetch(self, kind: DictionaryKind) -> list[DictionaryItem]:
-        """Прочитать и преобразовать все записи справочника."""
+    async def fetch(self, kind: DictionaryKind, search: DictionarySearch) -> DictionaryResult[DictionaryItem]:
+        """Прочитать и преобразовать совпадения."""
         ...
 
 
@@ -27,10 +27,12 @@ class DictionaryRepository:
         """Принять готовый источник через зависимости приложения."""
         self._source = source
 
-    async def list_items(self, kind: DictionaryKind) -> list[DictionaryItem]:
-        """Получить полный список из выбранного источника и преобразовать ошибки БД/данных."""
+    async def list_items(
+        self, kind: DictionaryKind, search: DictionarySearch
+    ) -> DictionaryResult[DictionaryItem]:
+        """Получить результаты поиска из выбранного источника и преобразовать ошибки БД/данных."""
         try:
-            return await self._source.fetch(kind)
+            return await self._source.fetch(kind, search)
         except (SQLAlchemyError, OSError, TimeoutError) as exc:
             logger.warning("dictionary_source_unavailable", dictionary=kind, error_type=type(exc).__name__)
             raise ApiError(503, "schedule_source_unavailable", "Источник справочников недоступен") from exc

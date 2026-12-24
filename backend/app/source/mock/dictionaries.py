@@ -2,7 +2,7 @@
 
 from pydantic import TypeAdapter
 
-from app.schemas.dictionaries import DictionaryItem, DictionaryKind
+from app.schemas.dictionaries import DictionaryItem, DictionaryKind, DictionaryResult, DictionarySearch
 
 _ITEMS: dict[DictionaryKind, list[dict[str, object]]] = {
     "groups": [
@@ -45,7 +45,9 @@ _ITEMS: dict[DictionaryKind, list[dict[str, object]]] = {
 class MockDictionarySource:
     """Источник фиксированных данных для разработки Т5.1."""
 
-    async def fetch(self, kind: DictionaryKind) -> list[DictionaryItem]:
+    async def fetch(self, kind: DictionaryKind, search: DictionarySearch) -> DictionaryResult[DictionaryItem]:
         """Вернуть проверенные записи выбранного справочника."""
         # При каждом чтении создаются новые модели: ответы не меняют исходную заглушку.
-        return TypeAdapter(list[DictionaryItem]).validate_python(_ITEMS[kind])
+        records = TypeAdapter(list[DictionaryItem]).validate_python(_ITEMS[kind])
+        matches = [item for item in records if search.q.lower() in item.name.lower()]
+        return DictionaryResult(items=matches[: search.limit], truncated=len(matches) > search.limit)

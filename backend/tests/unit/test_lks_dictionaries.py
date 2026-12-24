@@ -13,6 +13,7 @@ from app.core.errors import ApiError
 from app.models.schedule_dictionary import ScheduleGroup, ScheduleRoom, ScheduleTeacher
 from app.repositories.dictionary_repository import DictionaryRepository
 from app.repositories.lks_dictionaries import LksDictionarySource
+from app.schemas.dictionaries import DictionarySearch
 
 
 @pytest.fixture
@@ -36,14 +37,17 @@ def database():
     engine.dispose()
 
 
-async def test_complete_dictionary_is_read_in_single_query(database):
+async def test_dictionary_is_bounded_in_single_query(database):
     db, sessions = database
     db.add_all(ScheduleGroup(source_id=str(i), title=f"Группа {i}") for i in range(1, 406))
     db.commit()
-    result = await DictionaryRepository(LksDictionarySource(sessions)).list_items("groups")
-    assert [item.id for item in result] == [str(i) for i in range(1, 406)]
-    assert all(item.source_system == "tandem" for item in result)
-    assert all(item.code is None for item in result)
+    result = await DictionaryRepository(LksDictionarySource(sessions)).list_items(
+        "groups", DictionarySearch(q="Группа")
+    )
+    assert [item.id for item in result.items] == [str(i) for i in range(1, 21)]
+    assert result.truncated
+    assert all(item.source_system == "tandem" for item in result.items)
+    assert all(item.code is None for item in result.items)
     sessions.assert_called_once()
 
 
@@ -54,8 +58,8 @@ async def test_complete_dictionary_is_read_in_single_query(database):
         ("groups", ScheduleGroup(source_id="2", title=" ", short_title="ИОП-ИТ-24/2"), "ИОП-ИТ-24/2"),
         (
             "teachers",
-            ScheduleTeacher(source_id="3", last_name=" Иванова ", first_name="Анна"),
-            "Иванова Анна",
+            ScheduleTeacher(source_id="3", last_name=" Преподаватель ", first_name="Первый"),
+            "Преподаватель Первый",
         ),
         ("rooms", ScheduleRoom(source_id="4", title="Аудитория 101", number="101"), "Аудитория 101"),
         ("rooms", ScheduleRoom(source_id="5", title=None, number="102"), "102"),
@@ -65,16 +69,21 @@ async def test_fields_and_ids_come_from_t2(database, kind, record, name):
     db, sessions = database
     db.add(record)
     db.commit()
-    result = await DictionaryRepository(LksDictionarySource(sessions)).list_items(kind)
-    assert len(result) == 1
-    assert result[0].id == record.source_id
-    assert result[0].name == name
+    result = await DictionaryRepository(LksDictionarySource(sessions)).list_items(
+        kind, DictionarySearch(q=name)
+    )
+    assert len(result.items) == 1
+    assert result.items[0].id == record.source_id
+    assert result.items[0].name == name
 
 
 @pytest.mark.parametrize("kind", ["groups", "teachers", "rooms"])
 async def test_empty_dictionary_is_successful(database, kind):
     _, sessions = database
-    assert await DictionaryRepository(LksDictionarySource(sessions)).list_items(kind) == []
+    result = await DictionaryRepository(LksDictionarySource(sessions)).list_items(
+        kind, DictionarySearch(q="X")
+    )
+    assert result.items == [] and not result.truncated
 
 
 @pytest.mark.parametrize(
@@ -85,12 +94,13 @@ async def test_empty_dictionary_is_successful(database, kind):
         (ScheduleRoom(source_id="3"), "rooms"),
     ],
 )
-async def test_missing_name_is_not_replaced_by_invented_data(database, record, kind):
-    db, sessions = database
-    db.add(record)
-    db.commit()
+async def test_missing_name_is_not_replaced_by_invented_data(database, record, kind, monkeypatch):
+    _, sessions = database
+    monkeypatch.setattr(
+        "app.repositories.lks_dictionaries.read_dictionary_records", AsyncMock(return_value=[record])
+    )
     with pytest.raises(ApiError) as exc:
-        await DictionaryRepository(LksDictionarySource(sessions)).list_items(kind)
+        await DictionaryRepository(LksDictionarySource(sessions)).list_items(kind, DictionarySearch(q="X"))
     assert exc.value.status_code == 503
     assert exc.value.code == "schedule_source_unavailable"
 
@@ -100,7 +110,9 @@ async def test_database_error_returns_schedule_source_unavailable(database, monk
     reader = AsyncMock(side_effect=OperationalError("read", {}, Exception("test")))
     monkeypatch.setattr("app.repositories.lks_dictionaries.read_dictionary_records", reader)
     with pytest.raises(ApiError) as exc:
-        await DictionaryRepository(LksDictionarySource(sessions)).list_items("groups")
+        await DictionaryRepository(LksDictionarySource(sessions)).list_items(
+            "groups", DictionarySearch(q="Группа")
+        )
     assert exc.value.status_code == 503
     assert exc.value.code == "schedule_source_unavailable"
     reader.assert_awaited_once()
@@ -116,7 +128,9 @@ async def test_duplicate_ids_are_rejected(database, monkeypatch):
     )
     monkeypatch.setattr("app.repositories.lks_dictionaries.read_dictionary_records", reader)
     with pytest.raises(ApiError) as exc:
-        await DictionaryRepository(LksDictionarySource(sessions)).list_items("groups")
+        await DictionaryRepository(LksDictionarySource(sessions)).list_items(
+            "groups", DictionarySearch(q="Группа")
+        )
     assert exc.value.status_code == 503
     assert exc.value.code == "schedule_source_unavailable"
 
@@ -126,19 +140,9 @@ async def test_wrong_dictionary_record_is_not_returned(database, monkeypatch):
     reader = AsyncMock(return_value=[ScheduleTeacher(source_id="1", last_name="Тест")])
     monkeypatch.setattr("app.repositories.lks_dictionaries.read_dictionary_records", reader)
     with pytest.raises(ApiError) as exc:
-        await DictionaryRepository(LksDictionarySource(sessions)).list_items("groups")
-    assert exc.value.status_code == 503
-    assert exc.value.code == "schedule_source_unavailable"
-
-
-async def test_dictionary_size_limit_never_returns_truncated_success(database):
-    db, sessions = database
-    db.add_all(
-        [ScheduleGroup(source_id="1", title="ИОП-ИТ-24/1"), ScheduleGroup(source_id="2", title="ИОП-ИТ-24/2")]
-    )
-    db.commit()
-    with pytest.raises(ApiError) as exc:
-        await DictionaryRepository(LksDictionarySource(sessions, max_records=1)).list_items("groups")
+        await DictionaryRepository(LksDictionarySource(sessions)).list_items(
+            "groups", DictionarySearch(q="Группа")
+        )
     assert exc.value.status_code == 503
     assert exc.value.code == "schedule_source_unavailable"
 
@@ -151,6 +155,8 @@ async def test_slow_database_returns_controlled_timeout(database, monkeypatch):
 
     monkeypatch.setattr("app.repositories.lks_dictionaries.read_dictionary_records", slow_read)
     with pytest.raises(ApiError) as exc:
-        await DictionaryRepository(LksDictionarySource(sessions, timeout_seconds=0.01)).list_items("groups")
+        await DictionaryRepository(LksDictionarySource(sessions, timeout_seconds=0.01)).list_items(
+            "groups", DictionarySearch(q="Группа")
+        )
     assert exc.value.status_code == 503
     assert exc.value.code == "schedule_source_unavailable"

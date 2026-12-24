@@ -23,7 +23,7 @@ BACKEND = Path(__file__).resolve().parents[2]
 
 
 async def test_disciplines_postgres_without_redis(monkeypatch):
-    """Проверить реальный SQL, коды Т2 и полную пагинацию на отдельной тестовой БД."""
+    """Проверить реальный SQL, коды Т2 и ограничение выдачи на отдельной тестовой БД."""
     dsn = os.environ.get("LKS_T52_TEST_DSN", "")
     if not dsn:
         pytest.skip("Укажите отдельную LKS_T52_TEST_DSN")
@@ -60,10 +60,12 @@ async def test_disciplines_postgres_without_redis(monkeypatch):
             async with app.state.dictionary_sessions() as session:
                 assert await session.scalar(text("SHOW transaction_read_only")) == "on"
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-                first = await client.get("/api/v1/dictionaries/disciplines", headers=headers)
+                first = await client.get(
+                    "/api/v1/dictionaries/disciplines", params={"q": "дисциплина"}, headers=headers
+                )
                 assert first.status_code == 200
-                assert len(first.json()) == 50
-                assert first.headers["X-Next-Cursor"] == "50"
+                assert len(first.json()) == 20
+                assert first.headers["X-Results-Truncated"] == "true"
                 assert first.json()[0]["code"] == "1"
                 assert all(row["source_system"] == "tandem" for row in first.json())
                 invalid = await client.get(
@@ -105,41 +107,14 @@ async def test_disciplines_postgres_without_redis(monkeypatch):
                 for response, expected in zip(parallel, ("9876", "10001", "10001") * 2, strict=True):
                     assert response.status_code == 200
                     assert [row["id"] for row in response.json()] == [expected]
-                ids = []
-                cursor = None
-                while True:
-                    params = {"limit": "200"}
-                    if cursor is not None:
-                        params["after_id"] = cursor
-                    page = await client.get(
-                        "/api/v1/dictionaries/disciplines", params=params, headers=headers
-                    )
-                    assert page.status_code == 200
-                    assert len(page.json()) <= 200
-                    ids.extend(row["id"] for row in page.json())
-                    cursor = page.headers.get("X-Next-Cursor")
-                    if cursor is None:
-                        break
-                assert ids == [str(i) for i in range(1, 10_004)]
-
-                # Многостраничная пагинация с непустым q на PostgreSQL.
-                filtered_ids = []
-                filtered_cursor = None
-                while True:
-                    filtered_params = {"q": "Дисциплина 1", "limit": "200"}
-                    if filtered_cursor is not None:
-                        filtered_params["after_id"] = filtered_cursor
-                    filtered_page = await client.get(
-                        "/api/v1/dictionaries/disciplines", params=filtered_params, headers=headers
-                    )
-                    assert filtered_page.status_code == 200
-                    filtered_ids.extend(row["id"] for row in filtered_page.json())
-                    filtered_cursor = filtered_page.headers.get("X-Next-Cursor")
-                    if filtered_cursor is None:
-                        break
-                assert filtered_ids == [
-                    str(i) for i in range(1, 10_001) if f"Дисциплина {i}".startswith("Дисциплина 1")
-                ]
+                assert [row["id"] for row in first.json()] == [str(i) for i in range(1, 21)]
+                assert "X-Next-Cursor" not in first.headers
+                rejected = await client.get(
+                    "/api/v1/dictionaries/disciplines",
+                    params={"q": "Дисциплина", "after_id": "20"},
+                    headers=headers,
+                )
+                assert rejected.status_code == 400
 
                 # Настоящая блокировка SQL: проверить таймаут, отмену и повторное использование пула.
                 async with engine.begin() as blocker:
@@ -148,17 +123,23 @@ async def test_disciplines_postgres_without_redis(monkeypatch):
                     )
                     with monkeypatch.context() as patch:
                         patch.setattr(settings, "dictionary_source_timeout_seconds", 0.05)
-                        stalled = await client.get("/api/v1/dictionaries/disciplines", headers=headers)
+                        stalled = await client.get(
+                            "/api/v1/dictionaries/disciplines", params={"q": "дисциплина"}, headers=headers
+                        )
                     assert stalled.status_code == 503
                     assert stalled.json()["code"] == "schedule_source_unavailable"
-                recovered = await client.get("/api/v1/dictionaries/disciplines", headers=headers)
-                assert recovered.status_code == 200 and len(recovered.json()) == 50
+                recovered = await client.get(
+                    "/api/v1/dictionaries/disciplines", params={"q": "дисциплина"}, headers=headers
+                )
+                assert recovered.status_code == 200 and len(recovered.json()) == 20
 
                 unavailable = create_async_engine(url.set(port=1), connect_args={"timeout": 0.25})
                 original_sessions = app.state.dictionary_sessions
                 try:
                     app.state.dictionary_sessions = async_sessionmaker(unavailable)
-                    refused = await client.get("/api/v1/dictionaries/disciplines", headers=headers)
+                    refused = await client.get(
+                        "/api/v1/dictionaries/disciplines", params={"q": "дисциплина"}, headers=headers
+                    )
                     assert refused.status_code == 503
                     assert refused.json()["code"] == "schedule_source_unavailable"
                     assert refused.headers["content-type"] == "application/problem+json"
@@ -172,14 +153,18 @@ async def test_disciplines_postgres_without_redis(monkeypatch):
                         schema_translate_map={"education": "missing_t52_audit"}
                     )
                     app.state.dictionary_sessions = async_sessionmaker(missing)
-                    absent = await client.get("/api/v1/dictionaries/disciplines", headers=headers)
+                    absent = await client.get(
+                        "/api/v1/dictionaries/disciplines", params={"q": "дисциплина"}, headers=headers
+                    )
                 finally:
                     app.state.dictionary_sessions = original_sessions
                 assert absent.status_code == 503
                 assert absent.json()["code"] == "schedule_source_unavailable"
                 assert "missing_t52_audit" not in absent.text
-                recovered = await client.get("/api/v1/dictionaries/disciplines", headers=headers)
-                assert recovered.status_code == 200 and len(recovered.json()) == 50
+                recovered = await client.get(
+                    "/api/v1/dictionaries/disciplines", params={"q": "дисциплина"}, headers=headers
+                )
+                assert recovered.status_code == 200 and len(recovered.json()) == 20
     finally:
         async with sessions.begin() as session:
             await session.execute(delete(ScheduleDiscipline))

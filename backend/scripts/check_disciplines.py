@@ -1,4 +1,4 @@
-"""Проверка настоящих дисциплин Т2 и p95 обработки GET-запросов без записи в БД."""
+"""Проверка поиска дисциплин и p95 обработки GET-запросов без записи в БД."""
 
 import argparse
 import asyncio
@@ -12,11 +12,14 @@ from uuid import uuid4
 
 from httpx import ASGITransport, AsyncClient, Response
 from pydantic import TypeAdapter, ValidationError
+from sqlalchemy import BigInteger, cast, select
 
 from app.core.config import settings
 from app.core.logging import configure_logging
 from app.main import app
-from app.schemas.dictionaries import DictionaryItem
+from app.models.schedule_dictionary import ScheduleDiscipline
+from app.repositories.dictionary_read import discipline_code
+from app.schemas.dictionaries import DictionaryItem, DictionarySearch
 
 _ITEMS = TypeAdapter(list[DictionaryItem])
 
@@ -30,8 +33,7 @@ class SearchCase:
     """Поисковый сценарий без вывода его строки в отчёт."""
 
     name: str
-    query: str | None = None
-    expected_id: str | None = None
+    query: str
     empty: bool = False
 
 
@@ -76,11 +78,10 @@ async def measure_case(
     limit: int,
 ) -> SearchTiming:
     """Измерить последовательные запросы после прогрева и проверить каждый ответ."""
-    if requests < 1 or warmup < 0 or not 1 <= limit <= 200:
+    if requests < 1 or warmup < 0 or not 1 <= limit <= 20:
         raise ValueError("Некорректные параметры замера")
-    params: dict[str, str | int] = {"limit": limit}
-    if case.query is not None:
-        params["q"] = case.query
+    search = DictionarySearch(q=case.query, limit=limit)
+    params: dict[str, str | int] = {"limit": limit, "q": search.q}
     samples: list[float] = []
     records = 0
     for index in range(warmup + requests):
@@ -89,23 +90,16 @@ async def measure_case(
         elapsed = (perf_counter() - started) * 1000
         items = checked_items(response)
         records = len(items)
-        if records > limit or (case.empty and items):
+        truncated = response.headers.get("X-Results-Truncated")
+        if truncated not in ("true", "false") or "X-Next-Cursor" in response.headers:
+            raise CheckError("Неверные заголовки поиска")
+        if records > limit or (truncated == "true" and records != limit) or bool(items) == case.empty:
             raise CheckError("Поиск вернул неверное число результатов")
-        if case.expected_id is not None and not items:
-            raise CheckError("Поиск не нашёл проверяемую запись из БД")
+        query = search.q.lower()
+        if any(query not in item.name.lower() and query not in (item.code or "").lower() for item in items):
+            raise CheckError("Ответ содержит запись без совпадения")
         if index >= warmup:
             samples.append(elapsed)
-    if case.expected_id is not None and not any(item.id == case.expected_id for item in items):
-        # Совпадений может быть больше limit. Проверить запись отдельным запросом
-        # после замеров, начиная непосредственно перед её числовым ID.
-        verification_params = dict(params)
-        verification_params["limit"] = 1
-        preceding_id = int(case.expected_id) - 1
-        if preceding_id > 0:
-            verification_params["after_id"] = str(preceding_id)
-        response = await client.get("/api/v1/dictionaries/disciplines", params=verification_params)
-        if not any(item.id == case.expected_id for item in checked_items(response)):
-            raise CheckError("Поиск не нашёл проверяемую запись из БД")
     return SearchTiming(
         case=case.name,
         requests=requests,
@@ -116,24 +110,20 @@ async def measure_case(
     )
 
 
-async def find_coded_item(
-    client: AsyncClient, first_page: list[DictionaryItem], initial_cursor: str | None
-) -> DictionaryItem | None:
-    """Найти первую дисциплину с непустым кодом, при необходимости дочитывая страницы."""
-    coded = next((item for item in first_page if item.code), None)
-    if coded is not None:
-        return coded
-    cursor = initial_cursor
-    while cursor is not None:
-        response = await client.get(
-            "/api/v1/dictionaries/disciplines", params={"limit": 200, "after_id": cursor}
-        )
-        items = checked_items(response)
-        coded = next((item for item in items if item.code), None)
-        if coded is not None:
-            return coded
-        cursor = response.headers.get("X-Next-Cursor")
-    return None
+async def sample_queries() -> tuple[str, str]:
+    """Взять одну пару название/код из локальной БД без обхода справочника через API."""
+    code = discipline_code()
+    statement = (
+        select(ScheduleDiscipline.title, code)
+        .where(code.is_not(None))
+        .order_by(cast(ScheduleDiscipline.source_id, BigInteger))
+        .limit(1)
+    )
+    async with app.state.dictionary_sessions() as session:
+        row = (await session.execute(statement)).first()
+    if row is None or not row[0] or not row[0].strip():
+        raise CheckError("В БД нет контрольной дисциплины с названием и кодом")
+    return row[0].strip()[:200], row[1][:200]
 
 
 async def run_check(*, requests: int, warmup: int, limit: int, max_p95_ms: float) -> bool:
@@ -150,18 +140,11 @@ async def run_check(*, requests: int, warmup: int, limit: int, max_p95_ms: float
             base_url="http://local-check",
             headers={"Authorization": f"Bearer {token}"},
         ) as client:
-            first_response = await client.get("/api/v1/dictionaries/disciplines", params={"limit": limit})
-            first = checked_items(first_response)
-            if not first:
-                raise CheckError("Нельзя подтверждать готовность на пустом справочнике")
-            coded = await find_coded_item(client, first, first_response.headers.get("X-Next-Cursor"))
-            if coded is None or coded.code is None:
-                raise CheckError("В справочнике нет дисциплин с кодом: проверьте загрузку и сопоставление Т2")
+            title, code = await sample_queries()
             cases = [
-                SearchCase("first_page", expected_id=first[0].id),
-                SearchCase("by_name", first[0].name[:12], first[0].id),
-                SearchCase("by_code", coded.code[:200], coded.id),
-                SearchCase("no_matches", f"__lks_t52_missing_{uuid4().hex}__", empty=True),
+                SearchCase("by_name", title),
+                SearchCase("by_code", code),
+                SearchCase("no_matches", f"__lks_missing_{uuid4().hex}__", empty=True),
             ]
             passed = True
             for case in cases:
@@ -177,13 +160,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--requests", type=int, default=100)
     parser.add_argument("--warmup", type=int, default=5)
-    parser.add_argument("--limit", type=int, default=50)
+    parser.add_argument("--limit", type=int, default=20)
     parser.add_argument("--max-p95-ms", type=float, default=200)
     args = parser.parse_args()
     if not 20 <= args.requests <= 10_000 or not 0 <= args.warmup <= 100:
         parser.error("Число запросов — от 20 до 10000, прогрев — от 0 до 100")
-    if not 1 <= args.limit <= 200 or not 0 < args.max_p95_ms <= 60_000:
-        parser.error("Размер страницы — от 1 до 200, порог p95 — от 0 до 60000 мс")
+    if not 1 <= args.limit <= 20 or not 0 < args.max_p95_ms <= 60_000:
+        parser.error("Лимит — от 1 до 20, порог p95 — от 0 до 60000 мс")
     configure_logging("WARNING")
     try:
         passed = asyncio.run(
