@@ -614,6 +614,27 @@ async def test_cached_bound_plan_checks_current_discipline(
         }
 
 
+async def _another_teacher(session, key, group_id):
+    duplicate = Offering(
+        id=uuid4(),
+        teacher_id=uuid4(),
+        curriculum_unit_id=key.registry_id,
+        period_id=key.period_id,
+        group_id=group_id,
+    )
+    session.add(duplicate)
+    await session.flush()
+    session.add(
+        DisciplineOffering(
+            offering_id=duplicate.id,
+            registry_id=key.registry_id,
+            part_id=key.part_id,
+            title="Дисциплина",
+            active=True,
+        )
+    )
+
+
 @pytest.mark.parametrize(
     "case", ["group", "inactive", "registry", "part", "period", "unit", "ambiguous", "second_teacher"]
 )
@@ -634,24 +655,7 @@ async def test_no_speculative_offering(sessions, snapshot, bound_offering, case)
             offering = await session.get(Offering, bound_offering.id)
             offering.curriculum_unit_id = uuid4()
         elif case in {"ambiguous", "second_teacher"}:
-            duplicate = Offering(
-                id=uuid4(),
-                teacher_id=uuid4(),
-                curriculum_unit_id=key.registry_id,
-                period_id=key.period_id,
-                group_id=bound_offering.group_id,
-            )
-            session.add(duplicate)
-            await session.flush()
-            session.add(
-                DisciplineOffering(
-                    offering_id=duplicate.id,
-                    registry_id=key.registry_id,
-                    part_id=key.part_id,
-                    title="Дисциплина",
-                    active=True,
-                )
-            )
+            await _another_teacher(session, key, bound_offering.group_id)
         else:
             setattr(key, f"{case}_id", uuid4())
     plan_id, _ = await _plan(sessions, snapshot)
@@ -659,6 +663,27 @@ async def test_no_speculative_offering(sessions, snapshot, bound_offering, case)
         expected = {"base": bound_offering.id} if case == "second_teacher" else {}
         items = (await get_plan(session, plan_id)).items
         assert {item.title: item.offering_id for item in items if item.offering_id} == expected
+
+
+async def test_import_refreshes_retained_links(sessions, snapshot, bound_offering) -> None:
+    """Не заменить подтверждённую в другой сессии связь из-за устаревшего состояния строки."""
+    plan_id, items = await _plan(sessions, snapshot)
+    key = await _binding(sessions, bound_offering)
+    snapshot.items[0].offering_key = key
+    async with sessions() as first:
+        async with first.begin():
+            stale = await first.get(PlanItem, items["base"])
+            assert stale.offering_id is None
+        async with sessions.begin() as second:
+            assert await import_confirmed_plan(second, snapshot) == plan_id
+        async with sessions.begin() as second:
+            (await second.get(DisciplineOffering, bound_offering.id)).active = False
+            await _another_teacher(second, key, bound_offering.group_id)
+        async with first.begin():
+            assert await import_confirmed_plan(first, snapshot) == plan_id
+            assert stale.offering_id == bound_offering.id
+    async with sessions.begin() as session:
+        assert (await session.get(PlanItem, items["base"])).offering_id == bound_offering.id
 
 
 async def test_import_rejects_mismatched_offering(sessions, snapshot, bound_offering) -> None:

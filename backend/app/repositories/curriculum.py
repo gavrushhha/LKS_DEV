@@ -113,10 +113,10 @@ async def require_item(session: AsyncSession, plan_id: UUID, item_id: UUID) -> P
     return item
 
 
-async def plan_items(session: AsyncSession, plan_id: UUID) -> list[PlanItem]:
+async def plan_items(session: AsyncSession, plan_id: UUID, *, refresh: bool = False) -> list[PlanItem]:
     """Получить зафиксированные строки плана в стабильном порядке."""
     statement = select(PlanItem).where(PlanItem.plan_id == plan_id).order_by(PlanItem.source_item_id)
-    return list(await session.scalars(statement))
+    return list(await session.scalars(statement.execution_options(populate_existing=refresh)))
 
 
 async def selected_item_ids(session: AsyncSession, plan_id: UUID) -> set[UUID]:

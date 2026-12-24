@@ -178,7 +178,8 @@ async def _existing_snapshot(
         raise _snapshot_conflict()
     if source_kind == "native" and plan.source_kind != "native":
         raise _snapshot_conflict()
-    items = {item.source_item_id: item for item in await plan_items(session, plan.id)}
+    # До блокировки плана другая сессия могла уже заполнить пустую ссылку.
+    items = {item.source_item_id: item for item in await plan_items(session, plan.id, refresh=True)}
     snapshot, automatic = await _resolve_offerings(session, snapshot, items)
     incoming = {item.source_item_id: item for item in snapshot.items}
     existing = CurriculumSnapshot.model_validate(
