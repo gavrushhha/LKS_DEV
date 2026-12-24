@@ -38,7 +38,8 @@ class WorkloadRate(BaseModel):
 class WorkloadDetails(BaseModel):
     """Строки источника с ключами для исключения повторов в общем потоке."""
 
-    part: int
+    part: UUID
+    registry: UUID
     items: dict[int, int]
     rates: dict[int, WorkloadRate]
     supplements: dict[int, WorkloadSupplement]

@@ -4,7 +4,8 @@ import asyncio
 import os
 import subprocess
 import sys
-from datetime import UTC, datetime, timedelta
+from collections import deque
+from datetime import UTC, date, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,7 +23,9 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.config import Settings, settings
 from app.core.deps import User, get_current_user
+from app.core.errors import ApiError
 from app.core.report_deps import build_workload_adapter, get_report_data_service
+from app.core.workload_deps import get_workload_policy
 from app.integrations.access import AccessClient
 from app.integrations.statement_files import LocalStatementFiles
 from app.main import app
@@ -32,6 +35,7 @@ from app.models.report_schedule import ReportSchedule
 from app.models.schedule_dictionary import ScheduleGroup
 from app.repositories.report_jobs import ReportJobRepository
 from app.services.report_jobs import ReportJobWorker
+from app.services.workload_sync import sync_workload
 from app.source.tandem.client import TandemClient
 
 pytestmark = pytest.mark.integration
@@ -169,6 +173,10 @@ async def workload_world(monkeypatch):
             foreign=foreign,
             group_a=group_a,
             group_b=group_b,
+            period=period,
+            teacher=teacher,
+            discipline=discipline,
+            upstream=upstream,
         )
     finally:
         await upstream.close()
@@ -393,3 +401,240 @@ async def test_workload_rejects_unconfirmed_source_instead_of_partial_total(
     response = await client.post("/api/v1/reports/export", json=_report_request(workload_world.primary))
     assert response.status_code == 503 and response.json()["code"] == "report_workload_unmapped"
     assert "content-disposition" not in response.headers
+
+
+_TEACHING_SOURCE = """
+ALTER TABLE public.epp_year_part_t ADD COLUMN id bigint DEFAULT 12;
+ALTER TABLE public.epl_pl_pps_t ADD COLUMN staffrateaslong_p bigint DEFAULT 5000,
+    ADD COLUMN workperiodrateaslong_p bigint DEFAULT 10000, ADD COLUMN employeepost_id bigint DEFAULT 90;
+CREATE TABLE public.paymenttype_t(id bigint PRIMARY KEY,code_p text);
+CREATE TABLE public.paymentunit_t(id bigint PRIMARY KEY,code_p text);
+CREATE TABLE public.payment_t(id bigint PRIMARY KEY,type_id bigint,paymentunit_id bigint);
+CREATE TABLE public.employeepayment_t(id bigint PRIMARY KEY, employeepost_id bigint,payment_id bigint,
+    begindate_p date, enddate_p date,amount_p float8, paymentvalue_p float8);
+INSERT INTO public.paymenttype_t VALUES(1,'3'),(2,'5'),(3,'7');
+INSERT INTO public.paymentunit_t VALUES(1,'1'),(2,'2'),(3,'3'),(4,'4');
+INSERT INTO public.payment_t VALUES(1,1,1),(2,2,2),(3,2,3),(4,1,4),(5,3,1);
+INSERT INTO public.employeepayment_t VALUES(1,90,1,'2022-01-01','2022-09-01',1000.75,1000.75),
+    (2,90,2,'2022-10-10',NULL,NULL,5),(3,90,3,'2022-12-31',NULL,NULL,0.1),
+    (4,90,4,'2022-11-01',NULL,NULL,1),(5,90,5,'2022-12-01',NULL,50,50),
+    (6,91,1,'2022-12-01',NULL,100,100),(7,90,1,'2023-01-01',NULL,50,50);
+CREATE TABLE public.sc_bell(id bigint PRIMARY KEY, periodduration_p int);
+CREATE TABLE public.sc_bell_entry(id bigint PRIMARY KEY,schedule_id bigint,starttime_p int,endtime_p int);
+CREATE TABLE public.epp_real_edu_group_t(id bigint PRIMARY KEY,yearpart_id bigint,activitypart_id bigint);
+CREATE TABLE public.timetableversion_t(id bigint PRIMARY KEY,primary_p bool,archival_p bool,
+    datefrom_p date,dateto_p date);
+CREATE TABLE public.ttevent_t(id bigint PRIMARY KEY,date_p date, starttime_p int,endtime_p int,
+    bellentry_id bigint,bell_id bigint,timetableversion_id bigint);
+CREATE TABLE public.ttevent2realedugroup_t(event_id bigint,realedugroup_id bigint);
+CREATE TABLE public.ttevent2pps_t(event_id bigint,pps_id bigint);
+CREATE TABLE public.excludestuextract_t(id bigint PRIMARY KEY, date_p date);
+CREATE TABLE public.excludestulistextract_t(id bigint PRIMARY KEY, excludedate_p date);
+CREATE TABLE public.abstractstudentextract_t(id bigint PRIMARY KEY, entity_id bigint, committed_p boolean);
+CREATE TABLE public.studentstatus_t(id bigint PRIMARY KEY, shorttitle_p text);
+CREATE TABLE public.stud_prop_history_element_t(id bigint PRIMARY KEY,
+    statuslink_id bigint, grouplink_id bigint);
+CREATE TABLE public.com_abs_history_element_t(id bigint PRIMARY KEY, owner_id bigint,
+    datefrom_p timestamp, dateto_p timestamp);
+CREATE TABLE public.epp_rgrp_row_t(group_id bigint, student_id bigint, removaldate_p date);
+INSERT INTO public.studentstatus_t VALUES (1,'а'),(2,'аоб'),(3,'отчислен');
+INSERT INTO public.com_abs_history_element_t
+    SELECT id,id,'2021-01-01'::date,NULL FROM generate_series(1,6) id;
+INSERT INTO public.epp_rgrp_row_t VALUES (800,1,NULL),(800,2,NULL),(800,3,NULL),(801,4,NULL),
+    (801,5,'2022-01-01'),(801,6,NULL);
+INSERT INTO public.excludestuextract_t VALUES (40,'2022-09-09');
+INSERT INTO public.abstractstudentextract_t VALUES (40,4,true);
+INSERT INTO public.sc_bell VALUES(1,2),(2,1);
+INSERT INTO public.sc_bell_entry VALUES(1,1,500,580),(2,2,610,640);
+INSERT INTO public.epp_real_edu_group_t VALUES(800,12,100),(801,12,100);
+INSERT INTO public.timetableversion_t VALUES(1,true,false,NULL,NULL),(2,true,true,NULL,NULL),
+    (3,false,false,NULL,NULL),(4,true,false,'2022-09-20',NULL);
+INSERT INTO public.ttevent_t VALUES(1,'2022-09-01',500,580,1,1,1),(2,'2022-12-31',610,640,2,2,1),
+    (3,'2022-09-05',500,580,1,1,2),(4,'2022-09-06',500,580,1,1,3),
+    (5,'2022-09-07',500,580,1,1,4),(6,'2022-09-08',500,580,1,1,1),
+    (7,'2022-09-09',500,580,1,1,1),(8,'2022-08-31',500,580,1,1,1),(9,'2023-01-01',500,580,1,1,1),
+    (10,'2099-01-02',500,580,1,1,1);
+INSERT INTO public.ttevent2pps_t SELECT id,CASE WHEN id=6 THEN 2 ELSE 1 END FROM public.ttevent_t;
+INSERT INTO public.ttevent2realedugroup_t
+    SELECT id,CASE WHEN id=7 THEN 801 ELSE 800 END FROM public.ttevent_t;
+INSERT INTO public.ttevent2realedugroup_t VALUES(1,800);
+INSERT INTO public.ttevent2pps_t VALUES(2,1);
+"""
+
+
+class _TestAccess:
+    async def allows(self, access, user, query, operation, *, fresh):
+        return user.id == str(query.teacher_id) and await access.has_access(
+            user.id, "synthetic", str(query.period_id), operation, fresh=fresh
+        )
+
+
+@pytest.fixture
+async def teaching_world(workload_world, monkeypatch):
+    """Дополнить синтетическую схему расписанием и назначениями выплат."""
+    world = workload_world
+    monkeypatch.setattr("app.source.tandem.client._requests", deque())
+    async with world.source.transaction():
+        await world.source.execute(_TEACHING_SOURCE)
+        await world.source.executemany(
+            "INSERT INTO public.stud_prop_history_element_t VALUES ($1,$2,$3)",
+            [
+                (i, status, int(group))
+                for i, status, group in (
+                    (1, 1, world.group_a),
+                    (2, 2, world.group_b),
+                    (3, 1, world.group_a),
+                    (4, 1, world.group_a),
+                    (5, 1, world.group_b),
+                    (6, 3, world.group_b),
+                )
+            ],
+        )
+    monkeypatch.setitem(app.dependency_overrides, get_workload_policy, _TestAccess)
+    try:
+        yield world
+    finally:
+        await world.source.execute("DELETE FROM app.workload_plan WHERE teacher_id=$1", world.teacher)
+        await world.source.execute("""
+            DROP TABLE public.paymenttype_t, public.paymentunit_t,public.payment_t,public.employeepayment_t,
+            public.sc_bell,public.sc_bell_entry,public.epp_real_edu_group_t,public.timetableversion_t,
+            public.ttevent_t,public.ttevent2realedugroup_t,public.ttevent2pps_t,
+            public.excludestuextract_t, public.excludestulistextract_t, public.abstractstudentextract_t,
+            public.studentstatus_t,public.stud_prop_history_element_t,public.com_abs_history_element_t,
+            public.epp_rgrp_row_t
+        """)
+
+
+async def _sync_teaching(world, start=date(2022, 9, 1), end=date(2022, 12, 31)):
+    async with world.sessions() as session:
+        await sync_workload(session, world.upstream, world.teacher, world.period, start, end)
+
+
+async def test_teaching_workload_api_export_and_sync(client, teaching_world):
+    """Сверить CLI, параллельный повтор, итоги общего потока, ставки и актуальное право на файл."""
+    world = teaching_world
+    params = {"teacher_id": str(world.teacher), "period_id": str(world.period)}
+    url = "/api/v1/workload"
+    assert (await client.get(url, params=params)).status_code == 503
+    dsn = os.environ["LKS_WORKLOAD_TEST_DSN"]
+    await asyncio.to_thread(
+        subprocess.run,
+        [
+            sys.executable,
+            "-m",
+            "scripts.sync_workload",
+            "--teacher-id",
+            str(world.teacher),
+            "--period-id",
+            str(world.period),
+            "--date-from",
+            "2022-09-01",
+            "--date-to",
+            "2022-12-31",
+        ],
+        cwd=BACKEND,
+        env=os.environ | {"APP_ENV": "dev", "LKS_DB_DSN": dsn, "TANDEM_DB_DSN": dsn},
+        check=True,
+    )
+    await asyncio.gather(_sync_teaching(world), _sync_teaching(world))
+    response = await client.get(url, params=params)
+    assert response.status_code == 200
+    data = response.json()
+    expected = {"planned_hours": "25.25", "actual_hours": "3", "delta_hours": "-22.25"}
+    assert data["totals"] == expected
+    assert {row["offering_id"] for row in data["disciplines"]} == {str(world.primary), str(world.linked)}
+    for row in data["disciplines"]:
+        assert row == expected | {
+            "offering_id": row["offering_id"],
+            "curriculum_unit_id": str(world.discipline),
+        }
+    assert data["rates"] == [{"staff_rate": "0.5", "period_fraction": "1"}]
+    assert [p["unit"] for p in data["supplements"]] == [
+        "rub",
+        "base_percent",
+        "base_factor",
+        "monthly_fund_percent",
+    ]
+    assert data["supplements"][0]["amount_rub"] == "1000.75"
+    assert data["supplements"][1]["amount_rub"] is None
+    assert (
+        await world.source.fetchval(
+            "SELECT count(*) FROM app.workload_plan WHERE teacher_id=$1", world.teacher
+        )
+        == 2
+    )
+    single = await client.get(url, params=params | {"offering_id": str(world.linked)})
+    assert len(single.json()["disciplines"]) == 1
+    assert single.json()["totals"] == expected
+    export = await client.get(url + "/export", params=params)
+    assert export.status_code == 200 and "no-store" in export.headers["cache-control"]
+    book = load_workbook(BytesIO(export.content))
+    assert [row[2:] for row in list(book.active.values)[3:]] == [(25.25, 3, -22.25)] * 3
+    assert list(book["Ставки"].values)[1:] == [(0.5, 1)]
+    assert [row[3:5] for row in list(book["Доплаты"].values)[1:]] == [
+        (1000.75, 1000.75),
+        (None, 5),
+        (None, 0.1),
+        (None, 1),
+    ]
+    for path in (url, url + "/export"):
+        denied = await client.get(path, params=params | {"teacher_id": str(uuid4())})
+        assert denied.status_code == 403 and "content-disposition" not in denied.headers
+        assert (await client.get(path, params=params | {"period_id": str(uuid4())})).status_code == 404
+    world.provider.has_access.side_effect = [True, False]
+    revoked = await client.get(url + "/export", params=params)
+    assert revoked.status_code == 403 and "content-disposition" not in revoked.headers
+
+
+async def test_teaching_workload_replacement_and_rollback(client, teaching_world):
+    """Исключить частичную выдачу, учесть снятие занятия и не считать будущие занятия."""
+    world = teaching_world
+    url = "/api/v1/workload"
+    params = {"teacher_id": str(world.teacher), "period_id": str(world.period)}
+    await _sync_teaching(world)
+    original = (await client.get(url, params=params)).json()
+    await world.source.execute("""
+        UPDATE public.epl_time_item_edu_load_t SET timeamountaslong_p=100 WHERE id=1;
+        UPDATE public.sc_bell SET periodduration_p=NULL WHERE id=1;
+    """)
+    with pytest.raises(ApiError, match="workload_unmapped"):
+        await _sync_teaching(world)
+    assert (await client.get(url, params=params)).json() == original
+    await world.source.execute("""
+        DELETE FROM public.ttevent_t WHERE id=1;
+        UPDATE public.sc_bell SET periodduration_p=2 WHERE id=1;
+        UPDATE public.epl_pl_pps_t SET staffrateaslong_p=NULL WHERE id=300;
+    """)
+    await _sync_teaching(world)
+    data = (await client.get(url, params=params)).json()
+    assert data["totals"] == {"planned_hours": "2.25", "actual_hours": "1", "delta_hours": "-1.25"}
+    assert data["rates"][0]["staff_rate"] is None
+    await _sync_teaching(world, date(2099, 1, 1), date(2099, 1, 3))
+    assert (await client.get(url, params=params)).json()["totals"]["actual_hours"] == "0"
+    async with world.source.transaction():
+        await world.source.execute("SET LOCAL lks.tandem_capture = 'off'")
+        await world.source.execute(
+            "UPDATE education.offering SET group_id=$1 WHERE id=$2", world.group_a, world.linked
+        )
+    with pytest.raises(ApiError, match="workload_ambiguous"):
+        await _sync_teaching(world)
+    assert (await client.get(url, params=params)).status_code == 503
+
+
+async def test_teaching_group_membership_on_event_date(client, teaching_world):
+    """Отбирать один поток на дату занятия при расхождении истории с кэшем плана."""
+    world = teaching_world
+    params = {"teacher_id": str(world.teacher), "period_id": str(world.period)}
+    await world.source.execute("""
+        UPDATE public.com_abs_history_element_t SET dateto_p='2022-09-02' WHERE owner_id in (1,3);
+        UPDATE public.abstractstudentextract_t SET committed_p=false WHERE entity_id=4;
+        INSERT INTO public.epp_real_edu_group_t VALUES(802,12,999);
+        INSERT INTO public.epp_rgrp_row_t VALUES (802,2,NULL);
+        INSERT INTO public.ttevent2realedugroup_t VALUES (7,802);
+    """)
+    await _sync_teaching(world)
+    data = (await client.get("/api/v1/workload", params=params)).json()
+    actual = {row["offering_id"]: row["actual_hours"] for row in data["disciplines"]}
+    # Первая группа видит события 1 и 7 по истории, вторая — 1 и 2. Чужая часть 802 не расширяет область.
+    assert actual == {str(world.primary): "4", str(world.linked): "3"}
+    assert data["totals"]["actual_hours"] == "5"

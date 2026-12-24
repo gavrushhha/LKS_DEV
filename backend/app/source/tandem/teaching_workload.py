@@ -8,14 +8,17 @@ from uuid import UUID
 from app.core.errors import ApiError
 from app.schemas.workload import WorkloadDetails, WorkloadRate, WorkloadSupplement
 from app.source.tandem.client import TandemReadSnapshot
-from app.source.tandem.queries import ACTIVE_EVENT_PREDICATES
+from app.source.tandem.queries import WORKLOAD_EVENTS_CTE
 from app.source.tandem.workload import select_workload
 
 _LIMIT = 10_000
 _PLAN = """
-SELECT i.id, i.timeamountaslong_p AS amount, p.id AS assignment, p.employeepost_id AS post,
+SELECT i.id, i.timeamountaslong_p AS amount, part.guid_p AS part_guid, registry.guid_p AS registry_guid,
+       p.id AS assignment, p.employeepost_id AS post,
        p.staffrateaslong_p AS staff_rate, p.workperiodrateaslong_p AS period_fraction
 FROM public.epl_time_item_edu_load_t i
+JOIN public.epp_reg_element_part_t part ON part.id = i.eppregistryelementpart_id
+JOIN public.epp_reg_base_t registry ON registry.id = part.registryelement_id
 JOIN public.epl_ind_plan_2_planned_pps_t l ON l.id = i.eplindplan2plannedppsrel_id
 JOIN public.epl_pl_pps_t p ON p.id = l.plannedpps_id
 WHERE i.id = ANY($1::bigint[])
@@ -39,25 +42,23 @@ LIMIT $4
 """
 
 _EVENTS = """
+__WORKLOAD_EVENTS_CTE__
 SELECT e.id, e.date_p, e.starttime_p, e.endtime_p, bell.periodduration_p AS hours,
        b.starttime_p AS bell_start, b.endtime_p AS bell_end
 FROM public.ttevent_t e
-JOIN public.timetableversion_t v ON v.id = e.timetableversion_id
 LEFT JOIN public.sc_bell_entry b ON b.id = e.bellentry_id AND b.schedule_id = e.bell_id
 LEFT JOIN public.sc_bell bell ON bell.id = b.schedule_id
-WHERE __ACTIVE__
-  AND EXISTS (SELECT 1 FROM public.ttevent2pps_t p WHERE p.event_id = e.id AND p.pps_id = $1)
+WHERE EXISTS (SELECT 1 FROM public.ttevent2pps_t p WHERE p.event_id = e.id AND p.pps_id = $5)
   AND EXISTS (
-      SELECT 1 FROM public.ttevent2realedugroup_t eg
+      SELECT 1 FROM matched_event_ids eg
       JOIN public.epp_real_edu_group_t g ON g.id = eg.realedugroup_id
       JOIN public.epp_year_part_t yp ON yp.id = g.yearpart_id
-      JOIN public.eppedugroupcache_t c ON c.realedugroup_id = g.id
-      WHERE eg.event_id = e.id AND g.activitypart_id = $4 AND c.group_id = $5
+      WHERE eg.id = e.id AND g.activitypart_id = $4
         AND replace(lower(yp.guid_p), '-', '') = $6
   )
 ORDER BY e.id
 LIMIT $7
-""".replace("__ACTIVE__", ACTIVE_EVENT_PREDICATES)
+""".replace("__WORKLOAD_EVENTS_CTE__", WORKLOAD_EVENTS_CTE)
 
 
 @dataclass(frozen=True)
@@ -114,7 +115,8 @@ async def read_teaching_workload(
     if len(payments) > _LIMIT:
         raise _unmapped()
     details = WorkloadDetails(
-        part=selected.part,
+        part=rows[0]["part_guid"],
+        registry=rows[0]["registry_guid"],
         items=items,
         rates=rates,
         supplements={row["id"]: WorkloadSupplement.model_validate(row) for row in payments},
@@ -123,11 +125,11 @@ async def read_teaching_workload(
     if date_from <= as_of.date():
         entries = await snapshot.fetch(
             _EVENTS,
-            selected.teacher,
+            int(group_id),
             date_from,
             min(as_of.date(), date_to),
             selected.part,
-            int(group_id),
+            selected.teacher,
             period_id.hex,
             _LIMIT + 1,
         )

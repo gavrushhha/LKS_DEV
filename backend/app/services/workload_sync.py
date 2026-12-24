@@ -39,7 +39,7 @@ async def sync_workload(
             facts: list[WorkloadFact] = []
             seen = set()
             async with source.read_snapshot() as snapshot:
-                for offering in offerings:
+                for offering, expected_part, expected_registry in offerings:
                     details, events = await read_teaching_workload(
                         snapshot,
                         teacher_id,
@@ -52,7 +52,11 @@ async def sync_workload(
                     )
                     # У потока бывает несколько групп. Для одной группы назначение должно быть единственным.
                     key = (details.part, offering.group_id)
-                    if key in seen:
+                    if (
+                        key in seen
+                        or (expected_part is not None and details.part != expected_part)
+                        or (expected_registry is not None and details.registry != expected_registry)
+                    ):
                         raise ApiError(503, "workload_ambiguous", "Назначение дисциплины неоднозначно")
                     seen.add(key)
                     plans.append(
