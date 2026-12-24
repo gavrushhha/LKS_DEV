@@ -1,7 +1,7 @@
 """Запросы к исходным строкам, рабочим планам и общему блоку Тандема."""
 
 ASSIGNMENTS = """
-    SELECT assignment.id, assignment.block_id, assignment.customeduplan_id,
+    SELECT assignment.id, assignment.student_id, assignment.block_id, assignment.customeduplan_id,
            assignment.guid_p AS plan_guid, version.guid_p AS version_guid,
            version.loadpresentationinweeks_p AS load_in_weeks,
            (version.hoursi_p IS TRUE OR version.hourse_p IS TRUE) AS separate_load_parts,
@@ -70,7 +70,8 @@ CREDIT_TRANSFERS = """
 """
 
 PERIODS = """
-    SELECT period.intvalue_p AS term_number, workplan.parent_id AS block_id,
+    SELECT period.intvalue_p AS term_number, workplan.parent_id AS block_id, link.workplan_id,
+           workplan.year_id, workplan.term_id,
            period_items.has_unmatched, period_items.uses_regular_block
     FROM public.epp_student_workplan_t AS link
     LEFT JOIN public.epp_workplan_version_t AS variant ON variant.id = link.workplan_id
@@ -123,11 +124,27 @@ PERIODS = """
 """
 
 PLAN_ROWS = """
+    WITH bindings AS (
+        SELECT actual.sourcerow_id, plan.term_id, part.registryelement_id,
+               min(part.guid_p) AS part_guid, min(period.guid_p) AS period_guid
+        FROM unnest($6::bigint[], $7::bigint[], $8::bigint[]) AS plan(workplan_id, year_id, term_id)
+        JOIN public.epp_wprow_t AS actual ON actual.workplan_id = plan.workplan_id
+        JOIN public.epp_wprow_regel_t AS record ON record.id = actual.id
+        JOIN public.epp_reg_element_part_t AS part ON part.id = record.registryelementpart_id
+        JOIN public.epp_student_wpe_t AS work ON work.student_id = $9 AND work.sourcerow_id = actual.id
+             AND work.removaldate_p IS NULL
+        LEFT JOIN public.epp_year_part_t AS period ON period.year_id = work.year_id
+             AND period.part_id = work.part_id AND work.year_id = plan.year_id
+             AND work.term_id = plan.term_id AND work.registryelementpart_id = part.id
+        GROUP BY actual.sourcerow_id, plan.term_id, part.registryelement_id
+        HAVING count(*) = 1
+    )
     SELECT row_term.id AS term_row_id, base.id AS row_id, base.guid_p AS item_guid,
            distribution.parent_id, parent_group.id IS NOT NULL AS parent_is_group,
            grouping.id IS NOT NULL AS is_group, grouping.size_p AS group_size,
            registry.id AS registry_id, discipline.id AS discipline_id, practice.id AS practice_id,
-           attestation.id AS attestation_id,
+           attestation.id AS attestation_id, registry.guid_p AS registry_guid,
+           binding.part_guid, binding.period_guid,
            COALESCE(NULLIF(btrim(distribution.title_p), ''), NULLIF(btrim(registry.title_p), '')) AS title,
            kind.code_p AS kind_code, kind.selectedbystudent_p AS selected_by_student,
            base.excludedfromload_p IS TRUE AS outside_load,
@@ -150,6 +167,8 @@ PLAN_ROWS = """
     LEFT JOIN public.term_t AS base_term ON base_term.id = row_term.term_id
     LEFT JOIN public.term_t AS effective_term
            ON effective_term.id = COALESCE(change.newterm_id, row_term.term_id)
+    LEFT JOIN bindings AS binding ON binding.sourcerow_id = base.id
+           AND binding.term_id = effective_term.id AND binding.registryelement_id = registry.id
     LEFT JOIN LATERAL (
         SELECT count(*) FILTER (WHERE load_kind.catalogcode_p = 'eppELoadType'
                                  AND load_kind.code_p = '4') AS n,

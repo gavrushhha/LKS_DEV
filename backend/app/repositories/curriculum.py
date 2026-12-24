@@ -2,13 +2,63 @@
 
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, func, select
+from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ApiError
 from app.models.courses import DisciplineOffering
 from app.models.curriculum import ElectiveChoice, IndividualPlan, PlanItem
-from app.models.journal import Offering
+from app.models.journal import JournalStudent, Offering
+
+
+async def match_offerings(
+    session: AsyncSession,
+    student_id: UUID,
+    keys: dict[str, tuple[UUID, UUID, UUID]],
+    retained: dict[str, UUID],
+) -> dict[str, UUID]:
+    """Сверить прежние связи и найти однозначные закрепления в группе студента."""
+    group_id = await session.scalar(
+        select(JournalStudent.group_id).where(JournalStudent.id == student_id).with_for_update(read=True)
+    )
+    eligible = and_(DisciplineOffering.active.is_(True), Offering.group_id == group_id)
+    candidates = await session.execute(
+        select(
+            DisciplineOffering.registry_id,
+            DisciplineOffering.part_id,
+            Offering.period_id,
+            Offering.id,
+            eligible.label("eligible"),
+        )
+        .select_from(Offering)
+        .join(DisciplineOffering, DisciplineOffering.offering_id == Offering.id)
+        .where(
+            or_(eligible, Offering.id.in_(list(retained.values()))),
+            DisciplineOffering.registry_id.in_({key[0] for key in keys.values()}),
+            or_(
+                Offering.curriculum_unit_id == DisciplineOffering.registry_id,
+                Offering.curriculum_unit_id == DisciplineOffering.part_id,
+            ),
+        )
+        .order_by(Offering.id)
+        .with_for_update(read=True)
+    )
+    confirmed = {}
+    active: dict[tuple[UUID, UUID, UUID], list[UUID]] = {}
+    for row in candidates:
+        key = (row.registry_id, row.part_id, row.period_id)
+        confirmed[row.id] = key
+        if row.eligible:
+            active.setdefault(key, []).append(row.id)
+    links = {}
+    for name, key in keys.items():
+        # Снятое назначение подтверждает только прежнюю ссылку той же строки.
+        if name in retained:
+            if confirmed.get(retained[name]) == key:
+                links[name] = retained[name]
+        elif len(active.get(key, [])) == 1:
+            links[name] = active[key][0]
+    return links
 
 
 def offering_registry_id() -> ColumnElement[UUID]:

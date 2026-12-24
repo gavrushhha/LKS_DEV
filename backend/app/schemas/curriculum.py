@@ -57,6 +57,14 @@ class ElectiveRule(CurriculumInput):
         return self
 
 
+class CurriculumOfferingKey(CurriculumInput):
+    """Подтверждённые идентификаторы дисциплины, её части и периода нагрузки."""
+
+    registry_id: UUID
+    part_id: UUID
+    period_id: UUID
+
+
 class CurriculumItemSnapshot(CurriculumInput):
     """Подтверждённая строка плана с нагрузкой и перечнем тем."""
 
@@ -72,10 +80,14 @@ class CurriculumItemSnapshot(CurriculumInput):
     topics: dict[SourceKey, Title] = Field(default_factory=dict)
     earned: bool | None = None
     offering_id: UUID | None = None
+    # Подсказка для локального сопоставления не меняет отпечаток учебного плана.
+    offering_key: CurriculumOfferingKey | None = Field(default=None, exclude=True)
 
     @model_validator(mode="after")
     def check_references(self) -> Self:
         """Проверить, что категория элемента и его источник согласованы."""
+        if self.offering_key is not None and (self.offering_id is not None or self.discipline_id is None):
+            raise ValueError("Ключ закрепления допустим только для дисциплины без явной реализации")
         if self.kind in {"discipline", "facultative"}:
             if self.discipline_id is None or self.source_registry_id is not None:
                 raise ValueError("Для дисциплины требуется связь со справочником")
