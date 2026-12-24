@@ -1,20 +1,26 @@
 """Сквозная проверка отчёта нагрузки на выделенной синтетической PostgreSQL."""
 
 import asyncio
+import json
 import os
+import shlex
 import subprocess
 import sys
 from collections import deque
 from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
+from importlib import import_module
 from io import BytesIO
 from pathlib import Path
+from string import Template
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import asyncpg
 import pytest
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from openpyxl import load_workbook
 from pydantic import SecretStr
 from pypdf import PdfReader
@@ -43,6 +49,7 @@ from app.services.workload_sync import sync_workload
 from app.source.tandem.client import TandemClient
 from app.source.tandem.courses import TandemCourseSource
 from app.source.tandem.teaching_workload import read_teaching_workload
+from scripts import seed_workload
 from scripts.upgrade_local_workload import upgrade_local
 
 pytestmark = pytest.mark.integration
@@ -434,7 +441,12 @@ INSERT INTO public.employeepayment_t VALUES(1,90,1,'2022-01-01','2022-09-01',100
     (6,91,1,'2022-12-01',NULL,100,100),(7,90,1,'2023-01-01',NULL,50,50);
 CREATE TABLE public.sc_bell(id bigint PRIMARY KEY, periodduration_p int);
 CREATE TABLE public.sc_bell_entry(id bigint PRIMARY KEY,schedule_id bigint,starttime_p int,endtime_p int);
-CREATE TABLE public.epp_real_edu_group_t(id bigint PRIMARY KEY,yearpart_id bigint,activitypart_id bigint);
+CREATE TABLE public.epp_group_type_t(id bigint PRIMARY KEY, code_p text);
+INSERT INTO public.epp_group_type_t VALUES (1,'lecture'),(2,'practice');
+ALTER TABLE public.epl_time_item_edu_load_t ADD COLUMN eppgrouptype_id bigint DEFAULT 1;
+UPDATE public.epl_time_item_edu_load_t SET eppgrouptype_id=2 WHERE id=2;
+CREATE TABLE public.epp_real_edu_group_t(id bigint PRIMARY KEY,yearpart_id bigint,activitypart_id bigint,
+    type_id bigint DEFAULT 1);
 CREATE TABLE public.timetableversion_t(id bigint PRIMARY KEY,primary_p bool,archival_p bool,
     datefrom_p date,dateto_p date);
 CREATE TABLE public.ttevent_t(id bigint PRIMARY KEY,date_p date, starttime_p int,endtime_p int,
@@ -524,9 +536,11 @@ async def teaching_world(workload_world, monkeypatch, client):
             "DELETE FROM app.discipline_offering WHERE offering_id IN ($1,$2)", world.primary, world.linked
         )
         await world.source.execute("DROP TABLE public.epp_reg_discipline_t")
+        await world.source.execute("DELETE FROM app.workload_snapshot WHERE teacher_id=$1", world.teacher)
         await world.source.execute("DELETE FROM app.workload_plan WHERE teacher_id=$1", world.teacher)
         await world.source.execute("""
-            DROP TABLE public.paymenttype_t, public.paymentunit_t,public.payment_t,public.employeepayment_t,
+            DROP TABLE public.epp_group_type_t, public.paymenttype_t, public.paymentunit_t,
+            public.payment_t,public.employeepayment_t,
             public.sc_bell,public.sc_bell_entry,public.epp_real_edu_group_t,public.timetableversion_t,
             public.ttevent_t,public.ttevent2realedugroup_t,public.ttevent2pps_t,
             public.excludestuextract_t, public.excludestulistextract_t, public.abstractstudentextract_t,
@@ -541,32 +555,38 @@ async def _sync_teaching(world, start=date(2022, 9, 1), end=date(2022, 12, 31)):
         await sync_workload(session, world.upstream, world.teacher, world.period, start, end)
 
 
+async def _cli(world, *, expected=0):
+    dsn = os.environ["LKS_WORKLOAD_TEST_DSN"]
+    # Выполняем аргументы из рабочего шаблона без Docker и регистрации системного задания.
+    template = (BACKEND.parent / "infra/cron/workload.crontab").read_text(encoding="utf-8")
+    job = next(line for line in template.splitlines() if line.startswith("17 * * * * "))
+    command = job.split('docker compose -p "$LKS_PROJECT" exec -T api python ', 1)[1].split(" >> ", 1)[0]
+    arguments = Template(command).substitute(
+        TEACHER_ID=world.teacher,
+        PERIOD_ID=world.period,
+        DATE_FROM="2022-09-01",
+        DATE_TO="2022-12-31",
+    )
+    result = await asyncio.to_thread(
+        subprocess.run,
+        [sys.executable, *shlex.split(arguments)],
+        cwd=BACKEND,
+        env=os.environ
+        | {"PYTHONIOENCODING": "utf-8", "APP_ENV": "dev", "LKS_DB_DSN": dsn, "TANDEM_DB_DSN": dsn},
+        capture_output=True,
+        encoding="utf-8",
+    )
+    assert result.returncode == expected, result.stderr
+    return [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+
+
 async def test_teaching_workload_api_export_and_sync(client, teaching_world):
     """Сверить CLI, параллельный повтор, итоги общего потока, ставки и актуальное право на файл."""
     world = teaching_world
     params = {"teacher_id": str(world.teacher), "period_id": str(world.period)}
     url = "/api/v1/workload"
     assert (await client.get(url, params=params)).status_code == 503
-    dsn = os.environ["LKS_WORKLOAD_TEST_DSN"]
-    await asyncio.to_thread(
-        subprocess.run,
-        [
-            sys.executable,
-            "-m",
-            "scripts.sync_workload",
-            "--teacher-id",
-            str(world.teacher),
-            "--period-id",
-            str(world.period),
-            "--date-from",
-            "2022-09-01",
-            "--date-to",
-            "2022-12-31",
-        ],
-        cwd=BACKEND,
-        env=os.environ | {"APP_ENV": "dev", "LKS_DB_DSN": dsn, "TANDEM_DB_DSN": dsn},
-        check=True,
-    )
+    await _cli(world)
     await asyncio.gather(_sync_teaching(world), _sync_teaching(world))
     response = await client.get(url, params=params)
     assert response.status_code == 200
@@ -737,7 +757,7 @@ async def test_teaching_different_disciplines_and_period_scope(client, teaching_
         async with source.transaction():
             await source.execute("SET LOCAL lks.tandem_capture = 'off'")
             await source.execute("DELETE FROM app.discipline_offering WHERE offering_id=$1", second)
-            await source.execute("DELETE FROM app.workload_plan WHERE offering_id=$1", second)
+            await source.execute("DELETE FROM app.workload_snapshot WHERE offering_id=$1", second)
             await source.execute("DELETE FROM education.offering WHERE id IN ($1,$2)", second, other_period)
 
 
@@ -782,7 +802,9 @@ async def test_teaching_restored_offering_requires_new_snapshot(client, teaching
 async def test_teaching_binding_changes_during_read(teaching_world, monkeypatch, change):
     """Изменение состава или ключей каталога в ходе импорта отменяет публикацию всего снимка."""
     world = teaching_world
-    published = "SELECT offering_id,as_of FROM app.workload_plan WHERE teacher_id=$1 ORDER BY offering_id"
+    published = (
+        "SELECT offering_id,last_sync_at FROM app.workload_snapshot WHERE teacher_id=$1 ORDER BY offering_id"
+    )
     await _sync_teaching(world)
     before = await world.source.fetch(published, world.teacher)
     changed = False
@@ -1037,7 +1059,10 @@ async def test_workload_real_permissions(client, teaching_world, monkeypatch):
     assert (await client.get(url, params=params)).status_code == 401
     assert (await request(teacher)).json()["rates"][0]["staff_rate"] == "0.5"
     for role in (teacher, admin):
-        assert load_workbook(BytesIO((await request(role, "/export")).content)).sheetnames == ["Нагрузка"]
+        assert load_workbook(BytesIO((await request(role, "/export")).content)).sheetnames == [
+            "Нагрузка",
+            "Виды работ",
+        ]
     for path in ("", "/export"):
         for actor in (manager, mixed, denied):
             assert (await request(actor, path)).status_code == 403
@@ -1047,6 +1072,7 @@ async def test_workload_real_permissions(client, teaching_world, monkeypatch):
         assert (await request(mixed, path, world.linked)).status_code == 200
     data = (await request(admin)).json()
     assert "rates" not in data and "supplements" not in data and len(data["disciplines"]) == 2
+    assert all("rate" not in item and "extras" not in item for item in data["breakdown"])
     scoped = (await request(manager, offering=world.primary)).json()
     assert "rates" not in scoped and "supplements" not in scoped and len(scoped["disciplines"]) == 1
 
@@ -1112,6 +1138,7 @@ async def test_workload_previous_revision(teaching_world, damaged):
     world = teaching_world
     await _sync_teaching(world)
     async with world.sessions() as session:
+        await (await session.connection()).run_sync(_migrate_items, "downgrade")
         plan = text("SELECT offering_id,details FROM app.workload_plan ORDER BY offering_id")
         facts = text("SELECT * FROM app.workload_fact ORDER BY offering_id,event_id")
         initial_plan = (await session.execute(plan)).all()
@@ -1144,3 +1171,352 @@ async def test_workload_previous_revision(teaching_world, damaged):
         assert (await session.execute(plan)).all() == initial_plan
         assert (await session.execute(facts)).all() == initial_facts
         await session.rollback()
+
+
+def _migrate_items(connection, direction):
+    with Operations.context(MigrationContext.configure(connection)):
+        migration = import_module("migrations.versions.20261224_workload_items")
+        getattr(migration, direction)()
+
+
+async def test_workload_seed_and_migration(workload_world):
+    """Проверить повтор демо-периода и перенос существующих часов в обе стороны."""
+    async with workload_world.sessions() as session:
+        await seed_workload.seed(session)
+        await seed_workload.seed(session)
+        ids = {"teacher": seed_workload.TEACHER}
+        assert (
+            await session.scalar(
+                text("SELECT count(*) FROM app.workload_plan WHERE teacher_id=:teacher AND source='demo'"),
+                ids,
+            )
+            == 1
+        )
+        assert (
+            await session.scalar(
+                text(
+                    "SELECT sum(hours_fact) FROM app.workload_fact "
+                    "WHERE teacher_id=:teacher AND source='manual'"
+                ),
+                ids,
+            )
+            == 2
+        )
+        await session.rollback()
+
+
+async def test_workload_migrate_shared_plan(teaching_world):
+    """Перенести план общего потока и сохранить исходные данные без повторов."""
+    world = teaching_world
+    await _sync_teaching(world)
+    async with world.sessions() as session:
+        connection = await session.connection()
+        await connection.run_sync(_migrate_items, "downgrade")
+        old = (
+            await session.execute(
+                text(
+                    "SELECT offering_id,details-'fact_metadata',as_of "
+                    "FROM app.workload_plan ORDER BY offering_id"
+                )
+            )
+        ).all()
+        assert len(old) == 2
+        await connection.run_sync(_migrate_items, "upgrade")
+        assert (
+            old
+            == (
+                await session.execute(
+                    text(
+                        "SELECT offering_id,details,last_sync_at "
+                        "FROM app.workload_snapshot ORDER BY offering_id"
+                    )
+                )
+            ).all()
+        )
+        assert await session.scalar(text("SELECT count(*) FROM app.workload_plan")) == 2
+        assert (
+            await session.scalar(
+                text(
+                    "SELECT sum(hours_fact) FROM app.workload_fact "
+                    "WHERE teacher_id=:teacher AND source='schedule'"
+                ),
+                {"teacher": world.teacher},
+            )
+            == 6
+        )
+        assert await session.scalar(text("SELECT max(cursor) FROM app.workload_snapshot")) == 2
+        assert await session.scalar(text("SELECT bool_and(work_type='lecture') FROM app.workload_fact"))
+        assert await session.scalar(
+            text(
+                "SELECT bool_and(rate=0.5 AND work_type<>'unspecified' AND extras<>'{}') "
+                "FROM app.workload_plan"
+            )
+        )
+        await session.rollback()
+
+
+async def test_workload_calendar_detail_and_export(client, teaching_world):
+    """Сверить контрольную неделю, детализацию, пустой период, суммы файла и ошибки доступа."""
+    world = teaching_world
+    url = "/api/v1/workload"
+    window = {"from": "2022-09-01", "to": "2022-09-07"}
+    assert (await client.get(url, params=window)).status_code == 503
+    await _sync_teaching(world)
+    data = (await client.get(url, params=window)).json()
+    # Одно завершённое занятие по две академические единицы, ещё три вне основной версии.
+    assert data["plan_coverage"] == "partial"
+    assert data["totals"] == {"planned_hours": "25.25", "actual_hours": "2", "delta_hours": "-23.25"}
+    detail = await client.get(url + "/detail", params=window | {"offering_id": str(world.primary)})
+    assert detail.status_code == 200
+    items = detail.json()["breakdown"]
+    assert [(row["work_type"], row["hours_plan"], row["hours_fact"], row["delta"]) for row in items] == [
+        ("lecture", "24", "2", "-22"),
+        ("practice", "1.25", "0", "-1.25"),
+    ]
+    assert items[0]["rate"] == data["rates"] and items[0]["extras"] == data["supplements"]
+    assert len(items[0]["extras"]) == 1
+    assert (await client.get(url + "/detail", params=window)).status_code == 400
+    for path in ("", "/detail", "/export"):
+        denied = await client.get(
+            url + path, params=window | {"teacher_id": str(uuid4()), "offering_id": str(world.primary)}
+        )
+        assert denied.status_code == 403 and "content-disposition" not in denied.headers
+    file = await client.get(url + "/export", params=window | {"format": "xlsx"})
+    assert file.status_code == 200
+    assert f"workload_{world.teacher}_2022-09-01_2022-09-07.xlsx" in file.headers["content-disposition"]
+    book = load_workbook(BytesIO(file.content))
+    assert "полных периодов" in book.active["C3"].value
+    assert list(book.active.values)[-1][2:] == tuple(map(float, data["totals"].values()))
+    assert [row[4:] for row in list(book["Виды работ"].values)[1:]] == [(24, 2, -22), (1.25, 0, -1.25)] * 2
+    full = (await client.get(url, params=window | {"to": "2022-12-31"})).json()
+    assert full["plan_coverage"] == "full" and full["totals"]["actual_hours"] == "3"
+    empty = {"from": "2023-01-01", "to": "2023-01-07"}
+    result = await client.get(url, params=empty)
+    assert result.status_code == 200
+    assert result.json()["plan_coverage"] == "empty"
+    assert result.json()["disciplines"] == result.json()["breakdown"] == []
+    assert set(result.json()["totals"].values()) == {"0"}
+    export = await client.get(url + "/export", params=empty)
+    assert list(load_workbook(BytesIO(export.content)).active.values)[-1][2:] == (0, 0, 0)
+    await world.source.execute("DELETE FROM app.workload_plan WHERE teacher_id=$1", world.teacher)
+    for path in (url, url + "/export"):
+        assert (await client.get(path, params=window)).status_code == 503
+    await _sync_teaching(world)
+    await world.source.execute("DELETE FROM app.workload_snapshot WHERE offering_id=$1", world.primary)
+    assert (await client.get(url, params=empty)).status_code == 503
+
+
+async def test_workload_substitute_without_plan(client, teaching_world):
+    """Учесть фактическую замену без собственной строки плана только при активной привязке."""
+    world = teaching_world
+    url = "/api/v1/workload"
+    window = {"from": "2022-09-05", "to": "2022-09-11"}
+    await world.source.execute("""
+        DELETE FROM public.epl_time_item_edu_load_t WHERE id IN (1,2);
+        UPDATE public.ttevent2pps_t SET pps_id=1 WHERE event_id=6;
+    """)
+    await _sync_teaching(world)
+    response = (await client.get(url, params=window)).json()
+    assert response["totals"] == {"planned_hours": "0", "actual_hours": "2", "delta_hours": "2"}
+    assert response["rates"] == response["supplements"] == []
+    # Для отчёта об исполнении индивидуального плана такая связь остаётся неподтверждённой.
+    report = await client.post("/api/v1/reports/export", json=_report_request(world.primary))
+    assert report.status_code == 503
+    await world.source.execute("UPDATE public.ttevent2pps_t SET pps_id=2 WHERE event_id=6")
+    await _sync_teaching(world)
+    assert (await client.get(url, params=window)).json()["totals"]["actual_hours"] == "0"
+    assert await _import_courses(world) == 0
+    assert (await client.get(url, params=window)).status_code == 403
+
+
+async def test_workload_source_outage(client, teaching_world):
+    """Проверить метрики и сохранность опубликованного плана при отказе источника."""
+    world = teaching_world
+    events = await _cli(world)
+    sql = """SELECT id, external_id, hours_plan, work_type, rate, extras, discipline_offering_id
+             FROM app.workload_plan WHERE teacher_id=$1 ORDER BY external_id"""
+    original = await world.source.fetch(sql, world.teacher)
+    assert [row["work_type"] for row in original] == ["lecture", "practice"]
+    assert all(row["discipline_offering_id"] is None and row["rate"] == 0.5 for row in original)
+    assert len(json.loads(original[0]["extras"])) == 4
+    await world.source.execute("UPDATE public.epl_time_item_edu_load_t SET timeamountaslong_p=100 WHERE id=1")
+    events += await _cli(world)
+    current = await world.source.fetch(sql, world.teacher)
+    assert [row["id"] for row in current] == [row["id"] for row in original]
+    assert current[0]["hours_plan"] == 1
+    url = "/api/v1/workload"
+    params = {"period_id": str(world.period)}
+    published = (await client.get(url, params=params)).json()
+    await world.source.execute("ALTER TABLE public.epl_time_item_edu_load_t RENAME TO unavailable_plan")
+    try:
+        events += await _cli(world, expected=1)
+        assert (await client.get(url, params=params)).json() == published
+        assert await world.source.fetch(sql, world.teacher) == current
+    finally:
+        await world.source.execute("ALTER TABLE public.unavailable_plan RENAME TO epl_time_item_edu_load_t")
+    success = [event for event in events if event["event"] == "workload_sync_completed"]
+    assert len(success) == 2 and success[-1]["fact_recalculated"] == 2
+    assert datetime.fromisoformat(success[-1]["last_sync_at"]) == datetime.fromisoformat(published["as_of"])
+    assert events[-1]["event"] == "workload_sync_failed" and events[-1]["stage"] == "source"
+    assert all(record["duration_ms"] >= 0 for record in (*success, events[-1]))
+    assert all(key not in str(events) for key in (str(world.teacher), "1000.75", "amount_rub"))
+
+
+async def test_workload_full_type_code(client, teaching_world):
+    """Сохранить код максимальной длины в плане, факте и файле без формулы Excel."""
+    world = teaching_world
+    code = "=\x07" + "П" * 253
+    await world.source.execute("UPDATE public.epp_group_type_t SET code_p=$1 WHERE id=1", code)
+    await _sync_teaching(world)
+    for sql in (
+        "SELECT work_type FROM app.workload_plan WHERE teacher_id=$1 AND external_id='1'",
+        "SELECT work_type FROM app.workload_fact WHERE teacher_id=$1 AND event_id='1'",
+    ):
+        assert await world.source.fetchval(sql, world.teacher) == code
+    params = {"period_id": str(world.period)}
+    response = await client.get("/api/v1/workload/export", params=params)
+    cell = load_workbook(BytesIO(response.content))["Виды работ"]["B2"]
+    assert cell.data_type == "s" and cell.value == code.replace("\x07", "�")
+
+
+async def test_workload_teacher_transfer(client, teaching_world, monkeypatch):
+    """Перенести одно занятие по фактическому преподавателю без изменения двух планов."""
+    world = teaching_world
+    source = world.source
+    second = UUID(await source.fetchval("SELECT guid_p FROM public.personrole_t WHERE id=2"))
+    # В синтетическом источнике проверяем несколько последовательных пересчётов без ожидания квоты.
+    monkeypatch.setattr("app.source.tandem.client._requests", deque(maxlen=1))
+    await source.execute("""
+        UPDATE public.epl_pl_pps_t SET workperiodrateaslong_p=10000 WHERE id=301;
+        UPDATE public.epl_time_item_edu_load_t SET timeamountaslong_p=600 WHERE id=3;
+    """)
+
+    async def load_second():
+        async with world.sessions.begin() as session:
+            return await sync_courses(session, TandemCourseSource(world.upstream), second, world.period)
+
+    async def refresh(teacher):
+        async with world.sessions() as session:
+            await sync_workload(
+                session, world.upstream, teacher, world.period, date(2022, 9, 1), date(2022, 12, 31)
+            )
+
+    async def check(teacher, planned, actual):
+        app.state.identity_provider.authenticate.return_value = User(str(teacher), "teacher", ("teacher",))
+        url = "/api/v1/workload"
+        params = {"period_id": str(world.period)}
+        result = await client.get(url, params=params)
+        assert result.status_code == 200
+        expected = (planned, actual, actual - planned)
+        assert tuple(map(float, result.json()["totals"].values())) == expected
+        file = await client.get(url + "/export", params=params)
+        assert list(load_workbook(BytesIO(file.content)).active.values)[-1][2:] == expected
+
+    try:
+        assert await load_second() == 2
+        for old, new in ((3, 2), (1, 4), (1, 4), (1, 2)):
+            if new == 4:
+                await source.execute("UPDATE public.ttevent2pps_t SET pps_id=2 WHERE event_id=1")
+            elif old == 1:
+                await source.execute("DELETE FROM public.ttevent_t WHERE id=1")
+            await refresh(world.teacher)
+            await refresh(second)
+            await check(world.teacher, 25.25, old)
+            await check(second, 6, new)
+        await source.execute("UPDATE public.epl_ind_plan_t SET archival_p=true WHERE id=201")
+        assert await load_second() == 0
+        with pytest.raises(ApiError, match="workload_not_found"):
+            await refresh(second)
+        params = {"period_id": str(world.period)}
+        assert (await client.get("/api/v1/workload", params=params)).status_code == 403
+        await source.execute("UPDATE public.epl_ind_plan_t SET archival_p=false WHERE id=201")
+        assert await load_second() == 2
+        assert (await client.get("/api/v1/workload", params=params)).status_code == 503
+        await refresh(second)
+        await check(second, 6, 2)
+    finally:
+        async with source.transaction():
+            await source.execute("SET LOCAL lks.tandem_capture='off'")
+            await source.execute("DELETE FROM app.workload_snapshot WHERE teacher_id=$1", second)
+            await source.execute("DELETE FROM app.workload_plan WHERE teacher_id=$1", second)
+            await source.execute(
+                """
+                DELETE FROM app.discipline_offering WHERE offering_id IN
+                (SELECT id FROM education.offering WHERE teacher_id=$1)
+            """,
+                second,
+            )
+            await source.execute(
+                "DELETE FROM education.offering WHERE teacher_id=$1 AND id<>$2", second, world.foreign
+            )
+
+
+async def test_workload_multiple_periods(client, teaching_world):
+    """Проверить допуск до отбора дат и сохранить все изменения ставок и выплат между периодами."""
+    world = teaching_world
+    await _sync_teaching(world)
+    second, period = uuid4(), uuid4()
+    url = "/api/v1/workload"
+    window = {"from": "2022-09-01", "to": "2023-05-31"}
+    async with world.source.transaction():
+        await world.source.execute("SET LOCAL lks.tandem_capture='off'")
+        await world.source.execute("INSERT INTO public.epp_year_part_t VALUES(10,12,$1,13)", str(period))
+        await world.source.execute(
+            """
+            INSERT INTO education.offering(id,teacher_id,period_id,curriculum_unit_id,group_id)
+            VALUES ($1,$2,$3,$4,$5)
+        """,
+            second,
+            world.teacher,
+            period,
+            world.discipline,
+            world.group_a,
+        )
+        await world.source.execute(
+            """
+            INSERT INTO app.discipline_offering(offering_id,registry_id,part_id,title,active)
+            SELECT $1,registry_id,part_id,title,true FROM app.discipline_offering WHERE offering_id=$2
+        """,
+            second,
+            world.primary,
+        )
+    try:
+        for path in (url, url + "/export"):
+            assert (await client.get(path, params=window)).status_code == 503
+        world.provider.has_access.side_effect = lambda actor, resource, key, action: key != str(second)
+        for path in (url, url + "/export"):
+            assert (await client.get(path, params=window)).status_code == 403
+        world.provider.has_access.side_effect = None
+        await world.source.execute("""
+            UPDATE public.epl_pl_pps_t SET staffrateaslong_p=7500 WHERE id=300;
+            UPDATE public.employeepayment_t SET paymentvalue_p=10 WHERE id=2;
+        """)
+        async with world.sessions() as session:
+            await sync_workload(
+                session, world.upstream, world.teacher, period, date(2023, 1, 1), date(2023, 5, 31)
+            )
+        data = (await client.get(url, params=window)).json()
+        assert data["totals"]["planned_hours"] == "9025.25" and data["period_id"] is None
+        assert [(rate["period_id"], rate["staff_rate"]) for rate in data["rates"]] == [
+            (str(world.period), "0.5"),
+            (str(period), "0.75"),
+        ]
+        assert [entry["value"] for entry in data["supplements"] if entry["unit"] == "base_percent"] == [
+            "5",
+            "10",
+        ]
+        assert {row["rate"][0]["staff_rate"] for row in data["breakdown"]} == {"0.5", "0.75"}
+        file = await client.get(url + "/export", params=window)
+        book = load_workbook(BytesIO(file.content))
+        assert list(book["Ставки"].values)[1:] == [(0.5, 1, str(world.period)), (0.75, 1, str(period))]
+        assert [row[4] for row in book["Доплаты"].values if row[5] == "% от базового оклада"] == [5, 10]
+        world.provider.has_access.side_effect = lambda actor, resource, key, action: key != str(second)
+        first_only = window | {"to": "2022-12-31"}
+        assert (await client.get(url, params=first_only)).status_code == 200
+        assert (await client.get(url, params=window)).status_code == 403
+    finally:
+        async with world.source.transaction():
+            await world.source.execute("SET LOCAL lks.tandem_capture='off'")
+            await world.source.execute("DELETE FROM app.discipline_offering WHERE offering_id=$1", second)
+            await world.source.execute("DELETE FROM app.workload_snapshot WHERE offering_id=$1", second)
+            await world.source.execute("DELETE FROM education.offering WHERE id=$1", second)

@@ -6,9 +6,9 @@ from decimal import Decimal
 from uuid import UUID
 
 from app.core.errors import ApiError
-from app.schemas.workload import WorkloadDetails, WorkloadRate, WorkloadSupplement
+from app.schemas.workload import WorkloadDetails, WorkloadItem, WorkloadRate, WorkloadSupplement
 from app.source.tandem.client import TandemReadSnapshot
-from app.source.tandem.queries import WORKLOAD_EVENTS_CTE
+from app.source.tandem.queries import ACTIVE_EVENT_PREDICATES, WORKLOAD_EVENTS_CTE
 from app.source.tandem.workload import select_workload
 
 _LIMIT = 10_000
@@ -24,19 +24,20 @@ LIMIT 2
 """
 _PLAN = """
 SELECT i.id, i.timeamountaslong_p AS amount, part.guid_p AS part_guid, registry.guid_p AS registry_guid,
-       p.id AS assignment, p.employeepost_id AS post,
+       t.code_p AS work_type, p.id AS assignment, p.employeepost_id AS post,
        p.staffrateaslong_p AS staff_rate, p.workperiodrateaslong_p AS period_fraction
 FROM public.epl_time_item_edu_load_t i
 JOIN public.epp_reg_element_part_t part ON part.id = i.eppregistryelementpart_id
 JOIN public.epp_reg_base_t registry ON registry.id = part.registryelement_id
 JOIN public.epl_ind_plan_2_planned_pps_t l ON l.id = i.eplindplan2plannedppsrel_id
 JOIN public.epl_pl_pps_t p ON p.id = l.plannedpps_id
+LEFT JOIN public.epp_group_type_t t ON t.id = i.eppgrouptype_id
 WHERE i.id = ANY($1::bigint[])
 ORDER BY i.id
 """
 
 _SUPPLEMENTS = """
-SELECT ep.id, ep.begindate_p AS date_from, ep.enddate_p AS date_to,
+SELECT ep.id, ep.employeepost_id AS post, ep.begindate_p AS date_from, ep.enddate_p AS date_to,
        ep.amount_p::numeric AS amount_rub, ep.paymentvalue_p::numeric AS value,
        CASE t.code_p WHEN '3' THEN 'compensation' WHEN '5' THEN 'incentive' END AS kind,
        CASE u.code_p WHEN '1' THEN 'rub' WHEN '2' THEN 'base_percent'
@@ -51,21 +52,40 @@ ORDER BY ep.id
 LIMIT $4
 """
 
+_TEACHER_EVENTS = """
+SELECT DISTINCT e.id
+FROM public.ttevent_t e
+JOIN public.timetableversion_t v ON v.id = e.timetableversion_id
+JOIN public.ttevent2pps_t tp ON tp.event_id = e.id
+JOIN public.personrole_t role ON role.id = tp.pps_id
+JOIN public.ttevent2realedugroup_t eg ON eg.event_id=e.id
+JOIN public.epp_real_edu_group_t g ON g.id=eg.realedugroup_id
+JOIN public.epp_year_part_t yp ON yp.id=g.yearpart_id
+WHERE replace(lower(role.guid_p), '-', '')=$1
+  AND __ACTIVE_EVENT_PREDICATES__
+  AND replace(lower(yp.guid_p), '-', '')=$4
+  AND (e.date_p < $5 OR (e.date_p = $5 AND e.endtime_p <= $6))
+LIMIT $7
+""".replace("__ACTIVE_EVENT_PREDICATES__", ACTIVE_EVENT_PREDICATES)
+
 _EVENTS = """
 __WORKLOAD_EVENTS_CTE__
-SELECT e.id, e.date_p, e.starttime_p, e.endtime_p, bell.periodduration_p AS hours,
+ , workload_groups AS (
+    SELECT eg.id, array_agg(DISTINCT coalesce(t.code_p, 'unspecified')) AS work_types
+    FROM matched_event_ids eg
+    JOIN public.epp_real_edu_group_t g ON g.id = eg.realedugroup_id
+    JOIN public.epp_year_part_t yp ON yp.id = g.yearpart_id
+    LEFT JOIN public.epp_group_type_t t ON t.id = g.type_id
+    WHERE g.activitypart_id = $4 AND replace(lower(yp.guid_p), '-', '') = $6
+    GROUP BY eg.id
+)
+SELECT e.id, eg.work_types, e.date_p, e.starttime_p, e.endtime_p, bell.periodduration_p AS hours,
        b.starttime_p AS bell_start, b.endtime_p AS bell_end
 FROM public.ttevent_t e
+JOIN workload_groups eg ON eg.id = e.id
 LEFT JOIN public.sc_bell_entry b ON b.id = e.bellentry_id AND b.schedule_id = e.bell_id
 LEFT JOIN public.sc_bell bell ON bell.id = b.schedule_id
 WHERE EXISTS (SELECT 1 FROM public.ttevent2pps_t p WHERE p.event_id = e.id AND p.pps_id = $5)
-  AND EXISTS (
-      SELECT 1 FROM matched_event_ids eg
-      JOIN public.epp_real_edu_group_t g ON g.id = eg.realedugroup_id
-      JOIN public.epp_year_part_t yp ON yp.id = g.yearpart_id
-      WHERE eg.id = e.id AND g.activitypart_id = $4
-        AND replace(lower(yp.guid_p), '-', '') = $6
-  )
 ORDER BY e.id
 LIMIT $7
 """.replace("__WORKLOAD_EVENTS_CTE__", WORKLOAD_EVENTS_CTE)
@@ -78,6 +98,7 @@ class CompletedEvent:
     event_id: str
     lesson_date: date
     hours: int
+    work_type: str
 
 
 def _unmapped() -> ApiError:
@@ -99,6 +120,30 @@ async def validate_period(
         raise ApiError(422, "workload_period_outside_year", "Период выходит за границы учебного года")
 
 
+async def completed_slots(
+    snapshot: TandemReadSnapshot,
+    teacher_id: UUID,
+    period_id: UUID,
+    date_from: date,
+    date_to: date,
+    as_of: datetime,
+) -> set[str]:
+    """Получить ключи завершённых слотов преподавателя для служебной сверки без назначения прав."""
+    rows = await snapshot.fetch(
+        _TEACHER_EVENTS,
+        teacher_id.hex,
+        date_from,
+        date_to,
+        period_id.hex,
+        as_of.date(),
+        as_of.hour * 60 + as_of.minute,
+        _LIMIT + 1,
+    )
+    if len(rows) > _LIMIT:
+        raise _unmapped()
+    return {str(row["id"]) for row in rows}
+
+
 async def read_teaching_workload(
     snapshot: TandemReadSnapshot,
     teacher_id: UUID,
@@ -108,6 +153,7 @@ async def read_teaching_workload(
     date_from: date,
     date_to: date,
     as_of: datetime,
+    part_id: UUID,
 ) -> tuple[WorkloadDetails, list[CompletedEvent]]:
     """Прочитать нагрузку по подтверждённой реализации в едином снимке Тандема."""
     if (
@@ -117,7 +163,9 @@ async def read_teaching_workload(
         or int(group_id) > 2**63 - 1
     ):
         raise _unmapped()
-    selected = await select_workload(snapshot, teacher_id, curriculum_unit_id, period_id, int(group_id))
+    selected = await select_workload(
+        snapshot, teacher_id, curriculum_unit_id, period_id, int(group_id), part_id
+    )
     rows = await snapshot.fetch(_PLAN, selected.items)
     items = {row["id"]: row["amount"] for row in rows}
     if len(items) != len(selected.items) or None in items.values():
@@ -139,9 +187,31 @@ async def read_teaching_workload(
     )
     if len(payments) > _LIMIT:
         raise _unmapped()
+    parts = rows[:1] or await snapshot.fetch(
+        """
+        SELECT p.guid_p AS part_guid, r.guid_p AS registry_guid
+        FROM public.epp_reg_element_part_t p
+        JOIN public.epp_reg_base_t r ON r.id=p.registryelement_id
+        WHERE p.id=$1
+        """,
+        selected.part,
+    )
+    if len(parts) != 1:
+        raise _unmapped()
+    by_post: dict[int, list[int]] = {}
+    for payment in payments:
+        by_post.setdefault(payment["post"], []).append(payment["id"])
     details = WorkloadDetails(
-        part=rows[0]["part_guid"],
-        registry=rows[0]["registry_guid"],
+        part=parts[0]["part_guid"],
+        registry=parts[0]["registry_guid"],
+        links={
+            row["id"]: WorkloadItem(
+                work_type=row["work_type"] or "unspecified",
+                assignment=row["assignment"],
+                payments=by_post.get(row["post"], []),
+            )
+            for row in rows
+        },
         items=items,
         rates=rates,
         supplements={row["id"]: WorkloadSupplement.model_validate(row) for row in payments},
@@ -168,5 +238,7 @@ async def read_teaching_workload(
                 continue
             if (start, end) != (entry["bell_start"], entry["bell_end"]) or not hours or hours < 0:
                 raise _unmapped()
-            events.append(CompletedEvent(str(entry["id"]), entry["date_p"], hours))
+            if len(entry["work_types"]) != 1:
+                raise _unmapped()
+            events.append(CompletedEvent(str(entry["id"]), entry["date_p"], hours, entry["work_types"][0]))
     return details, events

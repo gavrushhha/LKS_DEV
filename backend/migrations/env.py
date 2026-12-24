@@ -78,6 +78,7 @@ def include_name(name, type_, parent_names):  # type: ignore[no-untyped-def]
             "report_job",
             "report_schedule",
             "workload_plan",
+            "workload_snapshot",
             "workload_fact",
             "request_template",
             "student_request",

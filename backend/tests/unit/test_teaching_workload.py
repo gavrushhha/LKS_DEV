@@ -11,13 +11,13 @@ from app.core.lks_db import get_lks_session
 from app.integrations.access import AccessClient
 from app.main import app
 
-_PATHS = ["/api/v1/workload", "/api/v1/workload/export"]
+_PATHS = ["/api/v1/workload", "/api/v1/workload/export", "/api/v1/workload/detail"]
 
 
 @pytest.mark.parametrize("path", _PATHS)
 async def test_workload_policy_and_authentication(path, client, monkeypatch):
     """Отклонить роли без зоны и неподтверждённый UUID до обращения к Access."""
-    params = {"teacher_id": str(uuid4()), "period_id": str(uuid4())}
+    params = {"teacher_id": str(uuid4()), "period_id": str(uuid4()), "offering_id": str(uuid4())}
     response = await client.get(path, params=params)
     assert response.status_code == 401
     provider = AsyncMock(has_access=AsyncMock(return_value=True))
@@ -46,12 +46,18 @@ async def test_workload_explicit_denial_and_read_only(path, client, monkeypatch,
     db = AsyncMock()
     monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: user)
     monkeypatch.setitem(app.dependency_overrides, get_lks_session, lambda: db)
-    params = {"teacher_id": str(uuid4()), "period_id": str(uuid4())}
+    params = {"teacher_id": str(uuid4()), "period_id": str(uuid4()), "offering_id": str(uuid4())}
     response = await client.get(path, params=params)
     assert response.status_code == 403 and response.json()["code"] == "insufficient_scope"
     assert "content-disposition" not in response.headers
     for invalid in (
         {"planned_hours": "10"},
+        {"hours_plan": "10"},
+        {"rate": "1"},
+        {"from": "2026-01-01"},
+        {"to": "2026-01-01"},
+        {"from": "2026-02-01", "to": "2026-01-01"},
+        {"format": "pdf"},
         {"teacher_id": "bad"},
         {"period_id": ""},
         {"offering_id": "bad"},
