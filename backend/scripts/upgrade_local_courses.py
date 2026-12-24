@@ -12,11 +12,72 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import settings
 from app.core.lks_db import create_lks_engine
-from app.models.courses import DisciplineOffering, FosVersion, RpdVersion
 from scripts._common import validate_lks_write_dsn
 
 _OLD = "20261224_01"
 _NEW = "20261224_courses_roster"
+_LINK = "FOREIGN KEY (offering_id) REFERENCES education.offering(id)"
+_VERSION_COLUMNS = {
+    "id": "uuid",
+    "offering_id": "uuid",
+    "version": "integer",
+    "size": "integer",
+    "sha256": "character varying(64)",
+    "created_by": "uuid",
+    "created_at": "timestamp with time zone",
+}
+_OFFERING_COLUMNS = {
+    "offering_id": "uuid",
+    "registry_id": "uuid",
+    "part_id": "uuid",
+    "title": "character varying(500)",
+    "active": "boolean",
+}
+
+
+def _verify_legacy_tables(connection: Connection) -> None:
+    """Сверить фактическую схему с прежней миграцией независимо от текущих моделей."""
+    # Не допускать изменения таблиц между проверкой и сменой метки.
+    connection.execute(
+        text("LOCK TABLE app.discipline_offering, app.rpd_version, app.fos_version IN SHARE MODE")
+    )
+    for name in ("discipline_offering", "rpd_version", "fos_version"):
+        version = name != "discipline_offering"
+        columns = _VERSION_COLUMNS if version else _OFFERING_COLUMNS
+        actual = connection.execute(
+            text("""
+            SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull,
+                   pg_get_expr(d.adbin, d.adrelid), a.attidentity::text, a.attgenerated::text
+            FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+            LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
+            WHERE c.relnamespace = 'app'::regnamespace AND c.relname = :name
+              AND c.relkind = 'r' AND NOT c.relispartition AND a.attnum > 0 AND NOT a.attisdropped
+        """),
+            {"name": name},
+        )
+        if set(actual) != {
+            (key, kind, True, "now()" if key == "created_at" else None, "", "")
+            for key, kind in columns.items()
+        }:
+            raise ValueError
+        definitions = connection.execute(
+            text("""
+            SELECT conname, pg_get_constraintdef(oid), convalidated
+            FROM pg_catalog.pg_constraint
+            WHERE conrelid = to_regclass(:table) AND contype <> 'n'
+        """),
+            {"table": "app." + name},
+        )
+        expected = {
+            (f"{name}_pkey", "PRIMARY KEY (id)" if version else "PRIMARY KEY (offering_id)", True),
+            (f"{name}_offering_id_fkey", _LINK, True),
+        }
+        if version:
+            expected.add((f"uq_{name}", "UNIQUE (offering_id, version)", True))
+            expected.add((f"ck_{name}", "CHECK (((version > 0) AND (size > 0)))", True))
+        if set(definitions) != expected:
+            raise ValueError
 
 
 def upgrade_local(connection: Connection) -> None:
@@ -30,10 +91,11 @@ def upgrade_local(connection: Connection) -> None:
         raise ValueError
     if inspector.has_table("student_roster_link", schema="app"):
         raise ValueError
-    for model in (DisciplineOffering, RpdVersion, FosVersion):
-        columns = inspector.get_columns(model.__tablename__, schema="app")
-        if {row["name"] for row in columns} != set(model.__table__.columns.keys()):
-            raise ValueError
+    if not {"discipline_offering", "rpd_version", "fos_version"}.issubset(
+        inspector.get_table_names(schema="app")
+    ):
+        raise ValueError
+    _verify_legacy_tables(connection)
     directory = ScriptDirectory(str(Path(__file__).resolve().parents[1] / "migrations"))
     revision = directory.get_revision(_NEW)
     if revision is None or revision.down_revision != "20261220_01":

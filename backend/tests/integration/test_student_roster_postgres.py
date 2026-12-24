@@ -18,6 +18,7 @@ from test_courses_postgres import target as target
 
 from app.core.config import settings
 from app.main import app, lifespan
+from app.models.courses import FosVersion, RpdVersion
 from app.models.gradebook import GradebookJournalPlan
 from app.models.grading_rules import GradingStudentSource
 from app.models.journal import JournalStudent, StudentRosterLink
@@ -303,4 +304,51 @@ async def test_local_migration_guard(sessions):
         with pytest.raises(ValueError):
             await connection.run_sync(upgrade_local)
         assert await session.scalar(text("SELECT version_num FROM public.alembic_version")) == "20261224_01"
+        await session.rollback()
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "ALTER TABLE app.fos_version DROP CONSTRAINT uq_fos_version",
+        "ALTER TABLE app.rpd_version DROP CONSTRAINT ck_rpd_version; "
+        "ALTER TABLE app.rpd_version ALTER COLUMN version TYPE text",
+        "ALTER TABLE app.rpd_version DROP CONSTRAINT ck_rpd_version",
+        "ALTER TABLE app.rpd_version DROP CONSTRAINT rpd_version_pkey",
+        "ALTER TABLE app.fos_version DROP CONSTRAINT fos_version_offering_id_fkey",
+        "ALTER TABLE app.fos_version ALTER COLUMN sha256 TYPE varchar(70)",
+        "ALTER TABLE app.fos_version ALTER COLUMN created_at TYPE timestamp",
+        "ALTER TABLE app.fos_version ALTER COLUMN created_at DROP DEFAULT",
+        "ALTER TABLE app.discipline_offering ALTER COLUMN title DROP NOT NULL",
+        "ALTER TABLE app.discipline_offering RENAME TO old_offering; "
+        "CREATE VIEW app.discipline_offering AS SELECT * FROM app.old_offering",
+        "",
+    ],
+)
+async def test_local_migration_shape(sessions, course, damage):
+    """Проверить сохранность обеих историй при переходе и отказ при изменении исходной схемы."""
+    actor, _, _, offering, _ = course
+    async with sessions() as session:
+        await session.execute(text("UPDATE public.alembic_version SET version_num='20261224_01'"))
+        await session.execute(text("DROP TABLE app.student_roster_link"))
+        for model in (RpdVersion, FosVersion):
+            session.add(model(offering_id=offering, version=1, size=256, sha256="a" * 64, created_by=actor))
+        await session.flush()
+        connection = await session.connection()
+        for ddl in damage.split(";"):
+            if ddl:
+                await session.execute(text(ddl))
+        if damage:
+            with pytest.raises(ValueError):
+                await connection.run_sync(upgrade_local)
+        else:
+            await connection.run_sync(upgrade_local)
+        assert await session.scalar(text("SELECT version_num FROM public.alembic_version")) == (
+            "20261224_01" if damage else "20261224_courses_roster"
+        )
+        assert await session.scalar(text("SELECT to_regclass('app.student_roster_link') IS NOT NULL")) == (
+            not damage
+        )
+        for model in (RpdVersion, FosVersion):
+            assert await session.scalar(select(model.sha256).where(model.offering_id == offering)) == "a" * 64
         await session.rollback()
