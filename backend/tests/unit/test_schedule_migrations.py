@@ -35,7 +35,7 @@ from app.models.schedule_snapshot import (
 )
 from app.models.statement_support import StatementImportRequest
 from app.models.teacher_docs import DocApprovalTask, DocAttachment, DocItem, DocRouteStep, DocSedRegistration
-from app.models.workload import WorkloadFact, WorkloadPlan
+from app.models.workload import WorkloadFact, WorkloadPlan, WorkloadSnapshot
 
 BACKEND = Path(__file__).resolve().parents[2]
 VERSIONS = BACKEND / "migrations" / "versions"
@@ -82,7 +82,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
     config = Config(str(BACKEND / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND / "migrations"))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["20261224_workload"]
+    assert scripts.get_heads() == ["20261224_workload_items"]
 
     first = load_revision("20261127_01_schedule_snapshot.py")
     second = load_revision("7b44e6b809df_add_grading_scales.py")
@@ -112,6 +112,8 @@ def test_migrations_create_expected_columns_and_are_reversible():
     courses = load_revision("20261224_courses_roster.py")
     assert courses.down_revision == bells.revision
     workload = load_revision("20261224_workload.py")
+    items = load_revision("20261224_workload_items.py")
+    assert items.down_revision == workload.revision
     assert workload.down_revision == courses.revision
     assert report_job.down_revision == student_requests.revision
     assert student_requests.down_revision == teacher_docs.revision
@@ -272,6 +274,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
             bells.upgrade()
             courses.upgrade()
             workload.upgrade()
+            items.upgrade()
         assert "bell_catalog" in inspect(connection).get_table_names()
         assert connection.execute(text("SELECT source_kind FROM individual_plan")).scalar_one() == "view"
         inspector = inspect(connection)
@@ -308,6 +311,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
             DocApprovalTask,
             DocAttachment,
             DocSedRegistration,
+            WorkloadSnapshot,
             WorkloadPlan,
             WorkloadFact,
         ):
@@ -357,6 +361,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
         assert "tandem_outbox" in inspect(connection).get_table_names()
         assert "attendance_bulk_request" in inspect(connection).get_table_names()
         with Operations.context(context):
+            items.downgrade()
             workload.downgrade()
             courses.downgrade()
             bells.downgrade()
@@ -364,7 +369,9 @@ def test_migrations_create_expected_columns_and_are_reversible():
             teacher_docs.downgrade()
             curriculum_activities.downgrade()
             curriculum_source.downgrade()
-        assert not {"workload_plan", "workload_fact"} & set(inspect(connection).get_table_names())
+        assert not {"workload_plan", "workload_fact", "workload_snapshot"} & set(
+            inspect(connection).get_table_names()
+        )
         assert not {"report_job", "report_schedule"} & set(inspect(connection).get_table_names())
         assert not {"discipline_offering", "rpd_version", "fos_version", "student_roster_link"} & set(
             inspect(connection).get_table_names()
