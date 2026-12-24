@@ -12,7 +12,7 @@ from app.integrations.access import AccessClient
 from app.models.curriculum import IndividualPlan, PlanItem, TrajectoryAssignment
 from app.models.journal import JournalStudent, Offering
 from app.models.schedule_dictionary import ScheduleDiscipline
-from app.repositories.curriculum import offering_matches_discipline
+from app.repositories.curriculum import offering_matches_discipline, offering_registry_id
 from app.repositories.dictionary_read import dictionary_model
 
 
@@ -68,7 +68,7 @@ async def _require_teaching_scope(
     discipline = dictionary_model(ScheduleDiscipline, settings.dictionary_db_schema)
     scope = (
         await session.execute(
-            select(Offering.curriculum_unit_id, discipline.source_guid)
+            select(offering_registry_id(), discipline.source_guid)
             .select_from(Offering)
             .join(JournalStudent, JournalStudent.group_id == Offering.group_id)
             .join(discipline, discipline.source_id == discipline_id)
