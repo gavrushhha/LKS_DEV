@@ -24,6 +24,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
+from app.models.grading_scale import GradingScale
 
 
 class JournalStudent(Base):
@@ -58,7 +59,7 @@ class Offering(Base):
     teacher_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     group_id: Mapped[str] = mapped_column(String(64), ForeignKey("education.schedule_group.source_id"))
     period_id: Mapped[uuid.UUID] = mapped_column(Uuid)
-    grading_scale_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("education.grading_scale.id"))
+    grading_scale_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey(GradingScale.id))
 
 
 class Lesson(Base):

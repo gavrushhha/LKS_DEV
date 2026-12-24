@@ -48,6 +48,7 @@ from app.source.tandem.courses import Assignment
 from scripts.sync_courses import sync
 
 pytestmark = pytest.mark.integration
+BACKEND = Path(__file__).resolve().parents[2]
 
 
 def _test_url(key):
@@ -68,7 +69,7 @@ def target():
     url = _test_url("LKS_COURSES_TEST_DSN")
     subprocess.run(  # noqa: S603
         [sys.executable, "-m", "alembic", "upgrade", "head"],
-        cwd=Path(__file__).resolve().parents[2],
+        cwd=BACKEND,
         env=os.environ | {"APP_ENV": "dev", "LKS_DB_DSN": url.render_as_string(hide_password=False)},
         check=True,
     )
@@ -339,8 +340,9 @@ CREATE TABLE IF NOT EXISTS eppedugroupcache_t(realedugroup_id bigint, group_id b
 """
 
 
-async def test_read_only_import(target, sessions, monkeypatch):
-    """Пройти реальный SELECT из отдельной базы и параллельное создание нового закрепления."""
+@pytest.mark.parametrize("entrypoint", ["parallel", "cli"])
+async def test_read_only_import(target, sessions, monkeypatch, entrypoint):
+    """Создать закрепление при параллельном импорте и в чистом процессе CLI."""
     source = _test_url("LKS_COURSES_SOURCE_TEST_DSN")
     assert source.database != target.database
     teacher, period, registry, part = (uuid4() for _ in range(4))
@@ -395,7 +397,36 @@ async def test_read_only_import(target, sessions, monkeypatch):
         assert missing.value.code == "course_group_missing"
         async with sessions.begin() as session:
             session.add(ScheduleGroup(source_id=str(group)))
-        assert await asyncio.gather(sync(teacher, period), sync(teacher, period)) == [1, 1]
+        if entrypoint == "cli":
+            created = []
+            for _ in range(2):
+                await asyncio.to_thread(
+                    subprocess.run,
+                    [
+                        sys.executable,
+                        "-m",
+                        "scripts.sync_courses",
+                        "--teacher-id",
+                        str(teacher),
+                        "--period-id",
+                        str(period),
+                    ],
+                    cwd=BACKEND,
+                    env=os.environ
+                    | {
+                        "APP_ENV": "dev",
+                        "LKS_DB_DSN": target.render_as_string(hide_password=False),
+                        "TANDEM_DB_DSN": source.render_as_string(hide_password=False),
+                    },
+                    check=True,
+                    timeout=60,
+                )
+                async with sessions() as session:
+                    ids = await session.scalars(select(Offering.id).where(Offering.teacher_id == teacher))
+                    created.append(ids.one())
+            assert created[0] == created[1]
+        else:
+            assert await asyncio.gather(sync(teacher, period), sync(teacher, period)) == [1, 1]
         async with sessions() as session:
             one = (await session.scalars(select(Offering).where(Offering.teacher_id == teacher))).one()
             assert one.group_id == str(group) and one.period_id == period
