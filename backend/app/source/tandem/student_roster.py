@@ -39,7 +39,7 @@ SELECT st.id AS source_id, role.guid_p AS student_id, st.group_id,
            AND (st.group_id IS NULL OR g.archival_p IS NOT NULL) AS consistent,
        NOT st.archival_p AND NOT g.archival_p
            AND ((status.shorttitle_p = 'а' AND status.active_p IS TRUE)
-                OR (status.shorttitle_p = 'аоб' AND $2::boolean))
+                OR status.shorttitle_p = 'аоб')
            AND (ex.excluded IS NULL OR res.restored > ex.excluded) AS enrolled,
        nullif(trim(h.lastname_p), '') || ' ' || nullif(trim(h.firstname_p), '')
            || coalesce(' ' || nullif(trim(h.middlename_p), ''), '') AS full_name
@@ -100,16 +100,12 @@ def _decode(rows: list[dict[str, Any]]) -> dict[UUID, RosterEntry]:
 
 async def read_roster(client: TandemClient) -> dict[UUID, RosterEntry]:
     """Сверить полноту снимка и прочитать ровно одну строку на студенческую роль."""
-    if not settings.student_roster_academic_leave:
-        raise InvalidRoster
     await client.connect()
     async with client.read_snapshot() as snapshot:
         count = (await snapshot.fetch("SELECT count(*) AS n FROM public.student_t"))[0]["n"]
         if not 0 < count <= settings.dictionary_max_records:
             raise InvalidRoster
-        rows = await snapshot.fetch(
-            _ROSTER_SQL, count + 1, settings.student_roster_academic_leave == "include"
-        )
+        rows = await snapshot.fetch(_ROSTER_SQL, count + 1)
         if len(rows) != count:
             raise InvalidRoster
     return _decode(rows)

@@ -65,7 +65,6 @@ async def source(target, monkeypatch):
     assert url.database != target.database and url.database.endswith("roster_source_test")
     monkeypatch.setattr(settings, "tandem_db_dsn", SecretStr(url.render_as_string(hide_password=False)))
     monkeypatch.setattr(settings, "lks_db_dsn", SecretStr(target.render_as_string(hide_password=False)))
-    monkeypatch.setattr(settings, "student_roster_academic_leave", "exclude")
     monkeypatch.setattr("app.source.tandem.client._requests", deque())
     conn = await asyncpg.connect(url.set(drivername="postgresql").render_as_string(hide_password=False))
     reader = TandemClient()
@@ -234,19 +233,22 @@ async def test_schema_before_source(sessions):
         await session.rollback()
 
 
-async def test_leave(sessions, source, monkeypatch):
-    """Проверить варианты учёта академического отпуска при сохранении группы в истории."""
+async def test_leave(sessions, source):
+    """Сохранить группу при переходе в академический отпуск до прекращения членства."""
     conn, reader = source
     assert await _sync(sessions, reader) == 2
     await conn.execute("""
         UPDATE student_t SET status_id=3 WHERE id=1;
         UPDATE stud_prop_history_element_t SET statuslink_id=3 WHERE id=1;
     """)
-    assert await _sync(sessions, reader) == 1
-    assert await _group(sessions) is None
-    monkeypatch.setattr(settings, "student_roster_academic_leave", "include")
     assert await _sync(sessions, reader) == 2
     assert await _group(sessions) == "11"
+    await conn.execute("""
+        INSERT INTO abstractstudentextract_t VALUES (1,1,true);
+        INSERT INTO excludestuextract_t VALUES(1,current_date);
+    """)
+    assert await _sync(sessions, reader) == 1
+    assert await _group(sessions) is None
 
 
 async def test_concurrent_and_bounded(sessions, source, monkeypatch):
