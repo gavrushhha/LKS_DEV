@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import case, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import User, grade_actor_id
@@ -12,6 +12,7 @@ from app.core.errors import ApiError
 from app.integrations.access import AccessClient
 from app.models.journal import Grade, JournalStudent, Lesson, Offering
 from app.repositories.journal_repository import OfferingReadScope
+from app.repositories.teaching import active_assignment
 
 
 @dataclass(frozen=True)
@@ -19,7 +20,7 @@ class JournalResource:
     """Серверная принадлежность дисциплины преподавателю и группе."""
 
     id: UUID
-    teacher_id: UUID
+    teacher_id: UUID | None
     group_id: str
 
 
@@ -49,7 +50,11 @@ class JournalAccess:
             raise ApiError(403, "insufficient_scope", "Нет прав на операцию журнала")
         if action == "write":
             grade_actor_id(user)
-        query = select(Offering.id, Offering.teacher_id, Offering.group_id)
+        query = select(
+            Offering.id,
+            case((active_assignment(), Offering.teacher_id)).label("teacher_id"),
+            Offering.group_id,
+        )
         if kind == "lesson":
             query = query.join(Lesson, Lesson.offering_id == Offering.id).where(Lesson.id == resource_id)
         elif kind == "grade":
@@ -77,7 +82,7 @@ class JournalAccess:
         """Проверить одновременно область пользователя и решения по дисциплине и группе."""
         roles = set(user.roles)
         privileged = bool(roles & {"methodist", "admin"})
-        own = "teacher" in roles and user.id == str(resource.teacher_id)
+        own = "teacher" in roles and resource.teacher_id is not None and user.id == str(resource.teacher_id)
         groups = set(user.schedule_group_ids) if roles & {"student", "curator"} else set()
         if "parent" in roles and user.schedule_child_ids:
             groups.update(user.journal_child_group_ids)

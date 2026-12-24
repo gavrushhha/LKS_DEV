@@ -28,6 +28,7 @@ from app.repositories.grading_rules import CheckedRules, GradingRuleRepository, 
 from app.repositories.journal_read_scope import JournalReadScope
 from app.repositories.journal_summary import JournalSummaryRepository
 from app.repositories.statement_state import read_statement_status, require_writable_statement
+from app.repositories.teaching import assignment_is_active
 from app.schemas.dictionaries import GradingScale as ScaleSchema
 from app.schemas.grading_management import (
     ControlElementCreate,
@@ -132,7 +133,12 @@ class OfferingGradingService:
         allowed |= (
             bool(roles & {"program_head", "department_staff"}) and offering_id in user.managed_offering_ids
         )
-        allowed |= teacher and "teacher" in roles and str(offering.teacher_id) == user.id
+        allowed = allowed or (
+            teacher
+            and "teacher" in roles
+            and str(offering.teacher_id) == user.id
+            and await assignment_is_active(self._session, offering.id)
+        )
         if not allowed:
             raise ApiError(403, "insufficient_scope", "Нет доверенной зоны управления")
         for kind, identifier in (("offering", str(offering_id)), ("group", offering.group_id)):
@@ -365,7 +371,11 @@ class OfferingGradingService:
         can_manage_read = (
             manager
             or bool(set(user.roles) & {"methodist", "admin"})
-            or ("teacher" in user.roles and user.id == str(offering.teacher_id))
+            or (
+                "teacher" in user.roles
+                and user.id == str(offering.teacher_id)
+                and await assignment_is_active(self._session, offering.id)
+            )
         )
         if not can_manage_read:
             query = query.where(

@@ -16,6 +16,7 @@ from app.events.types import NOTIFICATION_REQUESTED
 from app.integrations.sick_leave_recipients import SickLeaveRecipients
 from app.models.journal import JournalStudent, Lesson, Offering
 from app.models.sick_leave import SickLeave, SickLeaveNotification, SickLeaveNotificationBatch
+from app.repositories.teaching import active_assignment
 
 logger = get_logger(__name__)
 
@@ -66,6 +67,7 @@ async def prepare_one(
                         )
                         .where(
                             Offering.group_id == batch.group_id,
+                            active_assignment(),
                             Lesson.date.between(doc.from_date, doc.to_date),
                         )
                         .distinct()

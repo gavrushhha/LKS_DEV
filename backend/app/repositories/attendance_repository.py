@@ -15,6 +15,7 @@ from app.models.sick_leave import SickLeave, SickLeaveLesson
 from app.repositories.bulk_idempotency import reserve_bulk_request
 from app.repositories.journal_audit import snapshot_attendance
 from app.repositories.statement_state import read_statement_status, require_writable_statement
+from app.repositories.teaching import assignment_is_active
 from app.schemas.attendance import AttendanceBulkItem, AttendanceRespectfulResult
 from app.schemas.journal import BulkError, BulkResult
 
@@ -48,7 +49,9 @@ class AttendanceRepository:
             if offering is None:
                 raise ApiError(404, "offering_not_found", "Дисциплина не найдена")
             if not set(roles) & {"methodist", "admin"} and not (
-                "teacher" in roles and actor_id == offering.teacher_id
+                "teacher" in roles
+                and actor_id == offering.teacher_id
+                and await assignment_is_active(self._session, offering.id)
             ):
                 raise ApiError(403, "insufficient_scope", "Нет прав на дисциплину")
             if self._access is None:
@@ -182,7 +185,9 @@ class AttendanceRepository:
             if offering is None:
                 raise ApiError(404, "offering_not_found", "Дисциплина не найдена")
             if not set(roles) & {"methodist", "admin"} and not (
-                "teacher" in roles and actor_id == offering.teacher_id
+                "teacher" in roles
+                and actor_id == offering.teacher_id
+                and await assignment_is_active(self._session, offering.id)
             ):
                 raise ApiError(403, "insufficient_scope", "Нет прав на дисциплину")
             lesson = await self._session.scalar(

@@ -48,7 +48,7 @@ def setup_repository(hours: int = 1):
         grading_scale_id=scale_id,
     )
     session = MagicMock()
-    session.scalar = AsyncMock(side_effect=[offering_id, offering, grade, None])
+    session.scalar = AsyncMock(side_effect=[offering_id, offering, grade, None, None])
     session.get = AsyncMock(return_value=GradingScale(id=scale_id, name="Тест", values=["4", "5"]))
     session.flush = AsyncMock()
     return JournalRepository(session), session, grade, actor_id
@@ -212,6 +212,7 @@ async def test_patch_closed_statement_rejected() -> None:
             group_id="1",
         ),
         grade,
+        True,
         "closed",
     ]
     with pytest.raises(ApiError) as error:

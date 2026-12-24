@@ -13,6 +13,7 @@ from app.integrations.sick_leave_files import SickLeaveFiles
 from app.integrations.sick_leave_recipients import SickLeaveStaffDirectory
 from app.models.journal import JournalStudent, Lesson, Offering
 from app.models.sick_leave import SickLeave, SickLeaveLesson
+from app.repositories.teaching import teaches
 from app.schemas.sick_leave import (
     SickLeaveResult,
     SickLeaveStaffBrief,
@@ -65,7 +66,7 @@ class SickLeaveStaffService:
         offerings: set[tuple[UUID, str]] = set()
         teaching_groups: set[str] = set()
         if "teacher" in roles and not download:
-            query = select(Offering.id, Offering.group_id).where(Offering.teacher_id == actor)
+            query = select(Offering.id, Offering.group_id).where(teaches(actor))
             if group_id is not None:
                 query = query.where(Offering.group_id == group_id)
             rows = (await self.session.execute(query)).all()
@@ -97,7 +98,7 @@ class SickLeaveStaffService:
             .where(
                 SickLeaveLesson.sick_leave_id == SickLeave.id,
                 tuple_(Offering.id, Offering.group_id).in_(scope.offerings),
-                Offering.teacher_id == scope.actor,
+                teaches(scope.actor),
                 Offering.group_id == JournalStudent.group_id,
                 Lesson.date >= SickLeave.from_date,
                 Lesson.date <= SickLeave.to_date,
@@ -143,7 +144,7 @@ class SickLeaveStaffService:
         if group not in scope.groups:
             query = query.join(Offering, Offering.id == Lesson.offering_id).where(
                 tuple_(Offering.id, Offering.group_id).in_(scope.offerings),
-                Offering.teacher_id == scope.actor,
+                teaches(scope.actor),
                 Offering.group_id == group,
             )
         lessons = list(await self.session.scalars(query.order_by(SickLeaveLesson.lesson_id)))

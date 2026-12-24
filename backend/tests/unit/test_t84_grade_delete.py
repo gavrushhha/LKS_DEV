@@ -43,7 +43,7 @@ def make_repository(status=None):
         id=offering_id, period_id=uuid4(), teacher_id=actor_id, curriculum_unit_id=uuid4(), group_id="1"
     )
     session = MagicMock()
-    session.scalar = AsyncMock(side_effect=[offering_id, offering, grade, status])
+    session.scalar = AsyncMock(side_effect=[offering_id, offering, grade, None, status])
     session.flush = AsyncMock()
     return JournalRepository(session), session, grade, actor_id
 

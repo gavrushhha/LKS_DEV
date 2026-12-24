@@ -2,7 +2,8 @@
 
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import Uuid, any_, func, literal, select
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ApiError
@@ -28,6 +29,10 @@ class CourseRepository:
         offset: int,
     ) -> list[Course]:
         """Отфильтровать доступные назначения до пагинации, сохранив видимость старых строк."""
+        if not scope:
+            return []
+        # asyncpg ограничивает число отдельных параметров даже при LIMIT 1.
+        allowed = literal(list(scope), type_=ARRAY(Uuid()))
         query = (
             select(
                 Offering.id.label("offering_id"),
@@ -38,7 +43,7 @@ class CourseRepository:
                 DisciplineOffering.title,
             )
             .outerjoin(DisciplineOffering, DisciplineOffering.offering_id == Offering.id)
-            .where(Offering.id.in_(scope), DisciplineOffering.active.is_not(False))
+            .where(Offering.id == any_(allowed), DisciplineOffering.active.is_not(False))
         )
         if teacher_id is not None:
             query = query.where(Offering.teacher_id == teacher_id)

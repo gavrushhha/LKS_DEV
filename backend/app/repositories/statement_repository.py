@@ -23,6 +23,7 @@ from app.models.statement_support import (
     StatementPeriod,
     StatementRevision,
 )
+from app.repositories.teaching import teaches
 from app.schemas.statements import SourceStatement, StatementMutation, StatementResponse
 
 
@@ -313,7 +314,7 @@ class StatementRepository:
                 except ValueError:
                     pass
                 else:
-                    scope = or_(scope, Offering.teacher_id == teacher_id)
+                    scope = or_(scope, teaches(teacher_id))
             if "curator" in roles and user.schedule_group_ids:
                 groups = user.schedule_group_ids
                 if self.session.get_bind().dialect.name == "postgresql":
