@@ -9,7 +9,7 @@ from app.core.config import settings
 from app.core.errors import ApiError
 from app.core.logging import get_logger
 from app.models.workload import WorkloadFact, WorkloadPlan
-from app.repositories.workload import lock_offerings, replace_workload
+from app.repositories.workload import replace_workload, start_workload_sync
 from app.source.tandem.client import TandemClient
 from app.source.tandem.teaching_workload import read_teaching_workload, validate_period
 
@@ -31,7 +31,7 @@ async def sync_workload(
     try:
         await source.connect()
         async with session.begin():
-            offerings = await lock_offerings(session, teacher_id, period_id)
+            offerings = await start_workload_sync(session, teacher_id, period_id)
             if not offerings:
                 raise ApiError(404, "workload_not_found", "Нет назначений за учебный период")
             as_of = datetime.now(timezone(timedelta(minutes=settings.journal_utc_offset_minutes)))
@@ -40,7 +40,7 @@ async def sync_workload(
             seen = set()
             async with source.read_snapshot() as snapshot:
                 await validate_period(snapshot, period_id, date_from, date_to)
-                for offering, expected_part, expected_registry in offerings:
+                for offering in offerings:
                     details, events = await read_teaching_workload(
                         snapshot,
                         teacher_id,
@@ -55,8 +55,8 @@ async def sync_workload(
                     key = (details.part, offering.group_id)
                     if (
                         key in seen
-                        or (expected_part is not None and details.part != expected_part)
-                        or (expected_registry is not None and details.registry != expected_registry)
+                        or (offering.part_id is not None and details.part != offering.part_id)
+                        or (offering.registry_id is not None and details.registry != offering.registry_id)
                     ):
                         raise ApiError(503, "workload_ambiguous", "Назначение дисциплины неоднозначно")
                     seen.add(key)
@@ -82,7 +82,7 @@ async def sync_workload(
                         )
                         for event in events
                     )
-            await replace_workload(session, plans, facts)
+            await replace_workload(session, offerings, plans, facts)
     except Exception as exc:
         logger.error("workload_sync_failed", error_type=type(exc).__name__)
         raise

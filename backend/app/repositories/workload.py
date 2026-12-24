@@ -1,5 +1,6 @@
 """Атомарная замена нагрузки и согласованное чтение по назначениям."""
 
+from dataclasses import dataclass
 from uuid import UUID
 
 from sqlalchemy import Boolean, Uuid, column, delete, literal, select, table, text
@@ -25,46 +26,67 @@ async def _has_courses(session: AsyncSession) -> bool:
     return bool(await session.scalar(text("SELECT to_regclass('app.discipline_offering') IS NOT NULL")))
 
 
-async def lock_offerings(
-    session: AsyncSession, teacher_id: UUID, period_id: UUID
-) -> list[tuple[Offering, UUID | None, UUID | None]]:
-    """Сериализовать синхронизации одного преподавателя в учебном периоде."""
+@dataclass(frozen=True)
+class WorkloadOffering:
+    """Неизменяемые поля назначения, от которых зависят план и факт."""
+
+    id: UUID
+    curriculum_unit_id: UUID
+    group_id: str
+    part_id: UUID | None
+    registry_id: UUID | None
+
+
+async def _lock(session: AsyncSession, key: str) -> None:
+    await session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": key})
+
+
+async def _offerings(
+    session: AsyncSession, teacher_id: UUID, period_id: UUID, *, lock: bool
+) -> tuple[WorkloadOffering, ...]:
     courses = await _has_courses(session)
-    if courses:
-        await session.execute(
-            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-            {"key": f"lks.courses:{teacher_id}:{period_id}"},
-        )
     query = (
         select(
-            Offering,
+            Offering.id,
+            Offering.curriculum_unit_id,
+            Offering.group_id,
             _courses.c.part_id if courses else literal(None, Uuid),
             _courses.c.registry_id if courses else literal(None, Uuid),
         )
         .where(Offering.teacher_id == teacher_id, Offering.period_id == period_id)
         .order_by(Offering.id)
-        .with_for_update(of=Offering)
-        .execution_options(populate_existing=True)
     )
     if courses:
         query = query.outerjoin(_courses, _courses.c.offering_id == Offering.id).where(
             _courses.c.active.is_not(False)
         )
-    return [(offering, part, registry) for offering, part, registry in await session.execute(query)]
+    if lock:
+        query = query.with_for_update(of=Offering)
+    return tuple(WorkloadOffering(*row) for row in await session.execute(query))
+
+
+async def start_workload_sync(
+    session: AsyncSession, teacher_id: UUID, period_id: UUID
+) -> tuple[WorkloadOffering, ...]:
+    """Упорядочить импорты нагрузки одной области, не блокируя журнал и загрузку дисциплин."""
+    await _lock(session, f"lks.workload:{teacher_id}:{period_id}")
+    return await _offerings(session, teacher_id, period_id, lock=False)
 
 
 async def replace_workload(
     session: AsyncSession,
+    expected: tuple[WorkloadOffering, ...],
     plans: list[WorkloadPlan],
     facts: list[WorkloadFact],
 ) -> None:
     """Заменить полную область, включая удалённые и перенесённые занятия."""
-    # Первую публикацию одного периода могут одновременно запустить для разных преподавателей.
     first = plans[0]
-    await session.execute(
-        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-        {"key": f"lks.workload.period:{first.period_id}"},
-    )
+    # Ждать импорт каталога и согласование границ нужно до блокировки строк журнала.
+    await _lock(session, f"lks.courses:{first.teacher_id}:{first.period_id}")
+    await _lock(session, f"lks.workload.period:{first.period_id}")
+    current = await _offerings(session, first.teacher_id, first.period_id, lock=True)
+    if current != expected:
+        raise ApiError(409, "workload_offerings_changed", "Изменились назначения. Повторите синхронизацию")
     mismatch = (
         select(WorkloadPlan.offering_id)
         .where(

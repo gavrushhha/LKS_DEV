@@ -29,14 +29,16 @@ from app.core.workload_deps import get_workload_policy
 from app.integrations.access import AccessClient
 from app.integrations.statement_files import LocalStatementFiles
 from app.main import app
-from app.models.journal import Offering
+from app.models.journal import Lesson, Offering
 from app.models.report_job import ReportJob
 from app.models.report_schedule import ReportSchedule
 from app.models.schedule_dictionary import ScheduleGroup
+from app.repositories.journal_repository import JournalRepository
 from app.repositories.report_jobs import ReportJobRepository
 from app.services.report_jobs import ReportJobWorker
 from app.services.workload_sync import sync_workload
 from app.source.tandem.client import TandemClient
+from app.source.tandem.teaching_workload import read_teaching_workload
 
 pytestmark = pytest.mark.integration
 BACKEND = Path(__file__).resolve().parents[2]
@@ -778,3 +780,95 @@ async def test_teaching_restored_offering_requires_new_snapshot(client, teaching
         assert data["totals"] == {"planned_hours": "2.25", "actual_hours": "1", "delta_hours": "-1.25"}
         export = await client.get(url + "/export", params=query)
         assert list(load_workbook(BytesIO(export.content)).active.values)[-1][2:] == (2.25, 1, -1.25)
+
+
+@pytest.mark.parametrize("change", ["active", "part_id", "registry_id", "curriculum_unit_id"])
+async def test_teaching_binding_changes_during_read(teaching_catalogue, monkeypatch, change):
+    """Изменение состава или ключей каталога в ходе импорта отменяет публикацию всего снимка."""
+    world = teaching_catalogue
+    published = "SELECT offering_id,as_of FROM app.workload_plan WHERE teacher_id=$1 ORDER BY offering_id"
+    await _sync_teaching(world)
+    before = await world.source.fetch(published, world.teacher)
+    changed = False
+
+    async def read_and_change(*args):
+        nonlocal changed
+        result = await read_teaching_workload(*args)
+        if not changed:
+            async with world.source.transaction():
+                await world.source.execute("SET LOCAL lks.tandem_capture='off'")
+                await world.source.execute("SET LOCAL lock_timeout='1s'")
+                await world.source.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+                    f"lks.courses:{world.teacher}:{world.period}",
+                )
+                statements = {
+                    "active": "UPDATE app.discipline_offering SET active=false WHERE offering_id=$1",
+                    "part_id": """UPDATE app.discipline_offering SET part_id=gen_random_uuid()
+                                  WHERE offering_id=$1""",
+                    "registry_id": """UPDATE app.discipline_offering SET registry_id=gen_random_uuid()
+                                      WHERE offering_id=$1""",
+                    "curriculum_unit_id": """UPDATE education.offering
+                                             SET curriculum_unit_id=gen_random_uuid() WHERE id=$1""",
+                }
+                await world.source.execute(statements[change], world.linked)
+            changed = True
+        return result
+
+    monkeypatch.setattr("app.services.workload_sync.read_teaching_workload", read_and_change)
+    with pytest.raises(ApiError, match="workload_offerings_changed"):
+        await _sync_teaching(world)
+    assert changed and await world.source.fetch(published, world.teacher) == before
+
+
+async def test_teaching_sync_allows_journal_and_serializes_imports(client, teaching_world, monkeypatch):
+    """Журнал пишет во время ожидания источника, а второй импорт читает уже обновлённый план."""
+    world = teaching_world
+    waiting, resume = asyncio.Event(), asyncio.Event()
+    reads = []
+
+    async def pause_first_read(*args):
+        result = await read_teaching_workload(*args)
+        reads.append(asyncio.current_task())
+        if not waiting.is_set():
+            waiting.set()
+            await resume.wait()
+        return result
+
+    monkeypatch.setattr("app.services.workload_sync.read_teaching_workload", pause_first_read)
+    async with asyncio.timeout(15), asyncio.TaskGroup() as tasks:
+        first = tasks.create_task(_sync_teaching(world))
+        await waiting.wait()
+        async with world.sessions() as session:
+            await session.execute(text("SET LOCAL lock_timeout='1s'"))
+            await session.execute(text("SET LOCAL lks.tandem_capture='off'"))
+            lesson = Lesson(
+                offering_id=world.primary, date=date(2022, 9, 1), pair_number=1, lesson_type="lecture"
+            )
+            await JournalRepository(session).create_lesson(lesson)
+            assert lesson.id is not None
+            await session.rollback()
+
+        second = tasks.create_task(_sync_teaching(world))
+        waiting_for_lock = """
+            SELECT EXISTS (
+              SELECT FROM pg_locks WHERE locktype='advisory' AND NOT granted
+                AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+            )
+        """
+        for _ in range(300):
+            if await world.source.fetchval(waiting_for_lock):
+                break
+            await asyncio.sleep(0.01)
+        else:
+            pytest.fail("Второй импорт не дождался блокировки первого")
+        assert reads == [first]
+        await world.source.execute(
+            "UPDATE public.epl_time_item_edu_load_t SET timeamountaslong_p=100 WHERE id=1"
+        )
+        resume.set()
+
+    assert reads == [first, first, second, second]
+    params = {"teacher_id": str(world.teacher), "period_id": str(world.period)}
+    response = await client.get("/api/v1/workload", params=params)
+    assert response.json()["totals"]["planned_hours"] == "2.25"
