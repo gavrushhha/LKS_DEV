@@ -343,12 +343,18 @@ def verify_openapi_contract(actual: dict[str, Any]) -> None:
             ].get(name):
                 raise ValueError(f"{name}: схема справок не соответствует контракту")
         for route in actual_paths.keys() | expected["paths"].keys():
+            if route.startswith("/api/v1/workload") and actual_paths.get(route) != expected["paths"].get(
+                route
+            ):
+                raise ValueError(f"{route}: контракт нагрузки не соответствует спецификации")
             if route.startswith("/api/v1/reports/") and actual_paths.get(route) != expected["paths"].get(
                 route
             ):
                 raise ValueError(f"{route}: контракт отчётов не соответствует спецификации")
         exp_components = expected["components"]["schemas"]
         for name in act_components.keys() | exp_components.keys():
+            if name.startswith("Workload") and act_components.get(name) != exp_components.get(name):
+                raise ValueError(f"{name}: схема нагрузки не соответствует контракту")
             if name.startswith("Report") and act_components.get(name) != exp_components.get(name):
                 raise ValueError(f"{name}: схема отчётов не соответствует контракту")
         for route, contract in expected["paths"].items():
