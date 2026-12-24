@@ -32,7 +32,7 @@ def test_courses_contract():
 
 @pytest.mark.parametrize("role", ["teacher", "student", "parent", "curator", "methodist", "admin"])
 async def test_missing_course_access_client(client, monkeypatch, role):
-    """Отсутствие обязательного клиента ресурсных прав не даёт доступ ни одной роли."""
+    """Проверить отказ всем ролям при отсутствии клиента ресурсных прав."""
     base = f"/api/v1/courses/{uuid4()}"
     operations = [("GET", "/api/v1/courses")]
     for kind in ("rpd", "fos"):

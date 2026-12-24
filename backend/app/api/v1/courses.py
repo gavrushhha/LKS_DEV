@@ -27,7 +27,16 @@ _OFFSET = Annotated[int, Query(ge=0, le=2**63 - 1)]
 _PDF = {"application/pdf": {"schema": {"type": "string", "format": "binary"}}}
 
 
-@router.get("", operation_id="listCourses", summary="Получить свои закреплённые дисциплины")
+@router.get(
+    "",
+    operation_id="listCourses",
+    summary="Получить свои закреплённые дисциплины",
+    description=(
+        "Только активные назначения с course_list на offering и группу до пагинации.\n\n"
+        "Преподаватель видит свои дисциплины, методист и администратор — свою зону.\n"
+        "Студенту доступны только метаданные своих дисциплин в текущей группе."
+    ),
+)
 async def list_courses(
     service: CourseServiceDep,
     teacher_id: UUID | None = None,
@@ -36,11 +45,7 @@ async def list_courses(
     limit: _LIMIT = 50,
     offset: _OFFSET = 0,
 ) -> list[Course]:
-    """Только активные назначения с course_list на offering и группу до пагинации.
-
-    Преподаватель видит свои дисциплины, методист и администратор — свою зону.
-    Студенту доступны только метаданные своих дисциплин в текущей группе.
-    """
+    """Получить страницу доступных пользователю дисциплин."""
     return await service.courses(period_id, group_id, teacher_id, limit, offset)
 
 

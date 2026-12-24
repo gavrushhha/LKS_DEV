@@ -24,7 +24,7 @@ def course_actor(user: User) -> UUID:
 
 
 def course_area(user: User, action: CourseAction) -> CourseArea:
-    """Сначала отобрать роли для действия, затем применить область каждой роли."""
+    """Определить область каждой роли для запрошенного действия."""
     actor = course_actor(user)
     teacher = "teacher" in user.roles
     student = action == "list" and "student" in user.roles
@@ -40,7 +40,7 @@ def course_area(user: User, action: CourseAction) -> CourseArea:
 
 
 class CoursePolicy:
-    """Применять P01–P04 к актуальным связям БД и точным разрешениям Access."""
+    """Правила доступа к дисциплинам и редакциям документов."""
 
     def __init__(self, repository: CourseRepository, access: AccessClient) -> None:
         """Принять репозиторий запроса и общий клиент ресурсных разрешений."""

@@ -72,7 +72,7 @@ def _identity(actor, roles, groups, offerings, *, actions=ACTIONS, **area):
 
 @pytest.mark.parametrize("kind", ["rpd", "fos"])
 async def test_course_matrix(course, sessions, client, synthetic_pdf, kind):
-    """Все операции штатного DI с точными разрешениями не выходят за область роли."""
+    """Проверить границы каждой роли со штатными зависимостями и точными разрешениями."""
     teacher, period, group, offering, bucket = course
     path = f"{BASE}/{offering}/{kind}"
     headers = _identity(teacher, ("teacher",), [group], [offering])
@@ -128,7 +128,7 @@ async def test_course_matrix(course, sessions, client, synthetic_pdf, kind):
     "role", ["curator", "parent", "deanery", "operator", "program_head", "department_staff"]
 )
 async def test_unrelated_roles(course, client, role):
-    """Группа или административная зона без подходящей роли не открывает даже список."""
+    """Исключить доступ по группе или зоне управления без подходящей роли."""
     teacher, _, group, offering, _ = course
     headers = _identity(teacher, (role,), [group], [offering], group_ids=[group], managed_group_ids=[group])
     for path in (BASE, f"{BASE}/{offering}/rpd", f"{BASE}/{offering}/fos/versions"):
@@ -269,7 +269,7 @@ async def test_fail_closed_and_fresh(course, client, synthetic_pdf, monkeypatch)
 
 @pytest.mark.parametrize("commit", [True, False], ids=["withdraw", "rollback"])
 async def test_publish_waits_for_import(course, sessions, client, synthetic_pdf, commit):
-    """Отзыв до получения блокировки запрещает версию, откат оставляет назначение действующим."""
+    """Проверить публикацию после фиксации или отката отзыва назначения."""
     teacher, period, group, offering, bucket = course
     headers = _identity(teacher, ("teacher",), [group], [offering])
     path = f"{BASE}/{offering}/rpd"
