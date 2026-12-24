@@ -9,6 +9,7 @@ from app.core.config import settings
 from app.core.deps import User, grade_actor_id
 from app.core.errors import ApiError
 from app.integrations.access import AccessClient
+from app.models.courses import DisciplineOffering
 from app.models.curriculum import IndividualPlan, PlanItem, TrajectoryAssignment
 from app.models.journal import JournalStudent, Offering
 from app.models.schedule_dictionary import ScheduleDiscipline
@@ -81,6 +82,13 @@ async def _require_teaching_scope(
         )
     ).one_or_none()
     if scope is None or not offering_matches_discipline(scope.source_guid, scope.curriculum_unit_id):
+        raise _denied()
+    # Импорт блокирует строку Offering перед снятием назначения. После получения
+    # блокировки читаем актуальную привязку, сохраняя старые строки без проекции.
+    active = await session.scalar(
+        select(DisciplineOffering.active).where(DisciplineOffering.offering_id == offering_id)
+    )
+    if active is False:
         raise _denied()
 
 

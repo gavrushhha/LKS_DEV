@@ -4,7 +4,7 @@ import asyncio
 import os
 import subprocess
 import sys
-from datetime import date
+from datetime import UTC, date, datetime
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -20,13 +20,13 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.config import settings
 from app.core.course_deps import get_course_policy
-from app.core.curriculum_access import require_teacher_write
+from app.core.curriculum_access import require_teacher_progress, require_teacher_write
 from app.core.deps import User, get_current_user
 from app.core.errors import ApiError
 from app.integrations.course_files import CourseFiles
 from app.main import app
 from app.models.courses import DisciplineOffering, FosVersion, RpdVersion
-from app.models.curriculum import PlanItem
+from app.models.curriculum import PlanItem, TrajectoryAssignment
 from app.models.journal import JournalStudent, Lesson, Offering
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup
 from app.models.tandem_outbox import TandemOutbox
@@ -125,6 +125,11 @@ async def test_pdf_lifecycle(sessions, client, synthetic_pdf, monkeypatch):
     bucket = SyntheticBucket()
     app.state.course_files = CourseFiles(bucket, "closed")
     base = "/api/v1/courses"
+    for route in (base, f"{base}/{allowed}/rpd/versions", f"{base}/{allowed}/fos/versions"):
+        invalid = await client.get(route, params={"offset": 2**63})
+        assert invalid.status_code == 400 and invalid.json()["code"] == "validation_error"
+    invalid = await client.get(base + "?group_id=a%00b")
+    assert invalid.status_code == 400 and invalid.json()["code"] == "validation_error"
     result = await client.get(base)
     assert result.status_code == 200
     assert [c["offering_id"] for c in result.json()] == [str(allowed)]
@@ -185,11 +190,13 @@ async def test_pdf_lifecycle(sessions, client, synthetic_pdf, monkeypatch):
         assert failure.value.orig.sqlstate == "23503"
 
 
-async def test_existing_journal_and_curriculum(sessions):
+@pytest.mark.parametrize("use_part", [True, False])
+async def test_existing_journal_and_curriculum(sessions, use_part):
     """Сохранить журнал, ДЗ и ИУП для исторической привязки по GUID части."""
     teacher, period, registry, part, student = (uuid4() for _ in range(5))
     group, discipline = _group(), _group()
-    old = await _offering(sessions, teacher, period, group, part)
+    unit = part if use_part else registry
+    old = await _offering(sessions, teacher, period, group, unit)
     source = AsyncMock()
     row = Assignment(plan_id=1, group_id=int(group), registry_id=registry, part_id=part, title="Курс")
     source.read.return_value = [row]
@@ -210,7 +217,7 @@ async def test_existing_journal_and_curriculum(sessions):
         await session.flush()
         assert await sync_courses(session, source, teacher, period) == 1
         assert await sync_courses(session, source, teacher, period) == 1
-        assert (await session.get(Offering, old)).curriculum_unit_id == part
+        assert (await session.get(Offering, old)).curriculum_unit_id == unit
         assert await session.scalar(select(Lesson.homework).where(Lesson.offering_id == old)) == "Задача"
         assert (await session.get(DisciplineOffering, old)).registry_id == registry
         snapshot = CurriculumSnapshot(
@@ -237,6 +244,18 @@ async def test_existing_journal_and_curriculum(sessions):
         actor = User(str(teacher), "synthetic", ("teacher",))
         access = AsyncMock()
         access.has_access.return_value = True
+        trajectory = TrajectoryAssignment(
+            plan_id=plan,
+            plan_item_id=item,
+            student_id=student,
+            teacher_id=teacher,
+            kind="test",
+            payload={},
+            created_at=datetime.now(UTC),
+        )
+        session.add(trajectory)
+        await session.flush()
+        assert (await require_teacher_progress(session, access, actor, trajectory.id))[0] is trajectory
         assert await require_teacher_write(session, access, actor, plan, item) == teacher
         with pytest.raises(ApiError) as denied:
             await require_teacher_write(
@@ -248,10 +267,20 @@ async def test_existing_journal_and_curriculum(sessions):
         with pytest.raises(ApiError) as mismatch:
             await require_teacher_write(session, access, actor, plan, item)
         assert mismatch.value.status_code == 403
+        (await session.get(ScheduleDiscipline, discipline)).source_guid = str(registry)
         source.read.return_value = []
         await sync_courses(session, source, teacher, period)
         assert not (await session.get(DisciplineOffering, old)).active
         assert (await session.get(PlanItem, item)).offering_id == old
+        with pytest.raises(ApiError) as withdrawn:
+            await require_teacher_write(session, access, actor, plan, item)
+        assert withdrawn.value.status_code == 403
+        with pytest.raises(ApiError) as revoked:
+            await require_teacher_progress(session, access, actor, trajectory.id)
+        assert revoked.value.status_code == 403
+        source.read.return_value = [row]
+        assert await sync_courses(session, source, teacher, period) == 1
+        assert await require_teacher_write(session, access, actor, plan, item) == teacher
         session.add(
             Offering(teacher_id=teacher, period_id=period, group_id=group, curriculum_unit_id=registry)
         )

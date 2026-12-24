@@ -23,7 +23,7 @@ router = APIRouter(
 )
 
 _LIMIT = Annotated[int, Query(ge=1, le=200)]
-_OFFSET = Annotated[int, Query(ge=0)]
+_OFFSET = Annotated[int, Query(ge=0, le=2**63 - 1)]
 _PDF = {"application/pdf": {"schema": {"type": "string", "format": "binary"}}}
 
 
@@ -32,7 +32,7 @@ async def list_courses(
     service: CourseServiceDep,
     teacher_id: UUID | None = None,
     period_id: UUID | None = None,
-    group_id: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
+    group_id: Annotated[str | None, Query(min_length=1, max_length=64, pattern=r"^[^\x00]+$")] = None,
     limit: _LIMIT = 50,
     offset: _OFFSET = 0,
 ) -> list[Course]:

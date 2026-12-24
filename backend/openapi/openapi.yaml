@@ -104,6 +104,7 @@ paths:
           - type: string
             minLength: 1
             maxLength: 64
+            pattern: ^[^\x00]+$
           - type: 'null'
           title: Group Id
       - name: limit
@@ -120,6 +121,7 @@ paths:
         required: false
         schema:
           type: integer
+          maximum: 9223372036854775807
           minimum: 0
           default: 0
           title: Offset
@@ -335,6 +337,7 @@ paths:
         required: false
         schema:
           type: integer
+          maximum: 9223372036854775807
           minimum: 0
           default: 0
           title: Offset
@@ -556,6 +559,7 @@ paths:
         required: false
         schema:
           type: integer
+          maximum: 9223372036854775807
           minimum: 0
           default: 0
           title: Offset
