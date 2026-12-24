@@ -17,7 +17,7 @@ class Course(BaseModel):
     teacher_id: UUID
     group_id: str
     period_id: UUID
-    title: str | None
+    title: str
 
 
 class VersionInfo(BaseModel):

@@ -36,7 +36,11 @@ async def list_courses(
     limit: _LIMIT = 50,
     offset: _OFFSET = 0,
 ) -> list[Course]:
-    """Получить закрепления в пределах области пользователя."""
+    """Только активные назначения с course_list на offering и группу до пагинации.
+
+    Преподаватель видит свои дисциплины, методист и администратор — свою зону.
+    Студенту доступны только метаданные своих дисциплин в текущей группе.
+    """
     return await service.courses(period_id, group_id, teacher_id, limit, offset)
 
 
@@ -47,7 +51,11 @@ def _document_routes(kind: DocumentKind, label: str) -> None:
         path,
         operation_id="download" + kind.upper(),
         summary=f"Скачать {label}",
-        description="Без номера версии выдаётся последняя успешно опубликованная редакция.",
+        description=(
+            f"Для своих назначений преподавателя или зоны методиста и администратора. "
+            f"Нужно {kind}_download на offering и группу. Права проверяются до и после чтения PDF. "
+            "Без номера версии выдаётся последняя успешно опубликованная редакция."
+        ),
         response_class=Response,
         responses={
             200: {
@@ -80,10 +88,14 @@ def _document_routes(kind: DocumentKind, label: str) -> None:
         operation_id="upload" + kind.upper(),
         status_code=201,
         summary=f"Загрузить редакцию {label}",
+        description=(
+            f"Преподаватель своего активного назначения или методист своей зоны. "
+            f"Нужно {kind}_upload на offering и группу. При публикации права и состояние проверяются заново."
+        ),
         openapi_extra={"requestBody": {"required": True, "content": _PDF}},
         responses=problem_docs(
             {
-                404: "Закрепление не найдено",
+                409: "Ведомость зафиксирована, подписана или закрыта",
                 413: "Превышен размер файла",
                 415: "Ожидается application/pdf",
                 422: "Некорректный файл PDF",
@@ -100,7 +112,10 @@ def _document_routes(kind: DocumentKind, label: str) -> None:
         path + "/versions",
         operation_id="list" + kind.upper() + "Versions",
         summary=f"Получить историю {label}",
-        responses=problem_docs({404: "Закрепление не найдено"}),
+        description=(
+            f"Метаданные редакций для преподавателя своего активного назначения или зоны методиста "
+            f"и администратора. Нужно {kind}_history на offering и группу."
+        ),
     )
     async def history(
         offering_id: UUID,

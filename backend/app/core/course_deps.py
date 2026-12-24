@@ -4,16 +4,17 @@ from typing import Annotated
 
 from fastapi import Depends, Request
 
+from app.core.access_deps import AccessClientDep
 from app.core.deps import CurrentUser
-from app.core.errors import ApiError
 from app.core.lks_db import LksSessionDep
 from app.repositories.courses import CourseRepository
-from app.services.courses import CoursePolicy, CourseService
+from app.services.course_policy import CoursePolicy
+from app.services.courses import CourseService
 
 
-def get_course_policy() -> CoursePolicy:
-    """Оставить операции недоступными до определения точных правил в матрице прав."""
-    raise ApiError(503, "course_policy_unavailable", "Проверка прав на дисциплины не настроена")
+def get_course_policy(access: AccessClientDep, session: LksSessionDep) -> CoursePolicy:
+    """Использовать общий клиент прав и ту же транзакцию, что и публикация."""
+    return CoursePolicy(CourseRepository(session), access)
 
 
 def get_course_service(

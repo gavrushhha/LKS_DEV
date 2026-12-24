@@ -73,7 +73,12 @@ paths:
       tags:
       - Courses
       summary: Получить свои закреплённые дисциплины
-      description: Получить закрепления в пределах области пользователя.
+      description: 'Только активные назначения с course_list на offering и группу до пагинации.
+
+
+        Преподаватель видит свои дисциплины, методист и администратор — свою зону.
+
+        Студенту доступны только метаданные своих дисциплин в текущей группе.'
       operationId: listCourses
       security:
       - bearerAuth: []
@@ -164,7 +169,7 @@ paths:
       tags:
       - Courses
       summary: Скачать РПД
-      description: Без номера версии выдаётся последняя успешно опубликованная редакция.
+      description: Для своих назначений преподавателя или зоны методиста и администратора. Нужно rpd_download на offering и группу. Права проверяются до и после чтения PDF. Без номера версии выдаётся последняя успешно опубликованная редакция.
       operationId: downloadRPD
       security:
       - bearerAuth: []
@@ -232,7 +237,7 @@ paths:
       tags:
       - Courses
       summary: Загрузить редакцию РПД
-      description: Добавить редакцию без изменения старых файлов.
+      description: Преподаватель своего активного назначения или методист своей зоны. Нужно rpd_upload на offering и группу. При публикации права и состояние проверяются заново.
       operationId: uploadRPD
       security:
       - bearerAuth: []
@@ -275,8 +280,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-        '404':
-          description: Закрепление не найдено
+        '409':
+          description: Ведомость зафиксирована, подписана или закрыта
           content:
             application/problem+json:
               schema:
@@ -311,7 +316,7 @@ paths:
       tags:
       - Courses
       summary: Получить историю РПД
-      description: Прочитать список редакций от последней к первой.
+      description: Метаданные редакций для преподавателя своего активного назначения или зоны методиста и администратора. Нужно rpd_history на offering и группу.
       operationId: listRPDVersions
       security:
       - bearerAuth: []
@@ -375,18 +380,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-        '404':
-          description: Закрепление не найдено
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
   /api/v1/courses/{offering_id}/fos:
     get:
       tags:
       - Courses
       summary: Скачать ФОС
-      description: Без номера версии выдаётся последняя успешно опубликованная редакция.
+      description: Для своих назначений преподавателя или зоны методиста и администратора. Нужно fos_download на offering и группу. Права проверяются до и после чтения PDF. Без номера версии выдаётся последняя успешно опубликованная редакция.
       operationId: downloadFOS
       security:
       - bearerAuth: []
@@ -454,7 +453,7 @@ paths:
       tags:
       - Courses
       summary: Загрузить редакцию ФОС
-      description: Добавить редакцию без изменения старых файлов.
+      description: Преподаватель своего активного назначения или методист своей зоны. Нужно fos_upload на offering и группу. При публикации права и состояние проверяются заново.
       operationId: uploadFOS
       security:
       - bearerAuth: []
@@ -497,8 +496,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-        '404':
-          description: Закрепление не найдено
+        '409':
+          description: Ведомость зафиксирована, подписана или закрыта
           content:
             application/problem+json:
               schema:
@@ -533,7 +532,7 @@ paths:
       tags:
       - Courses
       summary: Получить историю ФОС
-      description: Прочитать список редакций от последней к первой.
+      description: Метаданные редакций для преподавателя своего активного назначения или зоны методиста и администратора. Нужно fos_history на offering и группу.
       operationId: listFOSVersions
       security:
       - bearerAuth: []
@@ -593,12 +592,6 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '503':
           description: Политика доступа, база или хранилище недоступны
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-        '404':
-          description: Закрепление не найдено
           content:
             application/problem+json:
               schema:
@@ -9614,9 +9607,7 @@ components:
           format: uuid
           title: Period Id
         title:
-          anyOf:
-          - type: string
-          - type: 'null'
+          type: string
           title: Title
       type: object
       required:
