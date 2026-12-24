@@ -70,6 +70,7 @@ from app.services.schedule_circuit_breaker import ScheduleCircuitBreaker
 from app.services.schedule_service import ScheduleService
 from app.services.statement_policy import StatementWorkflowPolicy
 from app.services.statement_rating import TandemStatementRating
+from app.services.student_roster import maintain_student_roster
 from app.source.mock.schedule import MockScheduleSource
 from app.source.tandem.client import TandemClient
 from app.source.tandem.statement_reader import TandemStatementSource
@@ -287,6 +288,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             access_scope="lks:snapshot:all:v1",
         )
     cleanup = asyncio.create_task(_maintain_bulk_results(app.state.db_sessions))
+    roster_worker = (
+        asyncio.create_task(maintain_student_roster(app.state.db_sessions, app.state.tandem_client))
+        if settings.student_roster_sync_enabled
+        else None
+    )
     outbox_monitor = asyncio.create_task(
         monitor_outboxes(
             app.state.db_sessions, app.state.schedule_source_status, app.state.schedule_status_repository
@@ -295,6 +301,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        if roster_worker is not None:
+            roster_worker.cancel()
+            with suppress(asyncio.CancelledError):
+                await roster_worker
         if report_worker is not None:
             report_worker.cancel()
             with suppress(asyncio.CancelledError):

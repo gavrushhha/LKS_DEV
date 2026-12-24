@@ -7,6 +7,8 @@ from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 
 
 class Settings(BaseSettings):
@@ -36,6 +38,9 @@ class Settings(BaseSettings):
     tandem_pool_max: int = 10
     tandem_statement_timeout_ms: int = 5000
     tandem_budget_rpm: int = 60
+    student_roster_sync_enabled: bool = False
+    student_roster_sync_interval_seconds: int = Field(default=300, ge=1)
+    student_roster_academic_leave: Literal["include", "exclude", ""] = ""
 
     # REST-адаптер мастер-системы для исходящих изменений ЛКС.
     tandem_bus_url: str = ""
@@ -108,6 +113,21 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_environment(self) -> "Settings":
+        if self.student_roster_sync_enabled:
+            if not self.student_roster_academic_leave:
+                raise ValueError("Задайте STUDENT_ROSTER_ACADEMIC_LEAVE для статуса аоб")
+            try:
+                target = make_url(self.lks_db_dsn.get_secret_value())
+                source = make_url(self.tandem_db_dsn.get_secret_value())
+            except (ValueError, ArgumentError):
+                raise ValueError("Укажите подключения к ЛКС и Тандему") from None
+            if (
+                not source.database
+                or not target.database
+                or target.database.lower() in {"unisirius", "nsisirius", source.database.lower()}
+                or any(key in target.query for key in ("database", "dbname", "service"))
+            ):
+                raise ValueError("Для состава групп нужны отдельные базы ЛКС и Тандема")
         if self.otel_traces_endpoint:
             endpoint = urlsplit(self.otel_traces_endpoint)
             if (

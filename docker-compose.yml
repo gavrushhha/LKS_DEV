@@ -41,6 +41,9 @@ services:
         required: false
     environment:
       LKS_DB_DSN: postgresql+asyncpg://lks:lks@postgres:5432/lks
+      STUDENT_ROSTER_SYNC_ENABLED: ${STUDENT_ROSTER_SYNC_ENABLED:-false}
+      STUDENT_ROSTER_SYNC_INTERVAL_SECONDS: ${STUDENT_ROSTER_SYNC_INTERVAL_SECONDS:-300}
+      STUDENT_ROSTER_ACADEMIC_LEAVE: ${STUDENT_ROSTER_ACADEMIC_LEAVE:-}
       REDIS_DSN: redis://redis:6379/0
       RABBITMQ_DSN: amqp://lks:lks@rabbitmq:5672/
       SICK_LEAVE_RECIPIENT_BINDINGS_FILE: /bindings/recipients.json
