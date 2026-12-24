@@ -11,7 +11,7 @@ from app.core.logging import get_logger
 from app.models.workload import WorkloadFact, WorkloadPlan
 from app.repositories.workload import lock_offerings, replace_workload
 from app.source.tandem.client import TandemClient
-from app.source.tandem.teaching_workload import read_teaching_workload
+from app.source.tandem.teaching_workload import read_teaching_workload, validate_period
 
 logger = get_logger(__name__)
 
@@ -39,6 +39,7 @@ async def sync_workload(
             facts: list[WorkloadFact] = []
             seen = set()
             async with source.read_snapshot() as snapshot:
+                await validate_period(snapshot, period_id, date_from, date_to)
                 for offering, expected_part, expected_registry in offerings:
                     details, events = await read_teaching_workload(
                         snapshot,

@@ -405,6 +405,10 @@ async def test_workload_rejects_unconfirmed_source_instead_of_partial_total(
 
 _TEACHING_SOURCE = """
 ALTER TABLE public.epp_year_part_t ADD COLUMN id bigint DEFAULT 12;
+CREATE TABLE public.epp_year_epp_t(id bigint PRIMARY KEY, starteducationdate_p date);
+CREATE TABLE public.epp_c_week_characteristics_t(eppyear_id bigint,datefrom_p date,dateto_p date);
+INSERT INTO public.epp_year_epp_t VALUES (10,'2022-09-01');
+INSERT INTO public.epp_c_week_characteristics_t VALUES (10,'2022-09-01','2023-08-27');
 ALTER TABLE public.epl_pl_pps_t ADD COLUMN staffrateaslong_p bigint DEFAULT 5000,
     ADD COLUMN workperiodrateaslong_p bigint DEFAULT 10000, ADD COLUMN employeepost_id bigint DEFAULT 90;
 CREATE TABLE public.paymenttype_t(id bigint PRIMARY KEY,code_p text);
@@ -502,6 +506,7 @@ async def teaching_world(workload_world, monkeypatch):
             public.excludestuextract_t, public.excludestulistextract_t, public.abstractstudentextract_t,
             public.studentstatus_t,public.stud_prop_history_element_t,public.com_abs_history_element_t,
             public.epp_rgrp_row_t
+            ,public.epp_year_epp_t, public.epp_c_week_characteristics_t
         """)
 
 
@@ -587,7 +592,7 @@ async def test_teaching_workload_api_export_and_sync(client, teaching_world):
 
 
 async def test_teaching_workload_replacement_and_rollback(client, teaching_world):
-    """Исключить частичную выдачу, учесть снятие занятия и не считать будущие занятия."""
+    """Исключить частичную выдачу и учесть снятие занятия."""
     world = teaching_world
     url = "/api/v1/workload"
     params = {"teacher_id": str(world.teacher), "period_id": str(world.period)}
@@ -609,8 +614,6 @@ async def test_teaching_workload_replacement_and_rollback(client, teaching_world
     data = (await client.get(url, params=params)).json()
     assert data["totals"] == {"planned_hours": "2.25", "actual_hours": "1", "delta_hours": "-1.25"}
     assert data["rates"][0]["staff_rate"] is None
-    await _sync_teaching(world, date(2099, 1, 1), date(2099, 1, 3))
-    assert (await client.get(url, params=params)).json()["totals"]["actual_hours"] == "0"
     async with world.source.transaction():
         await world.source.execute("SET LOCAL lks.tandem_capture = 'off'")
         await world.source.execute(
@@ -619,6 +622,29 @@ async def test_teaching_workload_replacement_and_rollback(client, teaching_world
     with pytest.raises(ApiError, match="workload_ambiguous"):
         await _sync_teaching(world)
     assert (await client.get(url, params=params)).status_code == 503
+
+
+async def test_teaching_workload_period(client, teaching_world, monkeypatch):
+    """Сверить год, защиту границ периода и исключение незавершённых занятий."""
+    world = teaching_world
+    url = "/api/v1/workload"
+    params = {"teacher_id": str(world.teacher), "period_id": str(world.period)}
+    with pytest.raises(ApiError, match="workload_period_outside_year"):
+        await _sync_teaching(world, date(2099, 1, 1), date(2099, 1, 3))
+    assert (await client.get(url, params=params)).status_code == 503
+    clock = SimpleNamespace(now=lambda tz: datetime(2022, 9, 1, 9, 39, tzinfo=tz))
+    monkeypatch.setattr("app.services.workload_sync.datetime", clock)
+    await _sync_teaching(world)
+    assert (await client.get(url, params=params)).json()["totals"]["actual_hours"] == "0"
+    clock.now = lambda tz: datetime(2022, 9, 1, 9, 40, tzinfo=tz)
+    await _sync_teaching(world)
+    original = (await client.get(url, params=params)).json()
+    assert original["totals"]["actual_hours"] == "2"
+    with pytest.raises(ApiError, match="workload_period_conflict"):
+        await _sync_teaching(world, date(2022, 9, 2), date(2022, 12, 31))
+    with pytest.raises(ApiError, match="workload_period_outside_year"):
+        await _sync_teaching(world, date(2022, 9, 1), date(2023, 8, 28))
+    assert (await client.get(url, params=params)).json() == original
 
 
 async def test_teaching_group_membership_on_event_date(client, teaching_world):

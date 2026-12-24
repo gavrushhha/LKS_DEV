@@ -22,7 +22,7 @@ def upgrade() -> None:
         sa.Column("date_from", sa.Date(), nullable=False),
         sa.Column("date_to", sa.Date(), nullable=False),
         sa.Column("as_of", sa.DateTime(timezone=True), nullable=False),
-        sa.Column("details", JSONB(), nullable=False),
+        sa.Column("details", JSONB().with_variant(sa.JSON(), "sqlite"), nullable=False),
         sa.CheckConstraint("date_from <= date_to", name="ck_workload_period"),
         schema="app",
     )

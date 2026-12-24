@@ -59,6 +59,22 @@ async def replace_workload(
     facts: list[WorkloadFact],
 ) -> None:
     """Заменить полную область, включая удалённые и перенесённые занятия."""
+    # Первую публикацию одного периода могут одновременно запустить для разных преподавателей.
+    first = plans[0]
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"lks.workload.period:{first.period_id}"},
+    )
+    mismatch = (
+        select(WorkloadPlan.offering_id)
+        .where(
+            WorkloadPlan.period_id == first.period_id,
+            (WorkloadPlan.date_from != first.date_from) | (WorkloadPlan.date_to != first.date_to),
+        )
+        .limit(1)
+    )
+    if await session.scalar(mismatch) is not None:
+        raise ApiError(409, "workload_period_conflict", "Границы периода не совпадают с опубликованными")
     keys = [plan.offering_id for plan in plans]
     await session.execute(delete(WorkloadPlan).where(WorkloadPlan.offering_id.in_(keys)))
     session.add_all(plans)

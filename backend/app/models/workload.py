@@ -3,7 +3,7 @@
 from datetime import date, datetime
 from uuid import UUID
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, String
+from sqlalchemy import JSON, CheckConstraint, DateTime, ForeignKey, Integer, String
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -28,7 +28,7 @@ class WorkloadPlan(Base):
     date_from: Mapped[date]
     date_to: Mapped[date]
     as_of: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    details: Mapped[dict[str, object]] = mapped_column(JSONB)
+    details: Mapped[dict[str, object]] = mapped_column(JSONB().with_variant(JSON(), "sqlite"))
 
 
 class WorkloadFact(Base):

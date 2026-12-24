@@ -12,6 +12,16 @@ from app.source.tandem.queries import WORKLOAD_EVENTS_CTE
 from app.source.tandem.workload import select_workload
 
 _LIMIT = 10_000
+_CALENDAR = """
+SELECT y.starteducationdate_p AS first_day, min(w.datefrom_p)::date AS first_week,
+       max(w.dateto_p)::date AS last_day
+FROM public.epp_year_part_t p
+JOIN public.epp_year_epp_t y ON y.id=p.year_id
+JOIN public.epp_c_week_characteristics_t w ON w.eppyear_id=y.id
+WHERE replace(lower(p.guid_p), '-', '') = $1
+GROUP BY p.id, y.starteducationdate_p
+LIMIT 2
+"""
 _PLAN = """
 SELECT i.id, i.timeamountaslong_p AS amount, part.guid_p AS part_guid, registry.guid_p AS registry_guid,
        p.id AS assignment, p.employeepost_id AS post,
@@ -72,6 +82,21 @@ class CompletedEvent:
 
 def _unmapped() -> ApiError:
     return ApiError(503, "workload_unmapped", "Не подтверждены связи или единицы учебной нагрузки")
+
+
+async def validate_period(
+    snapshot: TandemReadSnapshot,
+    period_id: UUID,
+    date_from: date,
+    date_to: date,
+) -> None:
+    """Проверить принадлежность обеих границ календарю учебного года выбранной части."""
+    calendars = await snapshot.fetch(_CALENDAR, period_id.hex)
+    if len(calendars) != 1 or None in calendars[0].values():
+        raise _unmapped()
+    calendar = calendars[0]
+    if not max(calendar["first_day"], calendar["first_week"]) <= date_from <= date_to <= calendar["last_day"]:
+        raise ApiError(422, "workload_period_outside_year", "Период выходит за границы учебного года")
 
 
 async def read_teaching_workload(
