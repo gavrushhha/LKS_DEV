@@ -13,26 +13,36 @@ from uuid import uuid4
 import asyncpg
 import pytest
 from pydantic import SecretStr
-from sqlalchemy import select
+from sqlalchemy import delete, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.core.access_deps import get_access_client
 from app.core.config import settings
 from app.core.course_deps import get_course_policy
 from app.core.curriculum_access import require_teacher_progress, require_teacher_write
 from app.core.deps import User, get_current_user
 from app.core.errors import ApiError
+from app.integrations.access import AccessClient
 from app.integrations.course_files import CourseFiles
 from app.main import app
 from app.models.courses import DisciplineOffering, FosVersion, RpdVersion
 from app.models.curriculum import PlanItem, TrajectoryAssignment
-from app.models.journal import JournalStudent, Lesson, Offering
+from app.models.journal import AuditRecord, JournalStudent, Lesson, Offering
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup
+from app.models.sick_leave import (
+    SickLeave,
+    SickLeaveLesson,
+    SickLeaveNotification,
+    SickLeaveNotificationBatch,
+)
 from app.models.tandem_outbox import TandemOutbox
 from app.schemas.curriculum import CurriculumItemSnapshot, CurriculumSnapshot
 from app.services.course_sync import sync_courses
 from app.services.curriculum_import import import_confirmed_plan
+from app.services.sick_leave_notifications import prepare_one
+from app.services.sick_leave_staff import SickLeaveStaffService
 from app.source.tandem.courses import Assignment
 from scripts.sync_courses import sync
 
@@ -396,3 +406,173 @@ async def test_read_only_import(target, sessions, monkeypatch):
             assert (await session.get(DisciplineOffering, one.id)).active
     finally:
         await connection.close()
+
+
+async def test_large_access_scope(sessions, client, monkeypatch):
+    """Проверить обе границы числа параметров asyncpg и фильтрацию до пагинации."""
+    actor = User(str(uuid4()), "synthetic", ("teacher",))
+    policy = AsyncMock()
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: actor)
+    monkeypatch.setitem(app.dependency_overrides, get_course_policy, lambda: policy)
+    group, period = _group(), uuid4()
+    async with sessions.begin() as session:
+        await session.execute(text("SET LOCAL lks.tandem_capture = 'off'"))
+        session.add(ScheduleGroup(source_id=group))
+        await session.flush()
+        await session.execute(
+            text("""
+            INSERT INTO education.offering (id, teacher_id, group_id, period_id, curriculum_unit_id)
+            SELECT gen_random_uuid(), gen_random_uuid(), :group, :period, gen_random_uuid()
+            FROM generate_series(1, 32769)
+        """),
+            {"group": group, "period": period},
+        )
+        ids = list(
+            await session.scalars(select(Offering.id).where(Offering.group_id == group).order_by(Offering.id))
+        )
+    try:
+        for size in (32765, 32768):
+            policy.scope.return_value = frozenset(ids[1 : size + 1])
+            response = await client.get("/api/v1/courses?limit=1")
+            assert response.status_code == 200 and response.json()[0]["offering_id"] == str(ids[1])
+            params = {"group_id": group, "period_id": str(period), "limit": 1, "offset": size - 1}
+            last = await client.get("/api/v1/courses", params=params)
+            assert last.status_code == 200 and last.json()[0]["offering_id"] == str(ids[size])
+            params["period_id"] = str(uuid4())
+            assert (await client.get("/api/v1/courses", params=params)).json() == []
+        policy.scope.return_value = frozenset()
+        assert (await client.get("/api/v1/courses")).json() == []
+    finally:
+        async with sessions.begin() as session:
+            await session.execute(text("SET LOCAL lks.tandem_capture = 'off'"))
+            await session.execute(
+                delete(Offering).where(Offering.period_id == period, Offering.group_id == group)
+            )
+            await session.execute(delete(ScheduleGroup).where(ScheduleGroup.source_id == group))
+
+
+async def _submit_leave(sessions, group, student, lesson, independent):
+    doc = SickLeave(
+        student_id=student,
+        from_date=date.today(),
+        to_date=date.today(),
+        consent_at=datetime.now(UTC),
+        status="submitted",
+        file_id=uuid4(),
+    )
+    async with sessions.begin() as session:
+        session.add(doc)
+        await session.flush()
+        session.add(SickLeaveLesson(sick_leave_id=doc.id, lesson_id=lesson))
+        session.add(
+            SickLeaveNotificationBatch(
+                sick_leave_id=doc.id,
+                group_id=group,
+                queued_at=datetime.now(UTC),
+            )
+        )
+    directory = AsyncMock()
+    directory.for_group.return_value = set(independent)
+    assert await prepare_one(sessions, directory)
+    return doc.id
+
+
+async def _recipients(session, doc):
+    return set(
+        await session.scalars(
+            select(SickLeaveNotification.recipient_id).where(SickLeaveNotification.sick_leave_id == doc)
+        )
+    )
+
+
+async def test_teacher_scope_after_withdrawal(sessions, client, monkeypatch):
+    """Снять только преподавательскую область, сохранить историю и вернуть её с тем же UUID."""
+    teacher, student, period, registry = (uuid4() for _ in range(4))
+    group = _group()
+    offering = await _offering(sessions, teacher, period, group, registry)
+    source = AsyncMock()
+    assignment = Assignment(
+        plan_id=1, group_id=int(group), registry_id=registry, part_id=uuid4(), title="Курс"
+    )
+    actor = User(str(teacher), "synthetic", ("teacher",))
+    access = AccessClient(AsyncMock(has_access=AsyncMock(return_value=True)))
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: actor)
+    monkeypatch.setitem(app.dependency_overrides, get_access_client, lambda: access)
+    base = "/api/v1/journal/offerings"
+    url = f"{base}/{offering}"
+
+    async def total():
+        response = await client.get(base, params={"group_id": group})
+        assert response.status_code == 200
+        return response.json()["meta"]["total"]
+
+    async def create(pair):
+        return await client.post(
+            url + "/lessons",
+            json={
+                "date": date.today().isoformat(),
+                "pair_number": pair,
+                "lesson_type": "lecture",
+                "extra": True,
+                "comment": "Вне расписания",
+                "homework": f"Задание {pair}",
+            },
+        )
+
+    assert await total() == 1
+    source.read.return_value = [assignment]
+    async with sessions.begin() as session:
+        session.add(JournalStudent(id=student, name="Тест", group_id=group))
+        await sync_courses(session, source, teacher, period)
+    assert (await create(1)).status_code == 201
+    async with sessions.begin() as session:
+        lesson = await session.scalar(select(Lesson.id).where(Lesson.offering_id == offering))
+        other = AuditRecord(
+            entity="lesson",
+            entity_id=lesson,
+            actor_id=teacher,
+            action="update",
+            after={"offering_id": str(offering), "group_id": _group()},
+            created_at=datetime.now(UTC),
+        )
+        session.add(other)
+    previous = await _submit_leave(sessions, group, student, lesson, [])
+    source.read.return_value = []
+    async with sessions.begin() as session:
+        await sync_courses(session, source, teacher, period)
+    assert await total() == 0
+    assert (await create(2)).status_code == 403
+    for endpoint in ("lessons", "grades", "history", "summary"):
+        assert (await client.get(f"{url}/{endpoint}")).status_code == 403
+    new = await _submit_leave(sessions, group, student, lesson, [])
+    explicit = await _submit_leave(sessions, group, student, lesson, [teacher])
+    async with sessions() as session:
+        assert await _recipients(session, previous) == {teacher}
+        assert await _recipients(session, new) == set()
+        assert await _recipients(session, explicit) == {teacher}
+        assert list(await session.scalars(select(Lesson.homework).where(Lesson.offering_id == offering))) == [
+            "Задание 1"
+        ]
+        service = SickLeaveStaffService(session, access, AsyncMock(), AsyncMock())
+        with pytest.raises(ApiError) as denied:
+            await service.list(actor, group, 50, None)
+        assert denied.value.status_code == 403
+    actor = User(str(teacher), "synthetic", ("teacher", "curator"), schedule_group_ids=(group,))
+    assert await total() == 1
+    assert (await create(2)).status_code == 403
+    history = await client.get(url + "/history")
+    assert history.status_code == 200 and len(history.json()) == 1
+    assert history.json()[0]["id"] != str(other.id)
+    actor = User(str(teacher), "synthetic", ("teacher", "methodist"))
+    assert await total() == 1
+    assert (await create(2)).status_code == 201
+    actor = User(str(teacher), "synthetic", ("teacher",))
+    source.read.return_value = [assignment]
+    async with sessions.begin() as session:
+        await sync_courses(session, source, teacher, period)
+        assert (await session.get(DisciplineOffering, offering)).active
+    assert await total() == 1
+    assert (await create(3)).status_code == 201
+    async with sessions() as session:
+        service = SickLeaveStaffService(session, access, AsyncMock(), AsyncMock())
+        assert (await service.get(actor, new, group)).id == new
