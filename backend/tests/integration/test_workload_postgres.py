@@ -664,3 +664,49 @@ async def test_teaching_group_membership_on_event_date(client, teaching_world):
     # Первая группа видит события 1 и 7 по истории, вторая — 1 и 2. Чужая часть 802 не расширяет область.
     assert actual == {str(world.primary): "4", str(world.linked): "3"}
     assert data["totals"]["actual_hours"] == "5"
+
+
+async def test_teaching_different_disciplines_and_period_scope(client, teaching_world):
+    """Разделить назначения двух дисциплин и исключить чужой период при общем преподавателе."""
+    world = teaching_world
+    source = world.source
+    url = "/api/v1/workload"
+    params = {"teacher_id": str(world.teacher), "period_id": str(world.period)}
+    subject, part, second, other_period = (uuid4() for _ in range(4))
+    async with source.transaction():
+        await source.execute("INSERT INTO public.epp_reg_base_t VALUES (21,$1)", str(subject))
+        await source.execute("INSERT INTO public.epp_reg_element_part_t VALUES (101,21,$1)", str(part))
+        await source.execute("INSERT INTO public.eppedugroupcache_t VALUES (802,$1)", int(world.group_a))
+        await source.execute("""
+            INSERT INTO public.epl_edu_group_t VALUES(703,11,101,802);
+            INSERT INTO public.epl_edu_group_time_item_t VALUES(604,703,101);
+            INSERT INTO public.epl_pl_pps_time_item_t VALUES(405,300,604);
+            INSERT INTO public.epl_time_item_edu_load_t VALUES (8,200,11,101,405,300,50);
+            INSERT INTO public.epp_real_edu_group_t VALUES(802,12,101);
+            INSERT INTO public.epp_rgrp_row_t VALUES (802,1,NULL);
+            INSERT INTO public.ttevent2realedugroup_t VALUES(7,802);
+            SET LOCAL lks.tandem_capture = 'off';
+        """)
+        await source.executemany(
+            """INSERT INTO education.offering(id,teacher_id,period_id,curriculum_unit_id,group_id)
+               VALUES ($1,$2,$3,$4,$5)""",
+            [
+                (second, world.teacher, world.period, part, world.group_a),
+                (other_period, world.teacher, uuid4(), subject, world.group_a),
+            ],
+        )
+    try:
+        await _sync_teaching(world)
+        response = await client.get(url, params=params)
+        data = response.json()
+        assert data["totals"] == {"planned_hours": "25.75", "actual_hours": "5", "delta_hours": "-20.75"}
+        assert len(data["rates"]) == 1 and len(data["supplements"]) == 4
+        single = (await client.get(url, params=params | {"offering_id": str(second)})).json()
+        assert single["totals"] == {"planned_hours": "0.5", "actual_hours": "2", "delta_hours": "1.5"}
+        assert single["disciplines"][0]["curriculum_unit_id"] == str(part)
+        assert (await client.get(url, params=params | {"offering_id": str(other_period)})).status_code == 404
+    finally:
+        async with source.transaction():
+            await source.execute("SET LOCAL lks.tandem_capture = 'off'")
+            await source.execute("DELETE FROM app.workload_plan WHERE offering_id=$1", second)
+            await source.execute("DELETE FROM education.offering WHERE id IN ($1,$2)", second, other_period)
