@@ -12,7 +12,7 @@ from app.core.errors import ApiError
 from app.integrations.access import AccessClient
 from app.models.journal import Grade, JournalStudent, Lesson, Offering
 from app.repositories.journal_repository import OfferingReadScope
-from app.repositories.teaching import active_assignment
+from app.repositories.teaching import active_assignment, assignment_is_active
 
 
 @dataclass(frozen=True)
@@ -50,11 +50,12 @@ class JournalAccess:
             raise ApiError(403, "insufficient_scope", "Нет прав на операцию журнала")
         if action == "write":
             grade_actor_id(user)
-        query = select(
-            Offering.id,
-            case((active_assignment(), Offering.teacher_id)).label("teacher_id"),
-            Offering.group_id,
+        teacher_id = (
+            Offering.teacher_id
+            if action == "write"
+            else case((active_assignment(), Offering.teacher_id)).label("teacher_id")
         )
+        query = select(Offering.id, teacher_id, Offering.group_id)
         if kind == "lesson":
             query = query.join(Lesson, Lesson.offering_id == Offering.id).where(Lesson.id == resource_id)
         elif kind == "grade":
@@ -65,14 +66,22 @@ class JournalAccess:
             query = query.where(Offering.id == resource_id)
         if action == "write":
             query = query.with_for_update(of=Offering)
-        if self._session.in_transaction():
+
+        async def load_resource() -> JournalResource:
             row = (await self._session.execute(query)).one_or_none()
+            if row is None:
+                raise ApiError(404, missing_code, "Ресурс журнала не найден")
+            # Снимок SELECT FOR UPDATE предшествует ожиданию импорта. Для записи
+            # читаем проекцию заново, пока блокировка Offering ещё удерживается.
+            if action == "write" and not await assignment_is_active(self._session, row.id):
+                return JournalResource(row.id, None, row.group_id)
+            return JournalResource(row.id, row.teacher_id, row.group_id)
+
+        if self._session.in_transaction():
+            resource = await load_resource()
         else:
             async with self._session.begin():
-                row = (await self._session.execute(query)).one_or_none()
-        if row is None:
-            raise ApiError(404, missing_code, "Ресурс журнала не найден")
-        resource = JournalResource(row.id, row.teacher_id, row.group_id)
+                resource = await load_resource()
         await self.require_resource(user, resource, action)
         return resource
 

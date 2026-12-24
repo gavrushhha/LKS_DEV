@@ -180,6 +180,8 @@ async def test_audit_failure_rolls_back_service_transaction() -> None:
 async def test_delete_route_runs_service_and_repository(client: AsyncClient) -> None:
     """Проверить связку HTTP, прав, сервиса, репозитория и аудита."""
     _, session, grade, actor = make_repository()
+    # JournalAccess проверяет наличие проекции до запросов репозитория.
+    session.scalar.side_effect = [None, *session.scalar.side_effect]
     session.execute = AsyncMock(
         return_value=MagicMock(
             one_or_none=lambda: Offering(id=grade.offering_id, teacher_id=actor, group_id="1")

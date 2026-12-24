@@ -29,6 +29,7 @@ from app.integrations.course_files import CourseFiles
 from app.main import app
 from app.models.courses import DisciplineOffering, FosVersion, RpdVersion
 from app.models.curriculum import PlanItem, TrajectoryAssignment
+from app.models.grading_rules import GradingAttendanceBasis
 from app.models.journal import AuditRecord, JournalStudent, Lesson, Offering
 from app.models.schedule_dictionary import ScheduleDiscipline, ScheduleGroup
 from app.models.sick_leave import (
@@ -576,3 +577,80 @@ async def test_teacher_scope_after_withdrawal(sessions, client, monkeypatch):
     async with sessions() as session:
         service = SickLeaveStaffService(session, access, AsyncMock(), AsyncMock())
         assert (await service.get(actor, new, group)).id == new
+
+
+@pytest.mark.parametrize(
+    ("restore", "roles", "group_allowed", "expected"),
+    [
+        pytest.param(False, ("teacher",), True, 403, id="withdraw"),
+        pytest.param(True, ("teacher",), True, 200, id="restore"),
+        pytest.param(False, ("teacher", "methodist"), True, 200, id="methodist"),
+        pytest.param(False, ("teacher", "admin"), True, 200, id="admin"),
+        pytest.param(False, ("teacher", "admin"), False, 403, id="group-denied"),
+    ],
+)
+async def test_basis_after_assignment_lock(
+    sessions, client, monkeypatch, restore, roles, group_allowed, expected
+):
+    """Проверить назначение на момент получения блокировки, включая восстановление на том же UUID."""
+    teacher, student, period, registry, lesson = (uuid4() for _ in range(5))
+    group = _group()
+    offering = await _offering(sessions, teacher, period, group, registry)
+    assignment = Assignment(
+        plan_id=1, group_id=int(group), registry_id=registry, part_id=uuid4(), title="Курс"
+    )
+    source = AsyncMock()
+    source.read.return_value = [assignment]
+    async with sessions.begin() as session:
+        session.add(JournalStudent(id=student, name="Тест", group_id=group))
+        session.add(
+            Lesson(id=lesson, offering_id=offering, date=date.today(), pair_number=1, lesson_type="lecture")
+        )
+        await sync_courses(session, source, teacher, period)
+        if restore:
+            source.read.return_value = []
+            await sync_courses(session, source, teacher, period)
+    actor = User(str(teacher), "synthetic", roles)
+    provider = AsyncMock(has_access=AsyncMock(side_effect=[True, group_allowed]))
+    monkeypatch.setitem(app.dependency_overrides, get_access_client, lambda: AccessClient(provider))
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: actor)
+    url = f"/api/v1/journal/offerings/{offering}/attendance-basis"
+    item = {"student_id": str(student), "lesson_id": str(lesson), "required": True, "is_class": True}
+    payload = {"items": [item], "reason": "Проверка назначения"}
+    source.read.return_value = [assignment] if restore else []
+    async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+        async with sessions.begin() as importer:
+            await sync_courses(importer, source, teacher, period)
+            pid = await importer.scalar(text("SELECT pg_backend_pid()"))
+            request = tasks.create_task(client.put(url, json=payload))
+            while True:
+                async with sessions() as watcher:
+                    blocked = await watcher.scalar(
+                        text(
+                            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' "
+                            "AND :pid = ANY(pg_blocking_pids(pid)) AND query ILIKE '%FOR UPDATE%')"
+                        ),
+                        {"pid": pid},
+                    )
+                assert not request.done()
+                if blocked:
+                    break
+                await asyncio.sleep(0.02)
+
+    response = request.result()
+    assert response.status_code == expected
+    if expected == 403:
+        assert response.json()["code"] == "insufficient_scope"
+    if restore or len(roles) > 1:
+        provider.has_access.assert_any_await(str(teacher), "offering", str(offering), "write")
+        provider.has_access.assert_any_await(str(teacher), "group", group, "write")
+    async with sessions() as session:
+        assert (await session.get(DisciplineOffering, offering)).active is restore
+        basis = await session.get(GradingAttendanceBasis, (offering, student, lesson))
+        assert (basis is not None) == (expected == 200)
+        audit = await session.scalars(
+            select(AuditRecord.actor_id).where(
+                AuditRecord.entity == "attendance_basis", AuditRecord.entity_id == lesson
+            )
+        )
+        assert list(audit) == ([teacher] if expected == 200 else [])
