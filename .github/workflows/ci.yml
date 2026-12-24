@@ -142,6 +142,7 @@ jobs:
       LKS_CURRICULUM_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_curriculum_test
       LKS_CURRICULUM_SOURCE_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_curriculum_source_test
       LKS_COURSES_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_courses_test
+      LKS_WORKLOAD_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_workload_test
       LKS_COURSES_SOURCE_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_courses_source_test
       LKS_ROSTER_SOURCE_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_roster_source_test
       LKS_OUTBOX_TEST_DSN: postgresql+asyncpg://lks:lks@localhost:5432/lks_outbox_test
@@ -187,6 +188,7 @@ jobs:
                   await connection.execute("CREATE DATABASE lks_curriculum_test")
                   await connection.execute("CREATE DATABASE lks_curriculum_source_test")
                   await connection.execute("CREATE DATABASE lks_courses_test")
+                  await connection.execute("CREATE DATABASE lks_workload_test")
                   await connection.execute("CREATE DATABASE lks_courses_source_test")
                   await connection.execute("CREATE DATABASE lks_roster_source_test")
                   await connection.execute("CREATE DATABASE lks_outbox_test")

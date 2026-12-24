@@ -8,7 +8,6 @@ import pytest
 from app.core.access_deps import get_access_client
 from app.core.deps import User, get_current_user
 from app.core.lks_db import get_lks_session
-from app.core.workload_deps import get_workload_policy
 from app.integrations.access import AccessClient
 from app.main import app
 
@@ -17,18 +16,26 @@ _PATHS = ["/api/v1/workload", "/api/v1/workload/export"]
 
 @pytest.mark.parametrize("path", _PATHS)
 async def test_workload_policy_and_authentication(path, client, monkeypatch):
-    """Проверить отсутствие доступа до определения политики даже при положительном ответе access."""
+    """Отклонить роли без зоны и неподтверждённый UUID до обращения к Access."""
     params = {"teacher_id": str(uuid4()), "period_id": str(uuid4())}
     response = await client.get(path, params=params)
     assert response.status_code == 401
     provider = AsyncMock(has_access=AsyncMock(return_value=True))
     monkeypatch.setitem(app.dependency_overrides, get_access_client, lambda: AccessClient(provider))
-    for role in ("teacher", "methodist", "admin", "student", "curator", "parent"):
+    db = AsyncMock()
+    monkeypatch.setitem(app.dependency_overrides, get_lks_session, lambda: db)
+    for role in ("methodist", "admin", "student", "curator", "parent", "deanery", "department_staff"):
         user = User(params["teacher_id"], "synthetic", (role,))
         monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda actor=user: actor)
         response = await client.get(path, params=params)
-        assert response.status_code == 503 and response.json()["code"] == "access_unavailable"
+        assert response.status_code == 403 and response.json()["code"] == "insufficient_scope"
         assert "content-disposition" not in response.headers
+    for subject in ("dev", "00000000-0000-0000-0000-000000000000"):
+        user = User(subject, "synthetic", ("teacher",))
+        monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda actor=user: actor)
+        response = await client.get(path, params=params)
+        assert response.status_code == 503 and response.json()["code"] == "authentication_unavailable"
+    db.execute.assert_not_called()
     provider.has_access.assert_not_called()
 
 
@@ -36,10 +43,8 @@ async def test_workload_policy_and_authentication(path, client, monkeypatch):
 async def test_workload_explicit_denial_and_read_only(path, client, monkeypatch, trusted_resource_access):
     """Отклонить чужой запрос до SQL и исключить клиентскую запись плана."""
     user = User(str(uuid4()), "synthetic", ("teacher",))
-    policy = AsyncMock(allows=AsyncMock(return_value=False))
     db = AsyncMock()
     monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: user)
-    monkeypatch.setitem(app.dependency_overrides, get_workload_policy, lambda: policy)
     monkeypatch.setitem(app.dependency_overrides, get_lks_session, lambda: db)
     params = {"teacher_id": str(uuid4()), "period_id": str(uuid4())}
     response = await client.get(path, params=params)
