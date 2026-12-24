@@ -55,14 +55,15 @@ async def sync_workload(
                     key = (details.part, offering.group_id)
                     if (
                         key in seen
-                        or (offering.part_id is not None and details.part != offering.part_id)
-                        or (offering.registry_id is not None and details.registry != offering.registry_id)
+                        or details.part != offering.part_id
+                        or details.registry != offering.registry_id
                     ):
                         raise ApiError(503, "workload_ambiguous", "Назначение дисциплины неоднозначно")
                     seen.add(key)
                     plans.append(
                         WorkloadPlan(
                             offering_id=offering.id,
+                            binding_revision=offering.binding_revision,
                             teacher_id=teacher_id,
                             period_id=period_id,
                             curriculum_unit_id=offering.curriculum_unit_id,

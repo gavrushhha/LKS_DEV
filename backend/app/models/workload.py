@@ -3,7 +3,7 @@
 from datetime import date, datetime
 from uuid import UUID
 
-from sqlalchemy import JSON, CheckConstraint, DateTime, ForeignKey, Integer, String
+from sqlalchemy import JSON, BigInteger, CheckConstraint, DateTime, ForeignKey, Index, Integer, String
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -15,12 +15,14 @@ class WorkloadPlan(Base):
 
     __tablename__ = "workload_plan"
     __table_args__ = (
+        Index("ix_workload_period_teacher", "period_id", "teacher_id"),
         CheckConstraint("date_from <= date_to", name="ck_workload_period"),
         {"schema": "app"},
     )
 
     offering_id: Mapped[UUID] = mapped_column(ForeignKey("education.offering.id"), primary_key=True)
     # Смена назначения не должна передать прежние суммы другому преподавателю.
+    binding_revision: Mapped[int] = mapped_column(BigInteger)
     teacher_id: Mapped[UUID]
     period_id: Mapped[UUID]
     curriculum_unit_id: Mapped[UUID]

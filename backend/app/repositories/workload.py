@@ -3,27 +3,15 @@
 from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy import Boolean, Uuid, column, delete, literal, select, table, text
+from sqlalchemy import Uuid, any_, delete, literal, select, text
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ApiError
+from app.models.courses import DisciplineOffering
 from app.models.journal import Offering
 from app.models.workload import WorkloadFact, WorkloadPlan
 from app.schemas.workload import WorkloadQuery
-
-# Снимок работает и до установки расширения дисциплин. Его отсутствие не меняет ключ журнала.
-_courses = table(
-    "discipline_offering",
-    column("offering_id", Uuid),
-    column("part_id", Uuid),
-    column("registry_id", Uuid),
-    column("active", Boolean),
-    schema="app",
-)
-
-
-async def _has_courses(session: AsyncSession) -> bool:
-    return bool(await session.scalar(text("SELECT to_regclass('app.discipline_offering') IS NOT NULL")))
 
 
 @dataclass(frozen=True)
@@ -33,8 +21,9 @@ class WorkloadOffering:
     id: UUID
     curriculum_unit_id: UUID
     group_id: str
-    part_id: UUID | None
-    registry_id: UUID | None
+    part_id: UUID
+    registry_id: UUID
+    binding_revision: int
 
 
 async def _lock(session: AsyncSession, key: str) -> None:
@@ -42,27 +31,37 @@ async def _lock(session: AsyncSession, key: str) -> None:
 
 
 async def _offerings(
-    session: AsyncSession, teacher_id: UUID, period_id: UUID, *, lock: bool
+    session: AsyncSession, teacher_id: UUID, period_id: UUID, *, lock: bool, offering_id: UUID | None = None
 ) -> tuple[WorkloadOffering, ...]:
-    courses = await _has_courses(session)
     query = (
         select(
             Offering.id,
             Offering.curriculum_unit_id,
             Offering.group_id,
-            _courses.c.part_id if courses else literal(None, Uuid),
-            _courses.c.registry_id if courses else literal(None, Uuid),
+            DisciplineOffering.part_id,
+            DisciplineOffering.registry_id,
+            DisciplineOffering.binding_revision,
         )
-        .where(Offering.teacher_id == teacher_id, Offering.period_id == period_id)
+        .join(DisciplineOffering, DisciplineOffering.offering_id == Offering.id)
+        .where(
+            Offering.teacher_id == teacher_id,
+            Offering.period_id == period_id,
+            DisciplineOffering.active.is_(True),
+        )
         .order_by(Offering.id)
     )
-    if courses:
-        query = query.outerjoin(_courses, _courses.c.offering_id == Offering.id).where(
-            _courses.c.active.is_not(False)
-        )
+    if offering_id is not None:
+        query = query.where(Offering.id == offering_id)
     if lock:
         query = query.with_for_update(of=Offering)
     return tuple(WorkloadOffering(*row) for row in await session.execute(query))
+
+
+async def workload_scope(session: AsyncSession, query: WorkloadQuery) -> tuple[WorkloadOffering, ...]:
+    """Получить состав разрешаемой выборки без чтения часов и выплат."""
+    return await _offerings(
+        session, query.teacher_id, query.period_id, lock=False, offering_id=query.offering_id
+    )
 
 
 async def start_workload_sync(
@@ -97,11 +96,11 @@ async def replace_workload(
     )
     if await session.scalar(mismatch) is not None:
         raise ApiError(409, "workload_period_conflict", "Границы периода не совпадают с опубликованными")
-    keys = [plan.offering_id for plan in plans]
+    keys = literal([plan.offering_id for plan in plans], type_=ARRAY(Uuid()))
     # Замещаем весь снимок области, включая снятые назначения. Если назначение
     # сменило владельца, убираем и прежнюю строку с тем же первичным ключом.
     scope = (WorkloadPlan.teacher_id == first.teacher_id) & (WorkloadPlan.period_id == first.period_id)
-    await session.execute(delete(WorkloadPlan).where(scope | WorkloadPlan.offering_id.in_(keys)))
+    await session.execute(delete(WorkloadPlan).where(scope | (WorkloadPlan.offering_id == any_(keys))))
     session.add_all(plans)
     await session.flush()
     session.add_all(facts)
@@ -109,40 +108,51 @@ async def replace_workload(
 
 
 async def load_workload(
-    session: AsyncSession, query: WorkloadQuery
+    session: AsyncSession, query: WorkloadQuery, expected: tuple[WorkloadOffering, ...]
 ) -> list[tuple[WorkloadPlan, list[WorkloadFact]]]:
     """Прочитать обе части одним запросом, исключив выдачу устаревших привязок."""
-    courses = await _has_courses(session)
     stmt = (
         select(
             Offering,
             WorkloadPlan,
             WorkloadFact,
-            _courses.c.part_id if courses else literal(None, Uuid),
-            _courses.c.registry_id if courses else literal(None, Uuid),
+            DisciplineOffering.part_id,
+            DisciplineOffering.registry_id,
+            DisciplineOffering.binding_revision,
         )
         .outerjoin(WorkloadPlan, WorkloadPlan.offering_id == Offering.id)
         .outerjoin(WorkloadFact, WorkloadFact.offering_id == Offering.id)
-        .where(Offering.teacher_id == query.teacher_id, Offering.period_id == query.period_id)
+        .join(DisciplineOffering, DisciplineOffering.offering_id == Offering.id)
+        .where(
+            Offering.teacher_id == query.teacher_id,
+            Offering.period_id == query.period_id,
+            DisciplineOffering.active.is_(True),
+        )
         .order_by(Offering.id, WorkloadFact.event_id)
         .execution_options(populate_existing=True)
     )
-    if courses:
-        stmt = stmt.outerjoin(_courses, _courses.c.offering_id == Offering.id).where(
-            _courses.c.active.is_not(False)
-        )
     if query.offering_id is not None:
         stmt = stmt.where(Offering.id == query.offering_id)
     result: dict[UUID, tuple[WorkloadPlan, list[WorkloadFact]]] = {}
-    for offering, plan, fact, part, registry in await session.execute(stmt):
+    rows = (await session.execute(stmt)).all()
+    actual = dict.fromkeys(
+        WorkloadOffering(
+            offering.id, offering.curriculum_unit_id, offering.group_id, part, registry, revision
+        )
+        for offering, _, _, part, registry, revision in rows
+    )
+    if tuple(actual) != expected:
+        raise ApiError(403, "insufficient_scope", "Нет доступа к учебной нагрузке")
+    for offering, plan, fact, part, registry, revision in rows:
         if (
             plan is None
             or plan.teacher_id != offering.teacher_id
             or plan.period_id != offering.period_id
             or plan.curriculum_unit_id != offering.curriculum_unit_id
             or plan.group_id != offering.group_id
-            or (part is not None and plan.details.get("part") != str(part))
-            or (registry is not None and plan.details.get("registry") != str(registry))
+            or plan.binding_revision != revision
+            or plan.details.get("part") != str(part)
+            or plan.details.get("registry") != str(registry)
         ):
             raise ApiError(
                 503, "workload_outdated", "Требуется синхронизация нагрузки по актуальным назначениям"
@@ -150,6 +160,4 @@ async def load_workload(
         _, events = result.setdefault(offering.id, (plan, []))
         if fact is not None:
             events.append(fact)
-    if not result:
-        raise ApiError(404, "workload_not_found", "Не найдены реализации дисциплин за период")
     return list(result.values())

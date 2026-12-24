@@ -15,6 +15,7 @@ def upgrade() -> None:
     op.create_table(
         "workload_plan",
         sa.Column("offering_id", sa.Uuid(), sa.ForeignKey("education.offering.id"), primary_key=True),
+        sa.Column("binding_revision", sa.BigInteger, nullable=False),
         sa.Column("teacher_id", sa.Uuid(), nullable=False),
         sa.Column("period_id", sa.Uuid(), nullable=False),
         sa.Column("curriculum_unit_id", sa.Uuid(), nullable=False),
@@ -41,8 +42,25 @@ def upgrade() -> None:
         schema="app",
     )
 
+    upgrade_bindings()
+
+
+def upgrade_bindings() -> None:
+    """Добавить версию назначения и индекс области нагрузки."""
+    op.add_column(
+        "discipline_offering",
+        sa.Column("binding_revision", sa.BigInteger, nullable=False, server_default=sa.text("1")),
+        schema="app" if op.get_bind().dialect.name == "postgresql" else None,
+    )
+    op.create_index("ix_workload_period_teacher", "workload_plan", ["period_id", "teacher_id"], schema="app")
+
 
 def downgrade() -> None:
     """Удалить локальный снимок нагрузки без изменения дисциплин."""
     op.drop_table("workload_fact", schema="app")
     op.drop_table("workload_plan", schema="app")
+    op.drop_column(
+        "discipline_offering",
+        "binding_revision",
+        schema="app" if op.get_bind().dialect.name == "postgresql" else None,
+    )

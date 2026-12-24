@@ -383,6 +383,7 @@ async def test_local_migration_shape(sessions, course, damage):
     actor, _, _, offering, _ = course
     async with sessions() as session:
         await session.execute(text("UPDATE public.alembic_version SET version_num='20261224_01'"))
+        await session.execute(text("ALTER TABLE app.discipline_offering DROP COLUMN binding_revision"))
         await session.execute(text("DROP TABLE app.student_roster_link"))
         await session.execute(text("DROP TABLE education.bell_catalog"))
         for model in (RpdVersion, FosVersion):
@@ -415,6 +416,8 @@ async def test_local_migration_shape(sessions, course, damage):
 async def test_local_migration_with_links(sessions, damaged):
     """Проверить переход со старой схемы групп без удаления записей и смены их ключей."""
     async with sessions() as session:
+        await session.execute(text("UPDATE public.alembic_version SET version_num='20261224_courses_roster'"))
+        await session.execute(text("ALTER TABLE app.discipline_offering DROP COLUMN binding_revision"))
         await session.execute(text("DROP TABLE education.bell_catalog"))
         student = uuid4()
         session.add(JournalStudent(id=student, name="Студент", group_id="42"))
