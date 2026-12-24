@@ -6,6 +6,22 @@ from pydantic import SecretStr, ValidationError
 from app.core.config import Settings
 
 
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"app_env": "stage"},
+        {"app_env": "prod"},
+        {"access_stub_policy_file": "global.json"},
+        {"identity_jwks_url": "https://identity.example/jwks"},
+        {"access_base_url": "https://access.example"},
+    ],
+)
+def test_course_policy_only_in_isolated_dev(other):
+    """Запретить совмещение отдельной политики дисциплин с общим входом и рабочими средами."""
+    with pytest.raises(ValidationError, match="COURSES_ACCESS_STUB_POLICY_FILE"):
+        Settings(courses_access_stub_policy_file="courses.json", _env_file=None, **other)
+
+
 def test_stage_rejects_local_development_dsn(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("LKS_DB_DSN", raising=False)
     with pytest.raises(ValidationError):

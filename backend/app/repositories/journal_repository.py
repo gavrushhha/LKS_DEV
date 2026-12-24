@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import ColumnElement, String, and_, cast, func, or_, select, true
+from sqlalchemy import ColumnElement, String, and_, cast, false, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession, AsyncSessionTransaction
 
 from app.core.config import settings
@@ -41,6 +41,7 @@ from app.repositories.statement_state import (
     read_statement_status,
     require_writable_statement,
 )
+from app.repositories.teaching import assignment_is_active, teaches
 from app.schemas.common import Ref
 from app.schemas.journal import BulkError, BulkResult, GradeBulkItem, OfferingResponse
 
@@ -65,7 +66,10 @@ class OfferingReadScope:
         local = (
             true()
             if self.unrestricted
-            else or_(Offering.teacher_id == self.teacher_id, Offering.group_id.in_(self.group_ids))
+            else or_(
+                teaches(self.teacher_id) if self.teacher_id is not None else false(),
+                Offering.group_id.in_(self.group_ids),
+            )
         )
         filters = [local]
         if self.offering_ids is not None:
@@ -204,6 +208,10 @@ class JournalRepository:
 
     async def get_offering(self, offering_id: UUID, *, lock: bool) -> Offering | None:
         return await self._session.get(Offering, offering_id, with_for_update=lock, populate_existing=lock)
+
+    async def is_assigned(self, offering: Offering, teacher_id: UUID | None) -> bool:
+        """Проверить действующее назначение по полученной записи журнала."""
+        return offering.teacher_id == teacher_id and await assignment_is_active(self._session, offering.id)
 
     async def get_lesson_for_update(self, lesson_id: UUID) -> LessonForUpdate | None:
         """Заблокировать занятие и дисциплину до завершения транзакции вызывающего кода."""
@@ -376,7 +384,7 @@ class JournalRepository:
             raise ApiError(404, "grade_not_found", "Оценка не найдена")
         roles = set(actor_roles)
         if not (roles & {"methodist", "admin"}) and not (
-            "teacher" in roles and actor_id == offering.teacher_id
+            "teacher" in roles and await self.is_assigned(offering, actor_id)
         ):
             raise ApiError(403, "insufficient_scope", "Нет прав на дисциплину")
         current_etag = grade_etag(grade.id, grade.updated_at)
@@ -461,7 +469,7 @@ class JournalRepository:
             raise ApiError(404, "grade_not_found", "Оценка не найдена")
         roles = set(actor_roles)
         if not roles & {"methodist", "admin"} and not (
-            "teacher" in roles and actor_id == offering.teacher_id
+            "teacher" in roles and await self.is_assigned(offering, actor_id)
         ):
             raise ApiError(403, "insufficient_scope", "Нет прав на дисциплину")
         status = await read_statement_status(self._session, offering_id)
@@ -528,7 +536,7 @@ class JournalRepository:
                 raise ApiError(404, "offering_not_found", "Дисциплина не найдена")
             if not (
                 set(actor_roles) & {"methodist", "admin"}
-                or ("teacher" in actor_roles and actor_id == offering.teacher_id)
+                or ("teacher" in actor_roles and await self.is_assigned(offering, actor_id))
             ):
                 raise ApiError(403, "insufficient_scope", "Нет прав на дисциплину")
             now = datetime.now(UTC)

@@ -12,8 +12,9 @@ from app.integrations.access import AccessClient
 from app.models.curriculum import IndividualPlan, PlanItem, TrajectoryAssignment
 from app.models.journal import JournalStudent, Offering
 from app.models.schedule_dictionary import ScheduleDiscipline
-from app.repositories.curriculum import offering_matches_discipline
+from app.repositories.curriculum import offering_matches_discipline, offering_registry_id
 from app.repositories.dictionary_read import dictionary_model
+from app.repositories.teaching import assignment_is_active
 
 
 def _denied() -> ApiError:
@@ -68,7 +69,7 @@ async def _require_teaching_scope(
     discipline = dictionary_model(ScheduleDiscipline, settings.dictionary_db_schema)
     scope = (
         await session.execute(
-            select(Offering.curriculum_unit_id, discipline.source_guid)
+            select(offering_registry_id(), discipline.source_guid)
             .select_from(Offering)
             .join(JournalStudent, JournalStudent.group_id == Offering.group_id)
             .join(discipline, discipline.source_id == discipline_id)
@@ -81,6 +82,10 @@ async def _require_teaching_scope(
         )
     ).one_or_none()
     if scope is None or not offering_matches_discipline(scope.source_guid, scope.curriculum_unit_id):
+        raise _denied()
+    # Импорт блокирует строку Offering перед снятием назначения. После получения
+    # блокировки читаем актуальную привязку, сохраняя старые строки без проекции.
+    if not await assignment_is_active(session, offering_id):
         raise _denied()
 
 

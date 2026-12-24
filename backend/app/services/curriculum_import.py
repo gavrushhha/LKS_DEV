@@ -15,7 +15,12 @@ from app.events.types import CURRICULUM_PLAN_IMPORTED, CURRICULUM_PLAN_REFRESHED
 from app.models.curriculum import IndividualPlan, PlanItem, TopicProgress, TrajectoryAssignment
 from app.models.journal import Offering
 from app.models.schedule_dictionary import ScheduleDiscipline
-from app.repositories.curriculum import offering_matches_discipline, plan_items, selected_item_ids
+from app.repositories.curriculum import (
+    offering_matches_discipline,
+    offering_registry_id,
+    plan_items,
+    selected_item_ids,
+)
 from app.repositories.dictionary_read import dictionary_model
 from app.schemas.curriculum import (
     CurriculumItemSnapshot,
@@ -45,7 +50,7 @@ async def _check_catalog(session: AsyncSession, snapshot: CurriculumSnapshot) ->
     if not linked_items:
         return
     offerings = await session.execute(
-        select(Offering.id, Offering.curriculum_unit_id).where(
+        select(Offering.id, offering_registry_id()).where(
             Offering.id.in_({offering_id for _, offering_id in linked_items})
         )
     )

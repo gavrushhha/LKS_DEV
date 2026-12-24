@@ -66,6 +66,13 @@ class StubGrant(BaseModel):
     actions: tuple[
         Literal[
             "sick_leave_create",
+            "course_list",
+            "rpd_history",
+            "rpd_download",
+            "rpd_upload",
+            "fos_history",
+            "fos_download",
+            "fos_upload",
             "doc_create",
             "doc_read",
             "doc_task_read",
@@ -177,6 +184,8 @@ class StubAccessProvider:
         allow_wildcard = resource not in {"student", "thesis_work", "teacher", "teacher_doc"} or (
             resource == "thesis_work" and action == "read" and user_id in self._admins
         )
+        if action == "course_list" or action.startswith(("rpd_", "fos_")):
+            allow_wildcard = False
         return any(
             str(grant.user_id) == user_id
             and grant.resource == resource

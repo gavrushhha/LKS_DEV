@@ -19,6 +19,7 @@ from app.models.gradebook import (
 )
 from app.models.journal import JournalStudent, Offering, Statement
 from app.models.statement_support import StatementPeriod
+from app.repositories.teaching import teaches
 
 _STATEMENT_GUID = r"^[A-Fa-f0-9]{8}(-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}$"
 
@@ -132,7 +133,7 @@ class GradebookRepository:
         """Прочитать только разрешённые аттестации и реквизиты студента."""
         full = scope.full_student_filter()
         teacher_entries = (
-            GradebookEntry.offering_id.in_(select(Offering.id).where(Offering.teacher_id == scope.teacher_id))
+            GradebookEntry.offering_id.in_(select(Offering.id).where(teaches(scope.teacher_id)))
             if scope.teacher_id is not None
             else false()
         )

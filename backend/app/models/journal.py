@@ -6,6 +6,7 @@ from decimal import Decimal
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     Date,
     DateTime,
@@ -23,6 +24,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
+from app.models.grading_scale import GradingScale
 
 
 class JournalStudent(Base):
@@ -35,6 +37,18 @@ class JournalStudent(Base):
     group_id: Mapped[str | None] = mapped_column(String(64), index=True)
 
 
+class StudentRosterLink(Base):
+    """Постоянная связь студента журнала с исходной студенческой ролью."""
+
+    __tablename__ = "student_roster_link"
+    __table_args__ = {"schema": "app"}
+
+    student_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("education.journal_student.id"), primary_key=True
+    )
+    source_id: Mapped[int] = mapped_column(BigInteger, unique=True)
+
+
 class Offering(Base):
     """Дисциплина преподавателя в учебном периоде."""
 
@@ -45,7 +59,7 @@ class Offering(Base):
     teacher_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     group_id: Mapped[str] = mapped_column(String(64), ForeignKey("education.schedule_group.source_id"))
     period_id: Mapped[uuid.UUID] = mapped_column(Uuid)
-    grading_scale_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("education.grading_scale.id"))
+    grading_scale_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey(GradingScale.id))
 
 
 class Lesson(Base):

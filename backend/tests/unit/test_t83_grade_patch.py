@@ -48,7 +48,7 @@ def setup_repository(hours: int = 1):
         grading_scale_id=scale_id,
     )
     session = MagicMock()
-    session.scalar = AsyncMock(side_effect=[offering_id, offering, grade, None])
+    session.scalar = AsyncMock(side_effect=[offering_id, offering, grade, None, None])
     session.get = AsyncMock(return_value=GradingScale(id=scale_id, name="Тест", values=["4", "5"]))
     session.flush = AsyncMock()
     return JournalRepository(session), session, grade, actor_id
@@ -212,6 +212,7 @@ async def test_patch_closed_statement_rejected() -> None:
             group_id="1",
         ),
         grade,
+        True,
         "closed",
     ]
     with pytest.raises(ApiError) as error:
@@ -369,6 +370,8 @@ async def test_patch_always_changes_version_when_clock_is_equal(monkeypatch) -> 
 async def test_patch_route_runs_service_and_repository(client: AsyncClient, monkeypatch) -> None:
     """Проверить связку HTTP, сервиса, репозитория и аудита на синтетических данных."""
     _, session, grade, actor = setup_repository()
+    # JournalAccess проверяет наличие проекции до запросов репозитория.
+    session.scalar.side_effect = [None, *session.scalar.side_effect]
     session.execute = AsyncMock(
         return_value=MagicMock(
             one_or_none=lambda: Offering(id=grade.offering_id, teacher_id=actor, group_id="1")

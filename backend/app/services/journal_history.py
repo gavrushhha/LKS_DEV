@@ -103,7 +103,7 @@ class JournalHistoryService:
         position = _decode_cursor(filters.cursor, offering_id, fingerprint) if filters.cursor else None
         groups = None
         if not set(roles) & {"methodist", "admin"} and not (
-            "teacher" in roles and user.id == str(resource.teacher_id)
+            "teacher" in roles and resource.teacher_id is not None and user.id == str(resource.teacher_id)
         ):
             allowed = {resource.group_id}
             assigned = frozenset(user.schedule_group_ids) - allowed

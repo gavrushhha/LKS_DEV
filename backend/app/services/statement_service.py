@@ -22,6 +22,7 @@ from app.integrations.statement_contracts import (
 from app.models.journal import Offering
 from app.models.statement_support import StatementFile
 from app.repositories.statement_repository import StatementRepository, statement_snapshot
+from app.repositories.teaching import assignment_is_active
 from app.schemas.statements import (
     SourceStatement,
     StatementAction,
@@ -68,7 +69,11 @@ class StatementService:
         require_statement_role(user, write=write)
         roles = set(user.roles)
         privileged = bool(roles & {"methodist", "admin"})
-        own = "teacher" in roles and user.id == str(offering.teacher_id)
+        own = (
+            "teacher" in roles
+            and user.id == str(offering.teacher_id)
+            and await assignment_is_active(self._repository.session, offering.id)
+        )
         groups = {row.group_id for row in snapshot.rows} | {offering.group_id}
         curator = "curator" in roles and groups <= set(user.schedule_group_ids)
         # Частичное совпадение группы не открывает общую ведомость других групп.
@@ -231,7 +236,11 @@ class StatementService:
             if action == "fill":
                 await self._repository.validate_fill(offering, request)
             # Предметная политика и grants поступают из общей точки сборки.
-            own_teacher = "teacher" in user.roles and str(offering.teacher_id) == user.id
+            own_teacher = (
+                "teacher" in user.roles
+                and str(offering.teacher_id) == user.id
+                and await assignment_is_active(self._repository.session, offering.id)
+            )
             office_action = None
             if "admin" not in user.roles:
                 if action in {"submit", "sign"} and not own_teacher:
