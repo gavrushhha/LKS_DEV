@@ -15,7 +15,7 @@ from app.core.errors import ApiError
 from app.integrations.access import AccessClient
 from app.integrations.identity import IdentityProvider
 from app.repositories.workload import WorkloadOffering, workload_scope
-from app.schemas.workload import WorkloadQuery
+from app.schemas.workload import WorkloadFilter, WorkloadQuery
 
 WorkloadOperation = Literal["read", "export"]
 _bearer = HTTPBearer(auto_error=False, scheme_name="bearerAuth")
@@ -41,6 +41,27 @@ class WorkloadAccess:
     access: AccessClient
     authenticate: Callable[[], Awaitable[User]]
 
+    def _actor(self) -> UUID:
+        try:
+            actor = UUID(self.user.id)
+            if not actor.int:
+                raise ValueError
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise ApiError(503, "authentication_unavailable", "Личность не подтверждена") from exc
+        return actor
+
+    def resolve(self, params: WorkloadFilter) -> WorkloadQuery:
+        """Подставить подтверждённого преподавателя для запроса собственной нагрузки."""
+        if params.teacher_id is None and "teacher" not in self.user.roles:
+            raise _denied()
+        return WorkloadQuery(
+            teacher_id=params.teacher_id or self._actor(),
+            period_id=params.period_id,
+            offering_id=params.offering_id,
+            date_from=params.date_from,
+            date_to=params.date_to,
+        )
+
     async def require(
         self,
         session: AsyncSession,
@@ -53,12 +74,7 @@ class WorkloadAccess:
         user = self.user if previous is None else await self.authenticate()
         if user.id != self.user.id:
             raise _denied()
-        try:
-            actor = UUID(user.id)
-            if not actor.int:
-                raise ValueError
-        except (ValueError, TypeError, AttributeError) as exc:
-            raise ApiError(503, "authentication_unavailable", "Личность не подтверждена") from exc
+        actor = self._actor()
         owner = "teacher" in user.roles and actor == query.teacher_id
         manager = bool({"methodist", "admin"}.intersection(user.roles))
         groups = set(user.managed_group_ids) if manager else set()

@@ -116,6 +116,8 @@ def _matched_rows(
     groups: Sequence[Mapping[str, Any]],
     period_part: int,
     discipline_parts: Sequence[int],
+    *,
+    allow_empty: bool = False,
 ) -> list[int]:
     by_id = {group["id"]: group for group in groups}
     selected: list[int] = []
@@ -145,6 +147,8 @@ def _matched_rows(
         selected.append(row["id"])
         plans.add(row["indplan_id"])
         parts.add(row["part_id"])
+    if not selected and allow_empty:
+        return []
     if len(plans) != 1 or len(parts) != 1:
         raise _source_mismatch()
     return selected
@@ -160,7 +164,12 @@ class WorkloadSelection:
 
 
 async def select_workload(
-    snapshot: TandemReadSnapshot, teacher_id: UUID, curriculum_unit_id: UUID, period_id: UUID, group_id: int
+    snapshot: TandemReadSnapshot,
+    teacher_id: UUID,
+    curriculum_unit_id: UUID,
+    period_id: UUID,
+    group_id: int,
+    fallback_part: UUID | None = None,
 ) -> WorkloadSelection:
     """Проверить привязки преподавателя, части, периода и академической группы."""
     (keys,) = await snapshot.fetch(
@@ -179,7 +188,24 @@ async def select_workload(
         raise _source_mismatch()
     group_ids = sorted({row["group_id"] for row in plan_rows if row["group_id"] is not None})
     groups = await snapshot.fetch(_GROUP_LINKS_SQL, group_ids, group_id)
-    selected = _matched_rows(plan_rows, groups, source_part, source_parts)
+    selected = _matched_rows(
+        plan_rows, groups, source_part, source_parts, allow_empty=fallback_part is not None
+    )
+    if not selected and fallback_part is not None:
+        # Для замены без собственного плана ещё раз сверяем часть действующего
+        # назначения. Ошибка исходных связей выше не является пустым планом.
+        parts = await snapshot.fetch(
+            """
+            SELECT id FROM public.epp_reg_element_part_t
+            WHERE id = ANY($1::bigint[]) AND replace(lower(guid_p), '-', '') = $2
+            LIMIT 2
+            """,
+            source_parts,
+            fallback_part.hex,
+        )
+        if len(parts) != 1:
+            raise _source_mismatch()
+        return WorkloadSelection(keys["teachers"][0], parts[0]["id"], [])
     part = next(row["part_id"] for row in plan_rows if row["id"] == selected[0])
     return WorkloadSelection(keys["teachers"][0], part, selected)
 

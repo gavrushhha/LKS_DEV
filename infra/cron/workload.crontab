@@ -1,0 +1,13 @@
+# Шаблон пользовательского crontab оператора. Заменить пути, проект и синтетические параметры.
+# Строки подключения предоставляет окружение сервиса api. Создать закрытый каталог журнала заранее.
+SHELL=/bin/sh
+PATH=/usr/local/bin:/usr/bin:/bin
+MAILTO=""
+LKS_ROOT=/srv/lks
+LKS_PROJECT=lks
+WORKLOAD_LOG=/var/log/lks/workload.log
+TEACHER_ID=00000000-0000-4000-8000-000000000001
+PERIOD_ID=00000000-0000-4000-8000-000000000002
+DATE_FROM=2026-09-01
+DATE_TO=2026-12-31
+17 * * * * umask 077 && cd "$LKS_ROOT" && docker compose -p "$LKS_PROJECT" exec -T api python -m scripts.sync_workload --teacher-id "$TEACHER_ID" --period-id "$PERIOD_ID" --date-from "$DATE_FROM" --date-to "$DATE_TO" >> "$WORKLOAD_LOG" 2>&1

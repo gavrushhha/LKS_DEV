@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.core.config import settings
 from app.core.errors import ApiError
 from app.core.lks_db import create_lks_engine
+from app.core.logging import configure_logging
 from app.services.workload_sync import sync_workload
 from app.source.tandem.client import TandemClient
 from scripts._common import validate_lks_write_dsn
@@ -31,6 +32,7 @@ async def sync(teacher_id: UUID, period_id: UUID, date_from: date, date_to: date
 
 def main() -> None:
     """Принять границы учебного периода и запустить импорт."""
+    configure_logging(settings.log_level)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--teacher-id", type=UUID, required=True)
     parser.add_argument("--period-id", type=UUID, required=True)
