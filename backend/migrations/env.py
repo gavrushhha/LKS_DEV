@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from app.core.config import settings
 from app.models import (  # noqa: F401
+    courses,
     curriculum,
     gradebook,
     grading_management,
@@ -55,6 +56,9 @@ def include_name(name, type_, parent_names):  # type: ignore[no-untyped-def]
         return name in {Base.metadata.schema, "app"}
     if type_ == "table" and parent_names.get("schema_name") == "app":
         return name in {
+            "discipline_offering",
+            "rpd_version",
+            "fos_version",
             "individual_plan",
             "plan_item",
             "elective_choice",
