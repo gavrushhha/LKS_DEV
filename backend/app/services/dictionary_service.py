@@ -2,6 +2,7 @@
 
 import asyncio
 from typing import Protocol
+from weakref import WeakValueDictionary
 
 from pydantic import ValidationError
 from redis.exceptions import RedisError
@@ -48,7 +49,7 @@ class DictionaryService:
         self._ttl = ttl
         self._cache_prefix = cache_prefix
         self._source_system = source_system
-        self._locks: dict[DictionaryKind, asyncio.Lock] = {}
+        self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     def _validate(self, result: _Result, limit: int) -> _Result:
         if len(result.items) > limit or (result.truncated and len(result.items) != limit):
@@ -75,7 +76,9 @@ class DictionaryService:
         if cached is not None:
             return cached
 
-        async with self._locks.setdefault(kind, asyncio.Lock()):
+        # Сильную ссылку держат только участники поиска по одному ключу, включая ожидающих.
+        lock = self._locks.setdefault(key, asyncio.Lock())
+        async with lock:
             cached = await self._read_cached(kind, key, search.limit)
             if cached is not None:
                 return cached

@@ -191,3 +191,38 @@ async def test_invalid_parameters_rejected_before_service(
     assert response.json()["errors"][0]["field"] == f"query.{field}"
     for operation in services:
         operation.assert_not_awaited()
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+@pytest.mark.parametrize("query", ["q=%FF", "%71=%FF", "q=%C3%28", "q=%D1"])
+async def test_invalid_utf8_query_rejected_before_service(client, services, endpoint, query):
+    """Отклонить повреждённую строку до поиска по подставленному символу замены."""
+    response = await client.get(
+        f"/api/v1/dictionaries/{endpoint}?{query}", headers={"Authorization": "Bearer test"}
+    )
+    assert response.status_code == 400
+    assert response.headers["content-type"] == "application/problem+json"
+    assert response.json()["code"] == "validation_error"
+    assert response.json()["errors"][0]["field"] == "query.q"
+    for operation in services:
+        operation.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "query, expected",
+    [
+        ("q=%EF%BF%BD", "\ufffd"),
+        ("q=%25", "%"),
+        ("q=%", "%"),
+        ("q=%25FF", "%FF"),
+        ("q=%D0%AF", "Я"),
+        ("q=ok&ignore=%FF", "ok"),
+    ],
+)
+async def test_valid_query_uses_single_decoding(client, services, query, expected):
+    """Разрешить буквальный символ замены и проценты, проверяя кодировку только у q."""
+    response = await client.get(
+        f"/api/v1/dictionaries/groups?{query}", headers={"Authorization": "Bearer test"}
+    )
+    assert response.status_code == 200
+    services[0].assert_awaited_once_with("groups", DictionarySearch(q=expected))

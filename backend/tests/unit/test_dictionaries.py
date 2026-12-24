@@ -184,6 +184,30 @@ async def test_concurrent_cache_miss_reads_source_once() -> None:
     assert all(result == expected for result in results)
 
 
+async def test_concurrent_searches_share_only_the_same_cache_key() -> None:
+    """Запустить разные поиски одновременно и объединить запросы с одним ключом."""
+    searches = (SEARCH, DictionarySearch(q="группа 1"), DictionarySearch(q=SEARCH.q, limit=1))
+    started = asyncio.Barrier(len(searches))
+    calls: list[DictionarySearch] = []
+
+    class ConcurrentSource(MockDictionarySource):
+        async def fetch(self, kind: DictionaryKind, search: DictionarySearch) -> Result:
+            """Дождаться запуска всех независимых запросов до возврата первой выборки."""
+            calls.append(search)
+            await started.wait()
+            return await super().fetch(kind, search)
+
+    service = DictionaryService(DictionaryRepository(ConcurrentSource()), MemoryCache(), ttl=60)
+    async with asyncio.timeout(2):
+        results = await asyncio.gather(
+            *(service.list_items("groups", query) for query in (*searches, DictionarySearch(q=" Тестов ")))
+        )
+    assert len(calls) == len(searches) and set(calls) == set(searches)
+    assert results[0] == results[3]
+    assert [len(result.items) for result in results] == [2, 1, 1, 2]
+    assert not service._locks
+
+
 def test_dictionary_openapi() -> None:
     schema = app.openapi()
     for kind, operation_id in zip(KINDS, ("listGroups", "listTeachers", "listRooms"), strict=True):

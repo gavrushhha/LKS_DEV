@@ -1,6 +1,7 @@
 """HTTP-маршруты справочников. Получение данных и кэширование — в сервисе."""
 
 from typing import Annotated, Any
+from urllib.parse import unquote_to_bytes
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 
@@ -31,7 +32,7 @@ _DICTIONARY_RESPONSES: dict[int | str, dict[str, Any]] = {
     **problem_docs(
         {
             400: (
-                "validation_error с полем ошибки. Обязателен непустой q. "
+                "validation_error с полем ошибки. Обязателен непустой q в кодировке UTF-8. "
                 "Запрещены повторы q и limit, параметры after_id, cursor, offset и page."
             ),
             401: "Требуется аутентификация",
@@ -52,6 +53,21 @@ async def _search(request: Request, search: Annotated[DictionarySearch, Query()]
                 "Ошибка валидации",
                 errors=[{"field": f"query.{field}", "message": "Пагинация и повторы параметров запрещены"}],
             )
+    # Starlette заменяет повреждённые байты на U+FFFD. Отличить их от буквального U+FFFD
+    # можно только по исходному значению параметра до декодирования.
+    for param in request.scope["query_string"].split(b"&"):
+        name, _, value = param.partition(b"=")
+        if unquote_to_bytes(name) == b"q":
+            try:
+                unquote_to_bytes(value).decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise ApiError(
+                    400,
+                    "validation_error",
+                    "Ошибка валидации",
+                    errors=[{"field": "query.q", "message": "Ожидается строка в кодировке UTF-8"}],
+                ) from exc
+            break
     return search
 
 
