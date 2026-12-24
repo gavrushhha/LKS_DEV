@@ -1,12 +1,13 @@
 """Чтение локальных справочников расписания из БД ЛКС."""
 
 from functools import cache
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
-from sqlalchemy import BigInteger, MetaData, Table, func, or_, select
+from sqlalchemy import BigInteger, MetaData, String, Table, func, or_, select
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute, aliased
+from sqlalchemy.sql import ColumnElement, SQLColumnExpression
 from sqlalchemy.sql.selectable import Subquery
 
 from app.models.base import Base
@@ -17,6 +18,7 @@ from app.models.schedule_dictionary import (
     ScheduleRoom,
     ScheduleTeacher,
 )
+from app.schemas.dictionaries import DictionarySearch
 
 DictionaryKind = Literal["group", "room", "teacher", "discipline"]
 DictionaryRecord = ScheduleGroup | ScheduleRoom | ScheduleTeacher | ScheduleDiscipline
@@ -61,80 +63,54 @@ async def read_dictionary_item(
     return cast(DictionaryRecord | None, await session.get(models[kind], source_id))
 
 
-async def read_dictionary_page(
+def discipline_code() -> ColumnElement[str]:
+    """Выбрать первый непустой код дисциплины так же, как при формировании ответа."""
+    return func.coalesce(
+        func.nullif(func.trim(ScheduleDiscipline.user_code, DICTIONARY_CODE_WHITESPACE), ""),
+        func.nullif(func.trim(ScheduleDiscipline.number, DICTIONARY_CODE_WHITESPACE), ""),
+        type_=String,
+    )
+
+
+def _name_part(column: InstrumentedAttribute[str | None]) -> ColumnElement[str]:
+    part = func.nullif(func.trim(column, DICTIONARY_CODE_WHITESPACE), "", type_=String)
+    return func.coalesce(part + " ", "")
+
+
+async def read_dictionary_records(
     session: AsyncSession,
     kind: DictionaryKind,
-    *,
-    after_id: str | None = None,
-    limit: int = 100,
-    query: str | None = None,
-) -> tuple[list[DictionaryRecord], str | None]:
-    """Прочитать страницу по строковому ID; курсор равен ID последней записи."""
+    search: DictionarySearch,
+) -> list[DictionaryRecord]:
+    """Выбрать совпадения в числовом порядке ID и одну строку для признака усечения."""
     models: dict[str, type[DictionaryRecord]] = {
         "group": ScheduleGroup,
         "room": ScheduleRoom,
         "teacher": ScheduleTeacher,
         "discipline": ScheduleDiscipline,
     }
-    if kind not in models:
-        raise ValueError("Неизвестный справочник")
-    if query is not None and (kind != "discipline" or not isinstance(query, str) or len(query) > 200):
-        raise ValueError("Поиск доступен для дисциплин, длина строки — до 200 символов")
-    if query is not None and "\x00" in query:
-        raise ValueError("Поисковая строка содержит недопустимый нулевой символ")
-    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
-        raise ValueError("Размер страницы должен быть от 1 до 200")
-    if after_id is not None and (
-        not isinstance(after_id, str)
-        or not after_id.isascii()
-        or not after_id.isdecimal()
-        or len(after_id) > 19
-        or int(after_id) >= 2**63
-    ):
-        raise ValueError("Некорректный курсор")
-    model = models[kind]
-    numeric_id = sql_cast(model.source_id, BigInteger)
-    statement = select(model).order_by(numeric_id, model.source_id).limit(limit + 1)
-    if query:
-        # Код ответа и код в поиске должны совпадать, включая пустой user_code.
-        code = func.coalesce(
-            func.nullif(func.trim(ScheduleDiscipline.user_code, DICTIONARY_CODE_WHITESPACE), ""),
-            func.nullif(func.trim(ScheduleDiscipline.number, DICTIONARY_CODE_WHITESPACE), ""),
+    fields: tuple[SQLColumnExpression[Any], ...]
+    if kind == "group":
+        fields = (ScheduleGroup.title, ScheduleGroup.short_title)
+    elif kind == "room":
+        fields = (ScheduleRoom.title, ScheduleRoom.number)
+    elif kind == "teacher":
+        # Пробел добавляется только после непустой части отображаемого ФИО.
+        name = func.trim(
+            _name_part(ScheduleTeacher.last_name)
+            + _name_part(ScheduleTeacher.first_name)
+            + _name_part(ScheduleTeacher.middle_name)
         )
-        statement = statement.where(
-            or_(
-                ScheduleDiscipline.title.icontains(query, autoescape=True),
-                code.icontains(query, autoescape=True),
-            )
-        )
-    if after_id is not None:
-        statement = statement.where(numeric_id > int(after_id))
-    rows = cast(list[DictionaryRecord], list((await session.scalars(statement)).all()))
-    has_next = len(rows) > limit
-    page = rows[:limit]
-    return page, page[-1].source_id if has_next else None
-
-
-async def read_dictionary_records(
-    session: AsyncSession,
-    kind: Literal["group", "room", "teacher"],
-    *,
-    max_records: int = 100_000,
-) -> list[ScheduleGroup | ScheduleRoom | ScheduleTeacher]:
-    """Прочитать весь справочник одним ограниченным запросом для прогрева кэша."""
-    models: dict[str, type[ScheduleGroup | ScheduleRoom | ScheduleTeacher]] = {
-        "group": ScheduleGroup,
-        "room": ScheduleRoom,
-        "teacher": ScheduleTeacher,
-    }
-    if kind not in models:
+        fields = (name,)
+    elif kind == "discipline":
+        fields = (ScheduleDiscipline.title, discipline_code())
+    else:
         raise ValueError("Неизвестный справочник")
-    if isinstance(max_records, bool) or not isinstance(max_records, int) or max_records < 1:
-        raise ValueError("Допустимый размер справочника должен быть положительным")
     model = models[kind]
-    numeric_id = sql_cast(model.source_id, BigInteger)
-    statement = select(model).order_by(numeric_id, model.source_id).limit(max_records + 1)
-    return cast(
-        list[ScheduleGroup | ScheduleRoom | ScheduleTeacher],
-        list((await session.scalars(statement)).all()),
+    statement = (
+        select(model)
+        .where(or_(*(field.icontains(search.q, autoescape=True) for field in fields)))
+        .order_by(sql_cast(model.source_id, BigInteger), model.source_id)
+        .limit(search.limit + 1)
     )
+    return cast(list[DictionaryRecord], list((await session.scalars(statement)).all()))

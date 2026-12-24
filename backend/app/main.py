@@ -204,7 +204,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             LksDictionarySource(
                 dictionary_sessions,
                 timeout_seconds=settings.dictionary_source_timeout_seconds,
-                max_records=settings.dictionary_max_records,
             )
         ),
         RedisDictionaryCache(app.state.redis),

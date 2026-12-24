@@ -98,8 +98,42 @@ class GradingScaleCreate(GradingScaleFields):
     model_config = ConfigDict(extra="forbid")
 
 
-class DictionaryPage(BaseModel):
-    """Внутренняя страница справочника с курсором Т2."""
+class DictionarySearch(BaseModel):
+    """Проверенные параметры поиска по общедоступным полям справочника."""
 
-    items: list[DictionaryItem]
-    next_cursor: str | None = None
+    model_config = ConfigDict(frozen=True)
+
+    q: str = Field(
+        min_length=1,
+        max_length=200,
+        pattern=r"^[^\u0000]+$",
+        description=(
+            "Обязательная подстрока в UTF-8 без учёта регистра, включая кириллицу. "
+            "После удаления пробелов по краям от 1 до 200 символов без NUL. "
+            "Символы %, _, / и обратная косая черта ищутся буквально."
+        ),
+    )
+    limit: int = Field(default=20, ge=1, le=20, description="Максимум результатов без пагинации")
+
+    @field_validator("q", mode="before")
+    @classmethod
+    def strip_query(cls, value: object) -> object:
+        """Убрать пробельные символы до проверки длины."""
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("limit", mode="before")
+    @classmethod
+    def validate_limit(cls, value: object) -> object:
+        """Отклонить дробную запись, в том числе целые значения вида 1.0."""
+        if isinstance(value, str) and value.isascii() and value.isdecimal():
+            return value
+        if type(value) is int:
+            return value
+        raise ValueError("Лимит должен быть целым числом от 1 до 20")
+
+
+class DictionaryResult[T](BaseModel):
+    """Ограниченная выборка и признак дополнительных совпадений."""
+
+    items: list[T] = Field(max_length=20)
+    truncated: bool

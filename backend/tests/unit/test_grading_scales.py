@@ -17,7 +17,7 @@ from app.main import app
 from app.models.grading_management import GradingScaleVersion
 from app.models.grading_scale import GradingScale as GradingScaleModel
 from app.repositories.grading_scale_repository import GradingScaleRepository
-from app.schemas.dictionaries import GradingScale, GradingScaleCreate
+from app.schemas.dictionaries import DictionaryResult, DictionarySearch, GradingScale, GradingScaleCreate
 from app.services.grading_scale_service import GradingScaleService
 
 
@@ -38,11 +38,15 @@ async def test_grading_scales_response(
     rows = [scale] if has_scales else []
 
     service = Mock(spec=GradingScaleService)
-    service.list_scales = AsyncMock(return_value=[GradingScale.model_validate(row) for row in rows])
+    service.list_scales = AsyncMock(
+        return_value=DictionaryResult(
+            items=[GradingScale.model_validate(row) for row in rows], truncated=False
+        )
+    )
     monkeypatch.setitem(app.dependency_overrides, get_grading_scale_service, lambda: service)
 
     response = await client.get(
-        "/api/v1/dictionaries/grading-scales", headers={"Authorization": "Bearer test"}
+        "/api/v1/dictionaries/grading-scales", params={"q": "я"}, headers={"Authorization": "Bearer test"}
     )
 
     assert response.status_code == 200
@@ -72,12 +76,12 @@ async def test_repository_reads_orm_model_with_schema_translate_map() -> None:
         db.commit()
         session = Mock(spec=AsyncSession)
         session.scalars = AsyncMock(side_effect=db.scalars)
-        result = await GradingScaleRepository(session).list_all()
+        result = await GradingScaleRepository(session).search(DictionarySearch(q="я"))
     engine.dispose()
-    assert len(result) == 1
-    assert result[0].id == scale_id
-    assert result[0].pass_value == "3"  # noqa: S105
-    assert result[0].brs_thresholds is not None and result[0].brs_thresholds[0].grade == "3"
+    assert len(result.items) == 1
+    assert result.items[0].id == scale_id
+    assert result.items[0].pass_value == "3"  # noqa: S105
+    assert result.items[0].brs_thresholds is not None and result.items[0].brs_thresholds[0].grade == "3"
 
 
 @pytest.mark.parametrize("optional", [{}, {"pass_value": None, "brs_thresholds": None}])
@@ -85,10 +89,12 @@ async def test_unfilled_optional_fields_remain_null(client, monkeypatch, optiona
     """Сохранить явный null для пропущенных или пустых необязательных полей шкалы."""
     record = {"id": "9167180b-d48f-4a43-8c7d-34f1ff25c7ee", "name": "Зачётная", "values": ["Да", "Нет"]}
     service = Mock(spec=GradingScaleService)
-    service.list_scales = AsyncMock(return_value=[GradingScale.model_validate(record | optional)])
+    service.list_scales = AsyncMock(
+        return_value=DictionaryResult(items=[GradingScale.model_validate(record | optional)], truncated=False)
+    )
     monkeypatch.setitem(app.dependency_overrides, get_grading_scale_service, lambda: service)
     response = await client.get(
-        "/api/v1/dictionaries/grading-scales", headers={"Authorization": "Bearer test"}
+        "/api/v1/dictionaries/grading-scales", params={"q": "я"}, headers={"Authorization": "Bearer test"}
     )
     assert response.status_code == 200
     assert response.json() == [record | {"pass_value": None, "brs_thresholds": None}]
@@ -109,7 +115,7 @@ async def test_sqlalchemy_error_returns_problem_json(client, monkeypatch, failur
     service = GradingScaleService(GradingScaleRepository(session))
     monkeypatch.setitem(app.dependency_overrides, get_grading_scale_service, lambda: service)
     response = await client.get(
-        "/api/v1/dictionaries/grading-scales", headers={"Authorization": "Bearer test"}
+        "/api/v1/dictionaries/grading-scales", params={"q": "я"}, headers={"Authorization": "Bearer test"}
     )
     assert response.status_code == 503
     assert response.json()["code"] == "schedule_source_unavailable"
@@ -128,7 +134,7 @@ async def test_missing_required_database_fields_are_controlled(missing):
     session = AsyncMock(spec=AsyncSession)
     session.scalars.return_value = scalars
     with pytest.raises(ApiError) as exc:
-        await GradingScaleRepository(session).list_all()
+        await GradingScaleRepository(session).search(DictionarySearch(q="я"))
     assert exc.value.status_code == 503
     assert exc.value.code == "schedule_source_unavailable"
 
@@ -149,7 +155,7 @@ async def test_nonfinite_or_nonnumeric_brs_threshold_returns_controlled_error(cl
     service = GradingScaleService(GradingScaleRepository(session))
     monkeypatch.setitem(app.dependency_overrides, get_grading_scale_service, lambda: service)
     response = await client.get(
-        "/api/v1/dictionaries/grading-scales", headers={"Authorization": "Bearer test"}
+        "/api/v1/dictionaries/grading-scales", params={"q": "я"}, headers={"Authorization": "Bearer test"}
     )
     assert response.status_code == 503
     assert response.json()["code"] == "schedule_source_unavailable"

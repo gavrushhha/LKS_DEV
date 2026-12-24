@@ -232,7 +232,8 @@ async def test_used_template_is_immutable_until_explicit_approved_migration(clie
     assert (await client.delete(f"/api/v1/grading-scales/{old}")).status_code == 409
     assert (await client.post(f"/api/v1/grading-scales/{old}/archive")).status_code == 200
     assert (await client.get(f"/api/v1/grading-scales/{old}")).json()["archived"] is True
-    catalog = (await client.get("/api/v1/dictionaries/grading-scales")).json()
+    catalog = (await client.get("/api/v1/dictionaries/grading-scales", params={"q": "Версия"})).json()
+    assert catalog
     assert str(old) not in {row["id"] for row in catalog}
     assert (await client.delete(f"/api/v1/grading-scales/{version['id']}")).status_code == 204
 

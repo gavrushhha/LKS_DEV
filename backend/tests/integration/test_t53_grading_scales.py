@@ -58,7 +58,7 @@ async def test_grading_scales_postgres(monkeypatch):
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
                 assert (await client.get(ENDPOINT)).status_code == 401
                 headers = {"Authorization": "Bearer t53-integration"}
-                response = await client.get(ENDPOINT, headers=headers)
+                response = await client.get(ENDPOINT, params={"q": "НАЯ"}, headers=headers)
                 assert response.status_code == 200
                 scales = response.json()
                 assert len(scales) == 2
@@ -73,7 +73,7 @@ async def test_grading_scales_postgres(monkeypatch):
                         ),
                         {"id": test_scale_id},
                     )
-                response = await client.get(ENDPOINT, headers=headers)
+                response = await client.get(ENDPOINT, params={"q": "порог"}, headers=headers)
                 assert response.status_code == 200
                 optional = next(scale for scale in response.json() if scale["id"] == str(test_scale_id))
                 assert optional["pass_value"] is None and optional["brs_thresholds"] is None
@@ -87,7 +87,7 @@ async def test_grading_scales_postgres(monkeypatch):
                         ),
                         {"id": test_scale_id},
                     )
-                invalid = await client.get(ENDPOINT, headers=headers)
+                invalid = await client.get(ENDPOINT, params={"q": "порог"}, headers=headers)
                 assert invalid.status_code == 503
                 assert invalid.json()["code"] == "schedule_source_unavailable"
                 assert invalid.json()["trace_id"]
@@ -99,10 +99,10 @@ async def test_grading_scales_postgres(monkeypatch):
                     await blocker.execute(text("LOCK TABLE education.grading_scale IN ACCESS EXCLUSIVE MODE"))
                     with monkeypatch.context() as patch:
                         patch.setattr(settings, "dictionary_source_timeout_seconds", 0.05)
-                        stalled = await client.get(ENDPOINT, headers=headers)
+                        stalled = await client.get(ENDPOINT, params={"q": "НАЯ"}, headers=headers)
                     assert stalled.status_code == 503
                     assert stalled.json()["code"] == "schedule_source_unavailable"
-                recovered = await client.get(ENDPOINT, headers=headers)
+                recovered = await client.get(ENDPOINT, params={"q": "НАЯ"}, headers=headers)
                 assert recovered.status_code == 200 and recovered.json() == scales
     finally:
         try:

@@ -12,7 +12,6 @@ from sqlalchemy.orm import Session
 
 from app.core.deps import User, get_current_user
 from app.core.discipline_deps import get_discipline_service
-from app.core.errors import ApiError
 from app.main import app
 from app.models.schedule_dictionary import ScheduleDiscipline
 from app.repositories.discipline_repository import DisciplineRepository
@@ -88,25 +87,6 @@ async def test_disciplines_search_by_name_without_code(client: AsyncClient) -> N
     ]
 
 
-@pytest.mark.parametrize("q", [None, "", "   "])
-async def test_disciplines_empty_query_returns_all(client: AsyncClient, q: str | None) -> None:
-    """Получить первую страницу без поискового фильтра."""
-    if q is None:
-        response = await client.get("/api/v1/dictionaries/disciplines")
-    else:
-        response = await client.get(
-            "/api/v1/dictionaries/disciplines",
-            params={"q": q},
-        )
-
-    assert response.status_code == 200
-    assert [item["name"] for item in response.json()] == [
-        "История",
-        "Математика",
-        "Основы IT",
-    ]
-
-
 async def test_disciplines_search_without_matches(client: AsyncClient) -> None:
     """Вернуть пустой массив, если совпадений нет."""
     response = await client.get(
@@ -118,18 +98,15 @@ async def test_disciplines_search_without_matches(client: AsyncClient) -> None:
     assert response.json() == []
 
 
-async def test_search_is_bounded_and_next_page_uses_t2_cursor(client, discipline_database):
-    """Прочитать ограниченные страницы без пропусков и полной выгрузки БД."""
+async def test_search_is_bounded(client, discipline_database):
+    """Ограничить выборку на уровне БД до limit + 1."""
     _, session = discipline_database
-    first = await client.get("/api/v1/dictionaries/disciplines", params={"limit": 2})
+    first = await client.get("/api/v1/dictionaries/disciplines", params={"q": "IT", "limit": 1})
     assert first.status_code == 200
-    assert [item["id"] for item in first.json()] == ["1", "2"]
-    assert first.headers["X-Next-Cursor"] == "2"
+    assert [item["id"] for item in first.json()] == ["2"]
+    assert first.headers["X-Results-Truncated"] == "true"
     statement = session.scalars.await_args.args[0]
-    assert statement.compile().params["param_1"] == 3
-    second = await client.get("/api/v1/dictionaries/disciplines", params={"limit": 2, "after_id": "2"})
-    assert [item["id"] for item in second.json()] == ["3"]
-    assert "X-Next-Cursor" not in second.headers
+    assert statement.compile().params["param_1"] == 2
 
 
 @pytest.mark.parametrize(
@@ -152,7 +129,7 @@ async def test_search_is_bounded_and_next_page_uses_t2_cursor(client, discipline
 async def test_invalid_search_does_not_read_database(client, discipline_database, params):
     """Отклонить мусорный ввод до чтения БД с кодом validation_error."""
     _, session = discipline_database
-    response = await client.get("/api/v1/dictionaries/disciplines", params=params)
+    response = await client.get("/api/v1/dictionaries/disciplines", params={"q": "IT"} | params)
     assert response.status_code == 400
     assert response.json()["code"] == "validation_error"
     session.scalars.assert_not_awaited()
@@ -224,35 +201,12 @@ async def test_literal_symbols_find_only_matching_record(client, discipline_data
     assert [row["code"] for row in response.json()] == [f"A{symbol}B"]
 
 
-async def test_filtered_pagination_reads_every_match_once(client, discipline_database):
-    """Прочитать все найденные записи через несколько страниц без пропусков и повторов."""
-    db, _ = discipline_database
-    db.add_all(
-        ScheduleDiscipline(source_id=str(i), title=f"needle {i}", number=str(i)) for i in range(100, 151)
-    )
-    db.commit()
-    seen = []
-    cursor = None
-    while True:
-        params = {"q": "needle", "limit": "13"}
-        if cursor is not None:
-            params["after_id"] = cursor
-        response = await client.get("/api/v1/dictionaries/disciplines", params=params)
-        assert response.status_code == 200
-        assert len(response.json()) <= 13
-        seen.extend(row["id"] for row in response.json())
-        cursor = response.headers.get("X-Next-Cursor")
-        if cursor is None:
-            break
-    assert seen == [str(i) for i in range(100, 151)]
-
-
 async def test_empty_source_returns_empty_page(client, discipline_database):
     """Считать пустую таблицу успешной выборкой, а не ошибкой подключения."""
     db, _ = discipline_database
     db.execute(delete(ScheduleDiscipline))
     db.commit()
-    response = await client.get("/api/v1/dictionaries/disciplines")
+    response = await client.get("/api/v1/dictionaries/disciplines", params={"q": "CODE"})
     assert response.status_code == 200 and response.json() == []
     assert "X-Next-Cursor" not in response.headers
 
@@ -269,7 +223,7 @@ async def test_database_errors_are_controlled(client, discipline_database, failu
     """Вернуть 503 problem+json без подробностей БД при отказе источника."""
     _, session = discipline_database
     session.scalars.side_effect = failure
-    response = await client.get("/api/v1/dictionaries/disciplines")
+    response = await client.get("/api/v1/dictionaries/disciplines", params={"q": "CODE"})
     assert response.status_code == 503
     assert response.json()["code"] == "schedule_source_unavailable"
     assert response.json()["trace_id"]
@@ -286,7 +240,7 @@ async def test_source_timeout_is_bounded(client, discipline_database, monkeypatc
     session.scalars.side_effect = slow_read
     service = DisciplineService(DisciplineRepository(session, timeout_seconds=0.01))
     monkeypatch.setitem(app.dependency_overrides, get_discipline_service, lambda: service)
-    response = await client.get("/api/v1/dictionaries/disciplines")
+    response = await client.get("/api/v1/dictionaries/disciplines", params={"q": "CODE"})
     assert response.status_code == 503
     assert response.json()["code"] == "schedule_source_unavailable"
 
@@ -297,34 +251,21 @@ async def test_missing_name_does_not_return_partial_page(client, discipline_data
     db, _ = discipline_database
     db.add(ScheduleDiscipline(source_id="10", title=title, number="CODE"))
     db.commit()
-    response = await client.get("/api/v1/dictionaries/disciplines")
+    response = await client.get("/api/v1/dictionaries/disciplines", params={"q": "CODE"})
     assert response.status_code == 503
     assert response.json()["code"] == "schedule_source_unavailable"
 
 
-@pytest.mark.parametrize("params", [{"limit": 1.5}, {"limit": "1"}, {"after_id": 1}, {"after_id": "01"}])
-async def test_service_rejects_invalid_types_before_repository(discipline_database, params):
-    """Сохранить валидацию при вызове сервиса вне HTTP без TypeError и обращения к БД."""
-    _, session = discipline_database
-    service = DisciplineService(DisciplineRepository(session))
-    with pytest.raises(ApiError) as error:
-        await service.list_items(**params)
-    assert error.value.status_code == 400
-    session.scalars.assert_not_awaited()
-
-
-async def test_maximum_source_id_and_cursor_end(client, discipline_database):
-    """Прочитать предельный ID bigint и завершить страницу без переполнения курсора."""
+async def test_maximum_source_id(client, discipline_database):
+    """Прочитать предельный ID bigint."""
     db, _ = discipline_database
     maximum = str(2**63 - 1)
     db.add(ScheduleDiscipline(source_id=maximum, title="Последняя дисциплина"))
     db.commit()
-    response = await client.get("/api/v1/dictionaries/disciplines", params={"after_id": "3", "limit": 1})
+    response = await client.get("/api/v1/dictionaries/disciplines", params={"q": "Последняя", "limit": 1})
     assert response.status_code == 200
     assert [row["id"] for row in response.json()] == [maximum]
     assert "X-Next-Cursor" not in response.headers
-    end = await client.get("/api/v1/dictionaries/disciplines", params={"after_id": maximum})
-    assert end.status_code == 200 and end.json() == []
 
 
 async def test_maximum_query_length_is_accepted(client, discipline_database):

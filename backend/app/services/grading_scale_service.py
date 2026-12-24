@@ -2,7 +2,7 @@
 
 from app.core.logging import get_logger
 from app.repositories.grading_scale_repository import GradingScaleRepository
-from app.schemas.dictionaries import GradingScale, GradingScaleCreate
+from app.schemas.dictionaries import DictionaryResult, DictionarySearch, GradingScale, GradingScaleCreate
 
 logger = get_logger(__name__)
 
@@ -14,11 +14,9 @@ class GradingScaleService:
         """Принять репозиторий через зависимости приложения."""
         self._repository = repository
 
-    async def list_scales(self) -> list[GradingScale]:
-        """Получить шкалы и записать количество без содержимого записей."""
-        scales = await self._repository.list_all()
-        logger.info("grading_scales_read", records=len(scales))
-        return scales
+    async def list_scales(self, search: DictionarySearch) -> DictionaryResult[GradingScale]:
+        """Найти неархивные шаблоны шкал по названию."""
+        return await self._repository.search(search)
 
     async def create_local_scale(self, data: GradingScaleCreate) -> GradingScale:
         """Создать локальный шаблон шкалы."""

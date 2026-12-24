@@ -6,7 +6,7 @@ Alembic `20261127_01` в PostgreSQL-схеме `education`.
 
 Справочники: `schedule_group` — академические группы, `schedule_teacher` — преподаватели,
 `schedule_room` — аудитории, `schedule_discipline` — дисциплины. Их `source_id`
-соответствует идентификатору записи в Тандеме. Для числовой курсорной пагинации в
+соответствует идентификатору записи в Тандеме. Для сортировки результатов поиска по числовому ID в
 `repositories/dictionary_read.py` на каждом из четырёх справочников создан функциональный индекс
 `ix_{table}_numeric_id` по `(CAST(source_id AS BIGINT), source_id)`.
 

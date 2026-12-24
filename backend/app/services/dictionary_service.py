@@ -2,17 +2,19 @@
 
 import asyncio
 from typing import Protocol
+from weakref import WeakValueDictionary
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import ValidationError
 from redis.exceptions import RedisError
 
+from app.core.dictionary_cache import dictionary_search_key
 from app.core.errors import ApiError
 from app.core.logging import get_logger
 from app.repositories.dictionary_repository import DictionaryRepository
-from app.schemas.dictionaries import DictionaryItem, DictionaryKind
+from app.schemas.dictionaries import DictionaryItem, DictionaryKind, DictionaryResult, DictionarySearch
 
 logger = get_logger(__name__)
-_adapter = TypeAdapter(list[DictionaryItem])
+_Result = DictionaryResult[DictionaryItem]
 
 
 class DictionaryCache(Protocol):
@@ -36,7 +38,7 @@ class DictionaryService:
         cache: DictionaryCache,
         ttl: int,
         *,
-        cache_prefix: str = "dictionaries:v2:tandem",
+        cache_prefix: str = "dictionaries:v3:tandem",
         source_system: str | None = None,
     ) -> None:
         """Принять источник, кэш и область ключей без открытия подключений."""
@@ -47,64 +49,51 @@ class DictionaryService:
         self._ttl = ttl
         self._cache_prefix = cache_prefix
         self._source_system = source_system
-        self._locks: dict[DictionaryKind, asyncio.Lock] = {}
-        self._parsed_cache: dict[str, tuple[str, list[DictionaryItem]]] = {}
+        self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
-    def _validate(self, items: list[DictionaryItem]) -> list[DictionaryItem]:
+    def _validate(self, result: _Result, limit: int) -> _Result:
+        if len(result.items) > limit or (result.truncated and len(result.items) != limit):
+            raise ValueError("Размер выборки не соответствует лимиту")
         if self._source_system is not None and any(
-            item.source_system != self._source_system for item in items
+            item.source_system != self._source_system for item in result.items
         ):
             raise ValueError("Справочник получен из другого источника")
-        return items
+        return result
 
-    async def _read_cached(self, kind: DictionaryKind, key: str) -> list[DictionaryItem] | None:
+    async def _read_cached(self, kind: DictionaryKind, key: str, limit: int) -> _Result | None:
         try:
             cached = await self._cache.read(key)
             if cached is not None:
-                # Избегаем повторного разбора JSON при неизменном содержимом кэша.
-                memo = self._parsed_cache.get(key)
-                if memo is not None and memo[0] == cached:
-                    logger.info("dictionary_cache_hit", dictionary=kind, records=len(memo[1]))
-                    return list(memo[1])
-                items = self._validate(_adapter.validate_json(cached))
-                self._parsed_cache[key] = (cached, items)
-                logger.info("dictionary_cache_hit", dictionary=kind, records=len(items))
-                return list(items)
+                return self._validate(_Result.model_validate_json(cached), limit)
         except (RedisError, ValueError) as exc:
-            self._parsed_cache.pop(key, None)
             logger.warning("dictionary_cache_read_failed", dictionary=kind, error_type=type(exc).__name__)
         return None
 
-    async def list_items(self, kind: DictionaryKind) -> list[DictionaryItem]:
-        """Прочитать кэш либо источник, защищая БД от параллельных cache miss."""
-        key = f"{self._cache_prefix}:{kind}"
-        cached_items = await self._read_cached(kind, key)
-        if cached_items is not None:
-            return cached_items
+    async def list_items(self, kind: DictionaryKind, search: DictionarySearch) -> _Result:
+        """Прочитать кэш либо источник, защищая БД от одновременных запросов."""
+        key = dictionary_search_key(self._cache_prefix, kind, search)
+        cached = await self._read_cached(kind, key, search.limit)
+        if cached is not None:
+            return cached
 
-        lock = self._locks.setdefault(kind, asyncio.Lock())
+        # Сильную ссылку держат только участники поиска по одному ключу, включая ожидающих.
+        lock = self._locks.setdefault(key, asyncio.Lock())
         async with lock:
-            # Повторно проверяем кэш: другой запрос мог уже обновить его за время ожидания.
-            cached_items = await self._read_cached(kind, key)
-            if cached_items is not None:
-                return cached_items
+            cached = await self._read_cached(kind, key, search.limit)
+            if cached is not None:
+                return cached
 
-            # Ошибка источника не является ошибкой кэша и должна дойти до вызывающего кода.
-            logger.info("dictionary_cache_miss", dictionary=kind)
             try:
-                items = self._validate(await self._repository.list_items(kind))
+                result = self._validate(await self._repository.list_items(kind, search), search.limit)
             except (ValidationError, ValueError) as exc:
                 logger.warning(
                     "dictionary_source_data_invalid", dictionary=kind, error_type=type(exc).__name__
                 )
                 raise ApiError(503, "schedule_source_unavailable", "Некорректные данные справочника") from exc
-            payload = _adapter.dump_json(items).decode("utf-8")
-            self._parsed_cache[key] = (payload, list(items))
             try:
-                await self._cache.write(key, payload, self._ttl)
+                await self._cache.write(key, result.model_dump_json(), self._ttl)
             except RedisError as exc:
                 logger.warning(
                     "dictionary_cache_write_failed", dictionary=kind, error_type=type(exc).__name__
                 )
-            logger.info("dictionary_source_read", dictionary=kind, records=len(items))
-            return items
+            return result

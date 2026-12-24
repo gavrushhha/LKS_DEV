@@ -1,4 +1,4 @@
-"""Чтение полных справочников из локальной копии Т2 в БД ЛКС."""
+"""Поиск по справочникам из локальной копии в БД ЛКС."""
 
 import asyncio
 
@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models.schedule_dictionary import ScheduleGroup, ScheduleRoom, ScheduleTeacher
 from app.repositories.dictionary_read import DictionaryRecord, read_dictionary_records
-from app.schemas.dictionaries import DictionaryItem, DictionaryKind
+from app.schemas.dictionaries import DictionaryItem, DictionaryKind, DictionaryResult, DictionarySearch
 
 _KINDS: dict[DictionaryKind, str] = {
     "groups": "group",
@@ -51,34 +51,30 @@ def _item(record: DictionaryRecord) -> DictionaryItem:
 
 
 class LksDictionarySource:
-    """Чтение полного справочника одним запросом в сессии локальной БД ЛКС."""
+    """Поиск по справочнику одним запросом в сессии локальной БД ЛКС."""
 
     def __init__(
         self,
         sessions: async_sessionmaker[AsyncSession],
         *,
         timeout_seconds: float = 10.0,
-        max_records: int = 100_000,
     ) -> None:
         """Принять общий пул с согласованной схемой и ограничениями чтения."""
         self._sessions = sessions
         self._timeout_seconds = timeout_seconds
-        self._max_records = max_records
 
-    async def fetch(self, kind: DictionaryKind) -> list[DictionaryItem]:
-        """Прочитать полный справочник без записи в БД и без подмены заглушками."""
+    async def fetch(self, kind: DictionaryKind, search: DictionarySearch) -> DictionaryResult[DictionaryItem]:
+        """Найти записи без записи в БД и без подмены заглушками."""
         async with asyncio.timeout(self._timeout_seconds):
             async with self._sessions() as session:
                 rows = await read_dictionary_records(
                     session,
                     _KINDS[kind],  # type: ignore[arg-type]
-                    max_records=self._max_records,
+                    search,
                 )
-                if len(rows) > self._max_records:
-                    raise ValueError("Справочник превышает допустимый размер")
                 items: list[DictionaryItem] = []
                 seen: set[str] = set()
-                for row in rows:
+                for row in rows[: search.limit]:
                     if not isinstance(row, _MODELS[kind]):
                         raise ValueError("Запись другого справочника")
                     item = _item(row)
@@ -86,4 +82,4 @@ class LksDictionarySource:
                         raise ValueError("Источник вернул повторяющийся ID")
                     seen.add(item.id)
                     items.append(item)
-                return items
+                return DictionaryResult(items=items, truncated=len(rows) > search.limit)

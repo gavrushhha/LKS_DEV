@@ -4,7 +4,7 @@ import asyncio
 from uuid import UUID
 
 from pydantic import ValidationError
-from sqlalchemy import or_, select, text
+from sqlalchemy import Select, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,7 +18,7 @@ from app.models.grading_management import (
 from app.models.grading_scale import GradingScale as GradingScaleModel
 from app.models.journal import Offering
 from app.repositories.journal_read_scope import JournalReadScope
-from app.schemas.dictionaries import GradingScale, GradingScaleCreate
+from app.schemas.dictionaries import DictionaryResult, DictionarySearch, GradingScale, GradingScaleCreate
 
 logger = get_logger(__name__)
 
@@ -42,9 +42,20 @@ class GradingScaleRepository:
             result = GradingScale.model_validate(model)
         return result
 
-    async def list_all(self) -> list[GradingScale]:
-        """Прочитать и проверить шкалы либо вернуть управляемую ошибку источника."""
-        return await self._list()
+    async def search(self, search: DictionarySearch) -> DictionaryResult[GradingScale]:
+        """Выбрать совпадения среди действующих шаблонов по названию и ID."""
+        statement = (
+            select(GradingScaleModel)
+            .outerjoin(GradingScaleVersion, GradingScaleVersion.scale_id == GradingScaleModel.id)
+            .where(
+                or_(GradingScaleVersion.archived.is_(None), GradingScaleVersion.archived.is_(False)),
+                GradingScaleModel.name.icontains(search.q, autoescape=True),
+            )
+            .order_by(GradingScaleModel.name, GradingScaleModel.id)
+            .limit(search.limit + 1)
+        )
+        items, truncated = await self._list(statement, search.limit)
+        return DictionaryResult(items=items, truncated=truncated)
 
     async def resource_ids(
         self, scope: JournalReadScope, *, offering_id: UUID | None = None, scale_id: UUID | None = None
@@ -78,22 +89,22 @@ class GradingScaleRepository:
 
     async def list_authorized(self, scale_ids: frozenset[UUID]) -> list[GradingScale]:
         """Прочитать содержимое только после подтверждения ресурсных разрешений."""
-        return await self._list(scale_ids)
+        statement = (
+            select(GradingScaleModel)
+            .where(GradingScaleModel.id.in_(scale_ids))
+            .order_by(GradingScaleModel.name, GradingScaleModel.id)
+        )
+        items, _ = await self._list(statement)
+        return items
 
-    async def _list(self, scale_ids: frozenset[UUID] | None = None) -> list[GradingScale]:
+    async def _list(
+        self, statement: Select[GradingScaleModel], limit: int | None = None
+    ) -> tuple[list[GradingScale], bool]:
         try:
             async with asyncio.timeout(self._timeout_seconds):
-                statement = select(GradingScaleModel).order_by(GradingScaleModel.name, GradingScaleModel.id)
-                if scale_ids is not None:
-                    statement = statement.where(GradingScaleModel.id.in_(scale_ids))
-                else:
-                    statement = statement.outerjoin(
-                        GradingScaleVersion, GradingScaleVersion.scale_id == GradingScaleModel.id
-                    ).where(
-                        or_(GradingScaleVersion.archived.is_(None), GradingScaleVersion.archived.is_(False))
-                    )
                 rows = (await self._session.scalars(statement)).all()
-                return [GradingScale.model_validate(row) for row in rows]
+                truncated = limit is not None and len(rows) > limit
+                return [GradingScale.model_validate(row) for row in rows[:limit]], truncated
         except (SQLAlchemyError, OSError, TimeoutError) as exc:
             logger.warning("grading_scale_source_unavailable", error_type=type(exc).__name__)
             raise ApiError(503, "schedule_source_unavailable", "Источник шкал недоступен") from exc
