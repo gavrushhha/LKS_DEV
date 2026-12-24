@@ -710,3 +710,71 @@ async def test_teaching_different_disciplines_and_period_scope(client, teaching_
             await source.execute("SET LOCAL lks.tandem_capture = 'off'")
             await source.execute("DELETE FROM app.workload_plan WHERE offering_id=$1", second)
             await source.execute("DELETE FROM education.offering WHERE id IN ($1,$2)", second, other_period)
+
+
+@pytest.fixture
+async def teaching_catalogue(teaching_world):
+    """Привязать обе группы к одной части через необязательную проекцию дисциплин."""
+    world = teaching_world
+    source = world.source
+    created = not await source.fetchval("SELECT to_regclass('app.discipline_offering') IS NOT NULL")
+    async with source.transaction():
+        if created:
+            await source.execute("""
+                CREATE TABLE app.discipline_offering(
+                    offering_id uuid PRIMARY KEY REFERENCES education.offering(id),
+                    registry_id uuid NOT NULL, part_id uuid NOT NULL, title varchar(500), active bool NOT NULL
+                )
+            """)
+        await source.execute(
+            """INSERT INTO app.discipline_offering(offering_id,registry_id,part_id,title,active)
+               SELECT id,curriculum_unit_id,
+                   (SELECT guid_p::uuid FROM public.epp_reg_element_part_t WHERE id=100),'Дисциплина',true
+               FROM education.offering WHERE teacher_id=$1 AND period_id=$2""",
+            world.teacher,
+            world.period,
+        )
+    try:
+        yield world
+    finally:
+        if created:
+            await source.execute("DROP TABLE app.discipline_offering")
+        else:
+            await source.execute(
+                "DELETE FROM app.discipline_offering WHERE offering_id IN ($1,$2)",
+                world.primary,
+                world.linked,
+            )
+
+
+async def test_teaching_restored_offering_requires_new_snapshot(client, teaching_catalogue):
+    """После замены полного снимка прежние план и факт не возвращаются при восстановлении UUID."""
+    world = teaching_catalogue
+    params = {"teacher_id": str(world.teacher), "period_id": str(world.period)}
+    filtered = params | {"offering_id": str(world.linked)}
+    url = "/api/v1/workload"
+    await _sync_teaching(world)
+    assert (await client.get(url, params=filtered)).json()["totals"]["actual_hours"] == "3"
+    change = "UPDATE app.discipline_offering SET active=$1 WHERE offering_id=$2"
+    await world.source.execute(change, False, world.linked)
+    await world.source.execute("""
+        DELETE FROM public.ttevent_t WHERE id=1;
+        UPDATE public.epl_time_item_edu_load_t SET timeamountaslong_p=100 WHERE id=1;
+    """)
+    await _sync_teaching(world)
+    assert (await client.get(url, params=filtered)).status_code == 404
+    await world.source.execute(change, True, world.linked)
+    for active in (True, False):
+        await world.source.execute(change, active, world.primary)
+        for query in (params, filtered):
+            for path in (url, url + "/export"):
+                response = await client.get(path, params=query)
+                assert response.status_code == 503 and response.json()["code"] == "workload_outdated"
+                assert "content-disposition" not in response.headers
+
+    await _sync_teaching(world)
+    for query in (params, filtered):
+        data = (await client.get(url, params=query)).json()
+        assert data["totals"] == {"planned_hours": "2.25", "actual_hours": "1", "delta_hours": "-1.25"}
+        export = await client.get(url + "/export", params=query)
+        assert list(load_workbook(BytesIO(export.content)).active.values)[-1][2:] == (2.25, 1, -1.25)

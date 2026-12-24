@@ -76,7 +76,10 @@ async def replace_workload(
     if await session.scalar(mismatch) is not None:
         raise ApiError(409, "workload_period_conflict", "Границы периода не совпадают с опубликованными")
     keys = [plan.offering_id for plan in plans]
-    await session.execute(delete(WorkloadPlan).where(WorkloadPlan.offering_id.in_(keys)))
+    # Замещаем весь снимок области, включая снятые назначения. Если назначение
+    # сменило владельца, убираем и прежнюю строку с тем же первичным ключом.
+    scope = (WorkloadPlan.teacher_id == first.teacher_id) & (WorkloadPlan.period_id == first.period_id)
+    await session.execute(delete(WorkloadPlan).where(scope | WorkloadPlan.offering_id.in_(keys)))
     session.add_all(plans)
     await session.flush()
     session.add_all(facts)
