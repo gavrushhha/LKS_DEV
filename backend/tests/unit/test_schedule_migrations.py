@@ -10,6 +10,7 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect, text
 
 from app.models.base import Base
+from app.models.courses import DisciplineOffering, FosVersion, RpdVersion
 from app.models.curriculum import (
     ElectiveChoice,
     IndividualPlan,
@@ -107,6 +108,8 @@ def test_migrations_create_expected_columns_and_are_reversible():
     report_job = load_revision("20261220_01_report_job.py")
     bells = load_revision("20261224_01_bell_catalog.py")
     assert bells.down_revision == report_job.revision
+    courses = load_revision("20261224_01_courses.py")
+    assert courses.down_revision == report_job.revision
     assert report_job.down_revision == student_requests.revision
     assert student_requests.down_revision == teacher_docs.revision
     assert teacher_docs.down_revision == curriculum_activities.revision
@@ -264,6 +267,7 @@ def test_migrations_create_expected_columns_and_are_reversible():
             teacher_docs.upgrade()
             report_job.upgrade()
             bells.upgrade()
+            courses.upgrade()
         assert "bell_catalog" in inspect(connection).get_table_names()
         assert connection.execute(text("SELECT source_kind FROM individual_plan")).scalar_one() == "view"
         inspector = inspect(connection)
@@ -291,6 +295,9 @@ def test_migrations_create_expected_columns_and_are_reversible():
         assert curriculum_tables <= set(inspector.get_table_names())
         for model in (
             *CURRICULUM_MODELS,
+            DisciplineOffering,
+            RpdVersion,
+            FosVersion,
             DocItem,
             DocRouteStep,
             DocApprovalTask,
@@ -343,12 +350,16 @@ def test_migrations_create_expected_columns_and_are_reversible():
         assert "tandem_outbox" in inspect(connection).get_table_names()
         assert "attendance_bulk_request" in inspect(connection).get_table_names()
         with Operations.context(context):
+            courses.downgrade()
             bells.downgrade()
             report_job.downgrade()
             teacher_docs.downgrade()
             curriculum_activities.downgrade()
             curriculum_source.downgrade()
         assert not {"report_job", "report_schedule"} & set(inspect(connection).get_table_names())
+        assert not {"discipline_offering", "rpd_version", "fos_version"} & set(
+            inspect(connection).get_table_names()
+        )
         assert (
             connection.execute(text("SELECT source_revision FROM individual_plan")).scalar_one()
             == legacy_revision
