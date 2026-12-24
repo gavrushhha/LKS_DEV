@@ -87,7 +87,11 @@ async def sync_courses(session: AsyncSession, source: CourseSource, teacher_id: 
                 )
             )
     for identifier, previous in bindings.items():
-        previous.active = identifier in selected
+        active = identifier in selected
+        if previous.active != active:
+            # Возврат того же UUID после снятия не должен оживлять прежнюю нагрузку.
+            previous.binding_revision += 1
+            previous.active = active
     await session.flush()
     if new_offerings:
         # Изменения из Тандема не должны попадать обратно в исходящую очередь.

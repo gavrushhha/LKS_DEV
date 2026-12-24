@@ -22,6 +22,7 @@ from app.api.v1 import (
     teacher_docs,
     theses,
     trajectories,
+    workload,
 )
 
 api_router = APIRouter()
@@ -30,6 +31,7 @@ api_router.include_router(schedule.source_status_router)
 api_router.include_router(journal.router)
 api_router.include_router(courses.router)
 api_router.include_router(reports.router)
+api_router.include_router(workload.router)
 api_router.include_router(gradebook.router)
 api_router.include_router(attendance_basis.router)
 api_router.include_router(statements.router)

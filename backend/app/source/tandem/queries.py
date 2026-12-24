@@ -25,7 +25,7 @@ excluded_stu AS MATERIALIZED (
 )
 """.strip()
 
-_ACTIVE_EVENT_PREDICATES = """
+ACTIVE_EVENT_PREDICATES = """
       v.primary_p IS TRUE AND v.archival_p IS FALSE
       AND e.date_p >= $2::date AND e.date_p < ($3::date + 1)
       AND (v.datefrom_p IS NULL OR e.date_p >= v.datefrom_p)
@@ -130,7 +130,7 @@ def _standard_matched_events(filter_condition: str, *, order_by: str = "e.date_p
       AND __FILTER_CONDITION__
     ORDER BY __ORDER_BY__
     LIMIT $4
-    """.replace("__ACTIVE_EVENT_PREDICATES__", _ACTIVE_EVENT_PREDICATES)
+    """.replace("__ACTIVE_EVENT_PREDICATES__", ACTIVE_EVENT_PREDICATES)
         .replace("__FILTER_CONDITION__", filter_condition)
         .replace("__ORDER_BY__", order_by)
     )
@@ -195,9 +195,8 @@ student_windows AS MATERIALIZED (
     ),
 )
 
-# Для группы заранее отбираем интервалы её студентов и исключаем лишнее сканирование истории в SubPlan.
-SCHEDULE_BY_GROUP = _build_schedule_query(
-    prefix_ctes="""
+# Общая для расписания и нагрузки привязка академической группы к потоку на дату события.
+_GROUP_EVENTS_CTE = """
 group_students AS MATERIALIZED (
     SELECT base.owner_id AS student_id,
            base.datefrom_p,
@@ -220,7 +219,7 @@ group_edu_rows AS MATERIALIZED (
     WHERE r.removaldate_p IS NULL OR r.removaldate_p >= $2::date
 ),
 matched_event_ids AS (
-    SELECT DISTINCT e.id
+    SELECT DISTINCT e.id__FLOW__
     FROM ttevent_t e
     JOIN timetableversion_t v ON v.id = e.timetableversion_id
     JOIN ttevent2realedugroup_t eg ON eg.event_id = e.id
@@ -231,7 +230,14 @@ matched_event_ids AS (
       AND (gr.dateto_p IS NULL OR gr.dateto_p >= (e.date_p + 1)::timestamp)
       AND (gr.exclude_date IS NULL OR gr.exclude_date > e.date_p)
 )
-""".replace("__ACTIVE_EVENT_PREDICATES__", _ACTIVE_EVENT_PREDICATES),
+""".replace("__ACTIVE_EVENT_PREDICATES__", ACTIVE_EVENT_PREDICATES)
+
+WORKLOAD_EVENTS_CTE = (
+    "WITH " + _EXCLUDED_STUDENTS_CTE + ",\n" + _GROUP_EVENTS_CTE.replace("__FLOW__", ", eg.realedugroup_id")
+)
+
+SCHEDULE_BY_GROUP = _build_schedule_query(
+    prefix_ctes=_GROUP_EVENTS_CTE.replace("__FLOW__", ""),
     matched_events_sql="""
     SELECT e.id, e.date_p, b.number_p AS bellentrynumber_p, e.starttime_p, e.endtime_p,
            e.activity_p, e.place_p, e.pps_p, e.students_p, e.sysupdatedate_p,

@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, UniqueConstraint, func
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, String, UniqueConstraint, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
@@ -20,6 +20,7 @@ class DisciplineOffering(Base):
     part_id: Mapped[UUID]
     title: Mapped[str] = mapped_column(String(500))
     active: Mapped[bool]
+    binding_revision: Mapped[int] = mapped_column(BigInteger, server_default=text("1"))
 
 
 class CourseVersion:
