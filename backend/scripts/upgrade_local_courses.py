@@ -35,15 +35,21 @@ _OFFERING_COLUMNS = {
 }
 
 
-def _verify_legacy_tables(connection: Connection) -> None:
+def _verify_legacy_tables(connection: Connection, with_links: bool) -> None:
     """Сверить фактическую схему с прежней миграцией независимо от текущих моделей."""
     # Не допускать изменения таблиц между проверкой и сменой метки.
     connection.execute(
         text("LOCK TABLE app.discipline_offering, app.rpd_version, app.fos_version IN SHARE MODE")
     )
-    for name in ("discipline_offering", "rpd_version", "fos_version"):
-        version = name != "discipline_offering"
+    tables = ["discipline_offering", "rpd_version", "fos_version"]
+    if with_links:
+        connection.execute(text("LOCK TABLE app.student_roster_link IN SHARE MODE"))
+        tables.append("student_roster_link")
+    for name in tables:
+        version = name in ("rpd_version", "fos_version")
         columns = _VERSION_COLUMNS if version else _OFFERING_COLUMNS
+        if name == "student_roster_link":
+            columns = {"student_id": "uuid", "source_id": "bigint"}
         actual = connection.execute(
             text("""
             SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull,
@@ -76,31 +82,51 @@ def _verify_legacy_tables(connection: Connection) -> None:
         if version:
             expected.add((f"uq_{name}", "UNIQUE (offering_id, version)", True))
             expected.add((f"ck_{name}", "CHECK (((version > 0) AND (size > 0)))", True))
+        if name == "student_roster_link":
+            expected = {
+                ("student_roster_link_pkey", "PRIMARY KEY (student_id)", True),
+                ("student_roster_link_source_id_key", "UNIQUE (source_id)", True),
+                (
+                    "student_roster_link_student_id_fkey",
+                    "FOREIGN KEY (student_id) REFERENCES education.journal_student(id)",
+                    True,
+                ),
+            }
         if set(definitions) != expected:
             raise ValueError
 
 
 def upgrade_local(connection: Connection) -> None:
-    """Добавить таблицу связей только к прежней локальной схеме дисциплин."""
+    """Дополнить прежнюю локальную схему дисциплин недостающими таблицами."""
     connection.execute(text("SET LOCAL lock_timeout = '3s'"))
     connection.execute(text("LOCK TABLE public.alembic_version IN EXCLUSIVE MODE"))
     versions = list(connection.scalars(text("SELECT version_num FROM public.alembic_version")))
     inspector = inspect(connection)
     # Та же метка использована в отдельной ветке для каталога звонков.
-    if versions != [_OLD] or inspector.has_table("bell_catalog", schema="education"):
+    if versions not in ([_OLD], [_NEW]) or inspector.has_table("bell_catalog", schema="education"):
         raise ValueError
-    if inspector.has_table("student_roster_link", schema="app"):
+    with_links = versions == [_NEW]
+    if inspector.has_table("student_roster_link", schema="app") != with_links:
         raise ValueError
     if not {"discipline_offering", "rpd_version", "fos_version"}.issubset(
         inspector.get_table_names(schema="app")
     ):
         raise ValueError
-    _verify_legacy_tables(connection)
+    _verify_legacy_tables(connection, with_links)
     directory = ScriptDirectory(str(Path(__file__).resolve().parents[1] / "migrations"))
     revision = directory.get_revision(_NEW)
-    if revision is None or revision.down_revision != "20261220_01":
+    bells = directory.get_revision(_OLD)
+    if (
+        revision is None
+        or revision.down_revision != _OLD
+        or bells is None
+        or bells.down_revision != "20261220_01"
+    ):
         raise ValueError
     with Operations.context(MigrationContext.configure(connection)):
+        bells.module.upgrade()
+        if with_links:
+            return
         revision.module.add_roster_links()
     connection.execute(
         text("UPDATE public.alembic_version SET version_num=:new WHERE version_num=:old"),

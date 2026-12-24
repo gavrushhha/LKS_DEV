@@ -103,7 +103,7 @@ async def read_roster(client: TandemClient) -> dict[UUID, RosterEntry]:
     await client.connect()
     async with client.read_snapshot() as snapshot:
         count = (await snapshot.fetch("SELECT count(*) AS n FROM public.student_t"))[0]["n"]
-        if not 0 < count <= settings.dictionary_max_records:
+        if not 0 < count <= settings.student_roster_max_records:
             raise InvalidRoster
         rows = await snapshot.fetch(_ROSTER_SQL, count + 1)
         if len(rows) != count:

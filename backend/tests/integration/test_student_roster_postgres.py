@@ -310,7 +310,7 @@ async def test_concurrent_and_bounded(sessions, source, monkeypatch):
         other = AsyncMock()
         assert await _sync(sessions, other) is None
         other.connect.assert_not_awaited()
-    monkeypatch.setattr(settings, "dictionary_max_records", 1)
+    monkeypatch.setattr(settings, "student_roster_max_records", 1)
     with pytest.raises(InvalidRoster):
         await _sync(sessions, reader)
 
@@ -352,7 +352,7 @@ async def test_local_migration_guard(sessions):
     """Отказать при совпадении номера с каталогом звонков и сохранить исходную схему."""
     async with sessions() as session:
         await session.execute(text("UPDATE public.alembic_version SET version_num='20261224_01'"))
-        await session.execute(text("CREATE TABLE education.bell_catalog (id integer)"))
+        assert await session.scalar(text("SELECT to_regclass('education.bell_catalog') IS NOT NULL"))
         connection = await session.connection()
         with pytest.raises(ValueError):
             await connection.run_sync(upgrade_local)
@@ -384,6 +384,7 @@ async def test_local_migration_shape(sessions, course, damage):
     async with sessions() as session:
         await session.execute(text("UPDATE public.alembic_version SET version_num='20261224_01'"))
         await session.execute(text("DROP TABLE app.student_roster_link"))
+        await session.execute(text("DROP TABLE education.bell_catalog"))
         for model in (RpdVersion, FosVersion):
             session.add(model(offering_id=offering, version=1, size=256, sha256="a" * 64, created_by=actor))
         await session.flush()
@@ -402,6 +403,35 @@ async def test_local_migration_shape(sessions, course, damage):
         assert await session.scalar(text("SELECT to_regclass('app.student_roster_link') IS NOT NULL")) == (
             not damage
         )
+        assert await session.scalar(text("SELECT to_regclass('education.bell_catalog') IS NOT NULL")) == (
+            not damage
+        )
         for model in (RpdVersion, FosVersion):
             assert await session.scalar(select(model.sha256).where(model.offering_id == offering)) == "a" * 64
+        await session.rollback()
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+async def test_local_migration_with_links(sessions, damaged):
+    """Проверить переход со старой схемы групп без удаления записей и смены их ключей."""
+    async with sessions() as session:
+        await session.execute(text("DROP TABLE education.bell_catalog"))
+        student = uuid4()
+        session.add(JournalStudent(id=student, name="Студент", group_id="42"))
+        await session.flush()
+        session.add(StudentRosterLink(student_id=student, source_id=uuid4().int % 10**15 + 1000))
+        await session.flush()
+        connection = await session.connection()
+        if damaged:
+            await session.execute(
+                text("ALTER TABLE app.student_roster_link DROP CONSTRAINT student_roster_link_source_id_key")
+            )
+            with pytest.raises(ValueError):
+                await connection.run_sync(upgrade_local)
+        else:
+            await connection.run_sync(upgrade_local)
+        assert await session.scalar(text("SELECT to_regclass('education.bell_catalog') IS NOT NULL")) == (
+            not damaged
+        )
+        assert await session.get(StudentRosterLink, student)
         await session.rollback()

@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     tandem_budget_rpm: int = 60
     student_roster_sync_enabled: bool = False
     student_roster_sync_interval_seconds: int = Field(default=300, ge=1)
+    student_roster_max_records: int = Field(default=100_000, ge=1)
 
     # REST-адаптер мастер-системы для исходящих изменений ЛКС.
     tandem_bus_url: str = ""
