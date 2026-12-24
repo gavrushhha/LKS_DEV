@@ -57,6 +57,7 @@ def include_name(name, type_, parent_names):  # type: ignore[no-untyped-def]
     if type_ == "table" and parent_names.get("schema_name") == "app":
         return name in {
             "discipline_offering",
+            "student_roster_link",
             "rpd_version",
             "fos_version",
             "individual_plan",

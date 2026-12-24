@@ -6,6 +6,7 @@ from decimal import Decimal
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     Date,
     DateTime,
@@ -33,6 +34,18 @@ class JournalStudent(Base):
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
     name: Mapped[str] = mapped_column(String)
     group_id: Mapped[str | None] = mapped_column(String(64), index=True)
+
+
+class StudentRosterLink(Base):
+    """Постоянная связь студента журнала с исходной студенческой ролью."""
+
+    __tablename__ = "student_roster_link"
+    __table_args__ = {"schema": "app"}
+
+    student_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("education.journal_student.id"), primary_key=True
+    )
+    source_id: Mapped[int] = mapped_column(BigInteger, unique=True)
 
 
 class Offering(Base):

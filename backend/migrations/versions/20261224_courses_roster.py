@@ -1,16 +1,27 @@
-"""Привязки закреплений и история РПД и ФОС на существующих ключах журнала."""
+"""Закрепления, редакции учебных документов и связи состава групп журнала."""
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "20261224_01"
-down_revision = "20261220_01"
+revision = "20261224_courses_roster"
+down_revision = "20261224_01"
 branch_labels = None
 depends_on = None
 
 
+def add_roster_links() -> None:
+    """Отметить студентов, членством которых управляет синхронизация из Тандема."""
+    op.create_table(
+        "student_roster_link",
+        sa.Column("student_id", sa.Uuid(), sa.ForeignKey("education.journal_student.id"), primary_key=True),
+        sa.Column("source_id", sa.BigInteger(), nullable=False, unique=True),
+        schema="app",
+    )
+
+
 def upgrade() -> None:
     """Добавить зависимые таблицы без перенумерации и объединения существующих назначений."""
+    add_roster_links()
     op.create_table(
         "discipline_offering",
         sa.Column("offering_id", sa.Uuid(), sa.ForeignKey("education.offering.id"), primary_key=True),
@@ -38,5 +49,5 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     """Удалить таблицы курсов, сохранив назначения и ссылки прежних модулей."""
-    for table in ("fos_version", "rpd_version", "discipline_offering"):
+    for table in ("fos_version", "rpd_version", "discipline_offering", "student_roster_link"):
         op.drop_table(table, schema="app")
