@@ -26,7 +26,6 @@ from app.models import (  # noqa: F401
     tandem_outbox,
     teacher_docs,
     thesis,
-    workload,
 )
 from app.models.base import Base
 
@@ -72,8 +71,6 @@ def include_name(name, type_, parent_names):  # type: ignore[no-untyped-def]
             "sick_leave_notification",
             "report_job",
             "report_schedule",
-            "workload_plan",
-            "workload_fact",
             "request_template",
             "student_request",
             "request_attachment",

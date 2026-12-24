@@ -6,7 +6,7 @@ from typing import Any
 from uuid import UUID
 
 from app.core.errors import ApiError
-from app.source.tandem.client import TandemClient, TandemReadSnapshot
+from app.source.tandem.client import TandemClient
 
 _PART_LIMIT = 512
 _ROW_LIMIT = 10_000
@@ -150,40 +150,6 @@ def _matched_rows(
     return selected
 
 
-@dataclass(frozen=True)
-class WorkloadSelection:
-    """Ключи подтверждённой части дисциплины и строк индивидуального плана."""
-
-    teacher: int
-    part: int
-    items: list[int]
-
-
-async def select_workload(
-    snapshot: TandemReadSnapshot, teacher_id: UUID, curriculum_unit_id: UUID, period_id: UUID, group_id: int
-) -> WorkloadSelection:
-    """Проверить привязки преподавателя, части, периода и академической группы."""
-    (keys,) = await snapshot.fetch(
-        _SOURCE_KEYS_SQL, teacher_id.hex, period_id.hex, curriculum_unit_id.hex, _PART_LIMIT + 1
-    )
-    source_parts = keys["parts"]
-    if len(keys["teachers"]) != 1 or len(keys["periods"]) != 1 or not 0 < len(source_parts) <= _PART_LIMIT:
-        raise _source_mismatch()
-    source_year, source_part = keys["periods"][0]
-    if source_year is None or source_part is None:
-        raise _source_mismatch()
-    plan_rows = await snapshot.fetch(
-        _PLAN_KEYS_SQL, keys["teachers"][0], source_year, source_parts, _ROW_LIMIT + 1
-    )
-    if len(plan_rows) > _ROW_LIMIT:
-        raise _source_mismatch()
-    group_ids = sorted({row["group_id"] for row in plan_rows if row["group_id"] is not None})
-    groups = await snapshot.fetch(_GROUP_LINKS_SQL, group_ids, group_id)
-    selected = _matched_rows(plan_rows, groups, source_part, source_parts)
-    part = next(row["part_id"] for row in plan_rows if row["id"] == selected[0])
-    return WorkloadSelection(keys["teachers"][0], part, selected)
-
-
 class TandemWorkloadReader:
     """Подтверждённая проекция учебных часов без чтения имён и состава групп."""
 
@@ -197,8 +163,27 @@ class TandemWorkloadReader:
         """Сопоставить часы выбранной дисциплины, периода, преподавателя и группы."""
         await self._client.connect()
         async with self._client.read_snapshot() as snapshot:
-            selection = await select_workload(snapshot, teacher_id, curriculum_unit_id, period_id, group_id)
-            selected = selection.items
+            (keys,) = await snapshot.fetch(
+                _SOURCE_KEYS_SQL, teacher_id.hex, period_id.hex, curriculum_unit_id.hex, _PART_LIMIT + 1
+            )
+            source_parts = keys["parts"]
+            if (
+                len(keys["teachers"]) != 1
+                or len(keys["periods"]) != 1
+                or not 0 < len(source_parts) <= _PART_LIMIT
+            ):
+                raise _source_mismatch()
+            source_year, source_part = keys["periods"][0]
+            if source_year is None or source_part is None:
+                raise _source_mismatch()
+            plan_rows = await snapshot.fetch(
+                _PLAN_KEYS_SQL, keys["teachers"][0], source_year, source_parts, _ROW_LIMIT + 1
+            )
+            if len(plan_rows) > _ROW_LIMIT:
+                raise _source_mismatch()
+            group_ids = sorted({row["group_id"] for row in plan_rows if row["group_id"] is not None})
+            groups = await snapshot.fetch(_GROUP_LINKS_SQL, group_ids, group_id)
+            selected = _matched_rows(plan_rows, groups, source_part, source_parts)
             (amounts,) = await snapshot.fetch(_AMOUNTS_SQL, selected)
         if amounts["plan_rows"] != len(selected) or amounts["inconsistent_fact"]:
             raise _source_mismatch()
