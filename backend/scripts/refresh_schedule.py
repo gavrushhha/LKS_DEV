@@ -2,6 +2,8 @@
 
 import argparse
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from time import monotonic
 
@@ -22,6 +24,35 @@ from app.source.tandem.schedule_reader import TandemScheduleReader
 from scripts._common import validate_lks_write_dsn
 
 logger = get_logger(__name__)
+
+
+class _RefreshPool:
+    """Единый пул Тандема для одновременно работающих циклов одного процесса."""
+
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+        self._client: TandemClient | None = None
+        self._users = 0
+
+    @asynccontextmanager
+    async def acquire(self) -> AsyncIterator[TandemClient]:
+        """Закрыть пул только после выхода последнего загрузчика."""
+        async with self._lock:
+            if self._client is None:
+                self._client = TandemClient()
+            self._users += 1
+            client = self._client
+        try:
+            yield client
+        finally:
+            async with self._lock:
+                self._users -= 1
+                if not self._users:
+                    self._client = None
+                    await client.close()
+
+
+_pool = _RefreshPool()
 
 
 async def delete_old_snapshots(session: AsyncSession, cutoff: datetime) -> None:
@@ -84,9 +115,13 @@ def _split_periods(start_day: date, end_day: date, max_days: int) -> list[tuple[
 
 async def refresh_schedule_once() -> int:
     """Обновить текущие и будущие опубликованные снимки в локальной БД."""
+    async with _pool.acquire() as client:
+        return await _refresh_schedule(client)
+
+
+async def _refresh_schedule(client: TandemClient) -> int:
     local_dsn = validate_lks_write_dsn(settings.lks_db_dsn.get_secret_value())
     engine = create_async_engine(local_dsn)
-    client = TandemClient()
     source = ScheduleSourceMonitor(client, engine)
     redis = create_schedule_cache_redis()
     cache = ScheduleCache(redis)
@@ -160,7 +195,6 @@ async def refresh_schedule_once() -> int:
         raise
     finally:
         await redis.aclose()
-        await client.close()
         await engine.dispose()
 
 
@@ -168,11 +202,10 @@ async def refresh_bells_once() -> None:
     """Синхронизировать справочник отдельно от учебных периодов и состояния занятий."""
     engine = create_async_engine(validate_lks_write_dsn(settings.lks_db_dsn.get_secret_value()))
     redis = create_schedule_cache_redis()
-    client = TandemClient()
     try:
-        await sync_bells(client, async_sessionmaker(engine), BellCache(redis))
+        async with _pool.acquire() as client:
+            await sync_bells(client, async_sessionmaker(engine), BellCache(redis))
     finally:
-        await client.close()
         await redis.aclose()
         await engine.dispose()
 

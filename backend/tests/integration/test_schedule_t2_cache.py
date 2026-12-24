@@ -15,6 +15,7 @@ from pydantic import SecretStr
 from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import delete, event
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import settings
 from app.core.deps import User, get_current_user
@@ -34,7 +35,7 @@ from app.models.schedule_snapshot import (
     SnapshotEntryTeacher,
     SnapshotScheduleEntry,
 )
-from app.services.bell_schedule_service import BellCache
+from app.services.bell_schedule_service import BellCache, BellScheduleService, LksBellScheduleSource
 from app.services.bell_sync import sync_bells
 from app.services.snapshot_sync import _entry, _write_snapshot, sync_schedule_snapshot
 
@@ -126,6 +127,77 @@ def write_t2_snapshot(session, db_schema="education"):
     session.add(ActiveScheduleSnapshot(scope=SCOPE, snapshot_id=snapshot_id))
     session.flush()
     return str(snapshot_id)
+
+
+async def _check_bell_rollback(source, cache, client, url, expected):
+    """Сохранить резерв и статус при отказе записи после смены поколения Redis."""
+    original = await cache.load(backup=True)
+
+    def reject_update(_connection, _cursor, statement, _parameters, _context, _executemany):
+        if statement.startswith("UPDATE education.bell_catalog"):
+            raise SQLAlchemyError("Тестовый отказ записи публикации")
+
+    source.fetch.return_value = []
+    event.listen(app.state.db.sync_engine, "before_cursor_execute", reject_update)
+    try:
+        with pytest.raises(SQLAlchemyError, match="Тестовый отказ"):
+            await sync_bells(source, app.state.db_sessions, cache)
+    finally:
+        event.remove(app.state.db.sync_engine, "before_cursor_execute", reject_update)
+    async with app.state.db_sessions() as session:
+        assert (await session.get(BellCatalog, 1)).revision == original.revision
+    assert (await cache.load(backup=True)).revision == original.revision
+    for _ in range(2):
+        response = await client.get(url, headers=HEADERS)
+        assert response.headers["X-Data-Stale"] == "true" and response.json() == expected
+        await app.state.redis.delete(cache.key)
+    assert (await cache.load(backup=True)).is_stale
+
+
+async def _check_interrupted_publication(cache, client, url, expected):
+    """При аварийном выходе после смены маркера восстановить статус по зафиксированной строке."""
+    async with app.state.db_sessions() as session:
+        row = await session.get(BellCatalog, 1, with_for_update=True)
+        previous = row.revision
+        row.revision = uuid4()
+        await cache.invalidate(row.revision)
+        # Имитируем разрыв подключения без выполнения обработчика ошибки загрузчика.
+        await session.rollback()
+    assert await cache.load(backup=True) is None
+    for _ in range(2):
+        response = await client.get(url, headers=HEADERS)
+        assert response.headers["X-Data-Stale"] == "true" and response.json() == expected
+    recovered = await cache.load(backup=True)
+    assert recovered.revision == previous and recovered.is_stale
+
+
+async def _check_bell_race(source, cache, monkeypatch):
+    """Не возвращать отключённую сетку из запоздавшего GET после потери ключей Redis."""
+    reader = BellScheduleService(LksBellScheduleSource(app.state.db_sessions), app.state.redis)
+    await app.state.redis.delete(cache.key)
+    started, resume = asyncio.Event(), asyncio.Event()
+    save = reader.cache.save
+
+    async def delay(result):
+        started.set()
+        await resume.wait()
+        return await save(result)
+
+    monkeypatch.setattr(reader.cache, "save", delay)
+    pending = asyncio.create_task(reader.read())
+    try:
+        await asyncio.wait_for(started.wait(), timeout=3)
+        source.fetch.return_value = []
+        await sync_bells(source, app.state.db_sessions, cache)
+        await app.state.redis.delete(cache.key, cache.backup, cache.revision)
+    finally:
+        resume.set()
+        await pending
+    assert (await cache.load(backup=True)).schedules == []
+    failed = AsyncMock()
+    failed.fetch_bells.side_effect = failed.confirm_bells.side_effect = ConnectionError()
+    fallback = await BellScheduleService(failed, app.state.redis).read("55")
+    assert fallback.is_stale and fallback.schedules == []
 
 
 @pytest.mark.integration
@@ -395,6 +467,11 @@ async def test_schedule_from_t2_and_cache(monkeypatch, db_schema) -> None:
                 else:
                     app.dependency_overrides[get_current_user] = previous_user
                 bell_url = "/api/v1/schedule/bell-schedules?bell_schedule_id=55"
+                await _check_interrupted_publication(cache_bells, client, bell_url, bells.json())
+                await sync_bells(source, app.state.db_sessions, cache_bells)
+                await _check_bell_rollback(source, cache_bells, client, bell_url, bells.json())
+                source.fetch.return_value = [pair]
+                await sync_bells(source, app.state.db_sessions, cache_bells)
                 # При восстановлении Redis до истечения TTL статус в старом кэше ещё успешный.
                 down = AsyncMock()
                 down.eval.side_effect = RedisConnectionError()
@@ -413,8 +490,7 @@ async def test_schedule_from_t2_and_cache(monkeypatch, db_schema) -> None:
                     await sync_bells(source, app.state.db_sessions, cache_bells)
                 stale = await client.get(bell_url, headers=HEADERS)
                 assert stale.headers["X-Data-Stale"] == "true" and stale.json() == bells.json()
-                source.fetch.return_value = []
-                await sync_bells(source, app.state.db_sessions, cache_bells)
+                await _check_bell_race(source, cache_bells, monkeypatch)
                 empty = await client.get(bell_url, headers=HEADERS)
                 assert empty.headers["X-Data-Stale"] == "false" and empty.json() == []
                 assert (await cache_bells.load(backup=True)).schedules == []

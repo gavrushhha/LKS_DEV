@@ -109,3 +109,5 @@ async def test_sync_failure_preserves_publication(failure):
         await sync_bells(source, sessions, cache)
     assert row.failed and row.published_at == published and row.schedules == schedules
     assert cache.save.await_args.args[0].is_stale
+    if failure != "redis":
+        cache.invalidate.assert_not_awaited()

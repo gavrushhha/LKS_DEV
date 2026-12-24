@@ -40,15 +40,18 @@ def bells(monkeypatch):
     redis = Mock(spec=Redis)
     redis.mget = AsyncMock(side_effect=lambda *keys: [stored.get(key) for key in keys])
 
-    async def write(_lua, count, revision_key, key, backup_key, revision, value, ttl, backup_ttl):
+    async def write(_lua, count, revision_key, key, backup_key, revision, value, ttl, backup_ttl, mode):
         assert count == 3 and 0 < int(ttl) <= 60 and int(backup_ttl) <= 48 * 3600
-        if stored.setdefault(revision_key, revision) == revision:
+        if mode == "restore" or stored.get(revision_key) == revision:
+            stored[revision_key] = revision
             stored[key] = value
             if int(backup_ttl) > 0:
                 stored[backup_key] = value
+            return 1
+        return 0
 
     redis.eval = AsyncMock(side_effect=write)
-    service = BellScheduleService(source, redis, scope="test")
+    service = BellScheduleService(source, redis, scope="dev:mock")
     monkeypatch.setitem(app.dependency_overrides, get_bell_schedule_service, lambda: service)
     return source, redis, stored, service.cache
 
@@ -165,6 +168,18 @@ async def test_bell_backup_on_source_failure(client, bells):
     backup = json.loads(bells[2][bells[3].backup])
     backup["data_as_of"] = (datetime.now(UTC) - timedelta(hours=49)).isoformat()
     bells[2][bells[3].backup] = json.dumps(backup)
+    assert (await client.get(URL, headers=AUTH)).status_code == 503
+
+
+async def test_main_copy_survives_missing_backup(client, bells):
+    """Повторно проверить основную копию при отказе БД без резерва."""
+    first = await client.get(URL, headers=AUTH)
+    del bells[2][bells[3].backup]
+    bells[0].available = False
+    response = await client.get(URL + "?bell_schedule_id=12", headers=AUTH)
+    assert response.status_code == 200 and response.headers["X-Data-Stale"] == "true"
+    assert response.json() == [first.json()[1]]
+    bells[2][bells[3].revision] = "newer"
     assert (await client.get(URL, headers=AUTH)).status_code == 503
 
 
