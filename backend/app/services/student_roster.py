@@ -34,15 +34,17 @@ async def sync_student_roster(session: AsyncSession, client: TandemClient) -> in
             raise InvalidRoster
 
     active = {key for key, entry in roster.items() if entry.group_id is not None}
-    keys = active | managed.keys()
+    # При первом импорте старая строка журнала может уже относиться к отчисленной роли.
+    candidates = roster.keys() | managed.keys()
     existing = await session.scalars(
         select(JournalStudent)
-        .where(JournalStudent.id == any_(literal(list(keys), type_=ARRAY(Uuid()))))
+        .where(JournalStudent.id == any_(literal(list(candidates), type_=ARRAY(Uuid()))))
         .order_by(JournalStudent.id)
         .with_for_update()
         .execution_options(populate_existing=True)
     )
     students = {student.id: student for student in existing}
+    keys = active | students.keys()
     # События собственных операций вызывающего не должны быть подавлены вместе с импортом.
     capture = await session.scalar(text("SELECT current_setting('lks.tandem_capture', true)"))
     await session.execute(text("SET LOCAL lks.tandem_capture = 'off'"))
@@ -61,7 +63,7 @@ async def sync_student_roster(session: AsyncSession, client: TandemClient) -> in
             student.group_id = entry.group_id
     await session.flush()
     session.add_all(
-        StudentRosterLink(student_id=key, source_id=roster[key].source_id) for key in active - managed.keys()
+        StudentRosterLink(student_id=key, source_id=roster[key].source_id) for key in keys - managed.keys()
     )
     await session.flush()
     await session.execute(

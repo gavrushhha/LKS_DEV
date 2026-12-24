@@ -146,6 +146,57 @@ async def test_transfer_and_history(sessions, source, course, client):
         assert await session.get(StudentRosterLink, _OTHER)
 
 
+async def test_first_import_of_excluded_student(sessions, source, course, client):
+    """Снять устаревшую группу при первом импорте и восстановить её на прежнем UUID."""
+    conn, reader = source
+    _, _, group, offering, _ = course
+    student, unknown, unrelated = uuid4(), uuid4(), uuid4()
+    first = uuid4().int % 10**15 + 1000
+    headers = _identity(student, ("student",), [group], [offering])
+    events = (
+        select(func.count()).select_from(TandemOutbox).where(TandemOutbox.source_table == "journal_student")
+    )
+    async with sessions.begin() as session:
+        session.add(JournalStudent(id=student, group_id=group, name="Прежнее имя"))
+        session.add(JournalStudent(id=unrelated, group_id=group, name="Локальный"))
+        await session.flush()
+        session.add(
+            GradebookJournalPlan(student_id=student, source_plan_id="2", observed_at=datetime.now(UTC))
+        )
+        before = await session.scalar(events)
+    assert [row["offering_id"] for row in (await client.get(BASE, headers=headers)).json()] == [str(offering)]
+    await conn.execute("INSERT INTO group_t VALUES ($1,false)", int(group))
+    for key, actor in [(first, student), (first + 1, unknown)]:
+        await conn.execute("INSERT INTO roles VALUES ($1,$2)", key, actor.hex)
+        await conn.execute("INSERT INTO student_t VALUES ($1,$2,1,false)", key, int(group))
+        await conn.execute("INSERT INTO com_abs_history_element_t VALUES ($1,$1,current_date-5,null)", key)
+        await conn.execute(
+            "INSERT INTO stud_prop_history_element_t VALUES ($1,$2,1,'Тест','Новый',null)", key, int(group)
+        )
+        await conn.execute("INSERT INTO abstractstudentextract_t VALUES ($1,$1,true)", key)
+        await conn.execute("INSERT INTO excludestuextract_t VALUES ($1,current_date-1)", key)
+    for _ in range(2):
+        assert await _sync(sessions, reader) == 2
+        assert (await client.get(BASE, headers=headers)).json() == []
+        async with sessions() as session:
+            old = await session.get(JournalStudent, student)
+            assert old.name == "Прежнее имя" and old.group_id is None
+            assert (await session.get(StudentRosterLink, student)).source_id == first
+            assert await session.get(GradebookJournalPlan, student)
+            assert await session.get(JournalStudent, unknown) is None
+            assert await session.get(StudentRosterLink, unknown) is None
+            assert (await session.get(JournalStudent, unrelated)).group_id == group
+            assert await session.scalar(events) == before
+    await conn.execute("INSERT INTO abstractstudentextract_t VALUES ($1,$2,true)", first + 2, first)
+    await conn.execute("INSERT INTO restorationstuextract_t VALUES ($1,current_date)", first + 2)
+    assert await _sync(sessions, reader) == 3
+    assert await _group(sessions, student) == group
+    assert [row["offering_id"] for row in (await client.get(BASE, headers=headers)).json()] == [str(offering)]
+    async with sessions() as session:
+        assert await session.get(GradebookJournalPlan, student)
+        assert await session.scalar(events) == before
+
+
 async def test_status_and_orders(sessions, source):
     """Проверить дату приказов, восстановление, архив и прекращение членства."""
     conn, reader = source
