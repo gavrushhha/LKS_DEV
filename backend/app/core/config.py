@@ -91,6 +91,12 @@ class Settings(BaseSettings):
     thesis_s3_access_key: SecretStr = Field(default=SecretStr(""), repr=False)
     thesis_s3_secret_key: SecretStr = Field(default=SecretStr(""), repr=False)
     statement_s3_bucket: str = ""
+    courses_s3_bucket: str = ""
+    courses_s3_endpoint_url: str = ""
+    courses_s3_region: str = "us-east-1"
+    courses_s3_access_key: SecretStr = Field(default=SecretStr(""), repr=False)
+    courses_s3_secret_key: SecretStr = Field(default=SecretStr(""), repr=False)
+    courses_max_file_bytes: int = Field(default=20 * 1024 * 1024, ge=1, le=2_147_483_647)
     statement_files_directory: str = ""
     statement_events_exchange: str = "lks.statements.v1"
     statement_s3_endpoint_url: str = ""
@@ -114,6 +120,10 @@ class Settings(BaseSettings):
                 or (self.app_env != "dev" and endpoint.scheme != "https")
             ):
                 raise ValueError("OTEL_TRACES_ENDPOINT должен быть адресом без учётных данных и параметров")
+        if self.courses_s3_bucket and not (
+            self.courses_s3_access_key.get_secret_value() and self.courses_s3_secret_key.get_secret_value()
+        ):
+            raise ValueError("Для S3 дисциплин необходимо настроить ключи доступа")
         if self.statement_files_directory and self.app_env != "dev":
             raise ValueError("Локальное хранилище ведомостей разрешено только для dev")
         if self.statement_files_directory and self.statement_s3_bucket:
