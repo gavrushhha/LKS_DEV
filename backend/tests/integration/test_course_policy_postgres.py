@@ -16,7 +16,7 @@ from app.core.deps import User, get_current_user
 from app.integrations.access import AccessClient
 from app.integrations.access_stub import StubAccessProvider, StubPolicy
 from app.integrations.course_files import CourseFiles
-from app.main import app
+from app.main import app, lifespan
 from app.models.courses import DisciplineOffering, RpdVersion
 from app.models.journal import JournalStudent, Offering, Statement
 from app.services.course_sync import sync_courses
@@ -68,6 +68,63 @@ def _identity(actor, roles, groups, offerings, *, actions=ACTIONS, **area):
     app.state.access_stub = StubAccessProvider(policy)
     app.state.access_client = AccessClient(app.state.access_stub)
     return {"Authorization": f"Bearer {token}", "Content-Type": "application/pdf"}
+
+
+async def test_courses_only_policy(course, client, monkeypatch, tmp_path, target, synthetic_pdf):
+    """Изолировать разрешения дисциплин и отклонить смену политики при выдаче."""
+    from pydantic import SecretStr
+
+    teacher, _, group, offering, bucket = course
+    path = tmp_path / "policy.json"
+    headers = _identity(teacher, ("teacher",), [group], [offering])
+    path.write_text(app.state.access_stub.policy.model_dump_json(), encoding="utf-8")
+    monkeypatch.setattr(settings, "courses_access_stub_policy_file", str(path))
+    monkeypatch.setattr(settings, "access_stub_policy_file", "")
+    monkeypatch.setattr(settings, "lks_db_dsn", SecretStr(target.render_as_string(hide_password=False)))
+    monkeypatch.setattr("app.main.monitor_outboxes", AsyncMock())
+    monkeypatch.setattr(settings, "courses_s3_bucket", "")
+    monkeypatch.setattr(settings, "statement_s3_bucket", "")
+    monkeypatch.setattr(settings, "student_roster_sync_enabled", False)
+    async with lifespan(app):
+        assert app.state.access_stub is None
+        app.state.course_files = CourseFiles(bucket, "closed")
+        assert (await client.get(BASE, headers={"Authorization": "Bearer invalid"})).status_code == 401
+        result = await client.get(BASE, headers=headers)
+        assert [row["offering_id"] for row in result.json()] == [str(offering)]
+        resource = f"{BASE}/{offering}/rpd"
+        assert (await client.post(resource, headers=headers, content=synthetic_pdf)).status_code == 201
+        assert (await client.get(resource, headers=headers)).content == synthetic_pdf
+        other = "/api/v1/schedule?date_from=2026-01-01&date_to=2026-01-01"
+        assert (await client.get(other, headers={"Authorization": "Bearer invalid"})).status_code == 400
+        assert (await client.get(other, headers=headers)).status_code == 400
+        original = bucket.get_object
+
+        def _revoke(**kwargs):
+            path.write_text('{"principals":[],"token_hashes":{}}', encoding="utf-8")
+            return original(**kwargs)
+
+        monkeypatch.setattr(bucket, "get_object", _revoke)
+        result = await client.get(resource, headers=headers)
+        assert result.status_code == 403 and synthetic_pdf not in result.content
+        assert (await client.get(BASE, headers=headers)).status_code == 401
+        path.write_text("{", encoding="utf-8")
+        assert (await client.get(BASE, headers=headers)).status_code == 503
+        path.unlink()
+        assert (await client.get(BASE, headers=headers)).status_code == 503
+
+
+async def test_external_identity_conflict(course, client, monkeypatch, tmp_path):
+    """Исключить подмену личности при уже подключённом провайдере."""
+    teacher, _, group, offering, _ = course
+    path = tmp_path / "policy.json"
+    headers = _identity(teacher, ("teacher",), [group], [offering])
+    path.write_text(app.state.access_stub.policy.model_dump_json(), encoding="utf-8")
+    monkeypatch.setattr(settings, "courses_access_stub_policy_file", str(path))
+    assert (await client.get(BASE, headers=headers)).status_code == 503
+    app.state.access_stub = None
+    app.state.identity_provider = AsyncMock()
+    app.state.identity_provider.authenticate.return_value = User(str(teacher), "synthetic", ("teacher",))
+    assert (await client.get(BASE, headers=headers)).status_code == 503
 
 
 @pytest.mark.parametrize("kind", ["rpd", "fos"])
