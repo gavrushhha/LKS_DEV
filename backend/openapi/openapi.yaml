@@ -73,7 +73,7 @@ paths:
       tags:
       - Workload
       summary: Получить план, факт и отклонение нагрузки
-      description: Получить нагрузку за учебный период с исключением повторов в итогах.
+      description: Только активные назначения самого преподавателя или зоны методиста и администратора. Нужен workload_read на каждое назначение и группу. Ставки и доплаты возвращаются только самому преподавателю при наличии workload_pay_read.
       operationId: getWorkload
       security:
       - bearerAuth: []
@@ -126,12 +126,6 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-        '404':
-          description: Назначения за период не найдены
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
         '503':
           description: Недоступна проверка прав или согласованный снимок
           content:
@@ -143,7 +137,7 @@ paths:
       tags:
       - Workload
       summary: Скачать учебную нагрузку в Excel
-      description: Выгрузить те же показатели периода и повторно проверить право перед выдачей.
+      description: Нужен workload_export на каждое активное назначение и группу в разрешённой области. Листы ставок и доплат добавляются только для самого преподавателя при наличии workload_pay_export. Права повторно проверяются перед выдачей.
       operationId: exportWorkload
       security:
       - bearerAuth: []
@@ -197,12 +191,6 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '403':
           description: Недостаточно прав
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-        '404':
-          description: Назначения за период не найдены
           content:
             application/problem+json:
               schema:
@@ -9701,15 +9689,21 @@ components:
         totals:
           $ref: '#/components/schemas/WorkloadHours'
         rates:
-          items:
-            $ref: '#/components/schemas/WorkloadRate'
-          type: array
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/WorkloadRate'
+            type: array
+          - type: 'null'
           title: Rates
+          description: Только преподавателю с правом на ставки
         supplements:
-          items:
-            $ref: '#/components/schemas/WorkloadSupplement'
-          type: array
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/WorkloadSupplement'
+            type: array
+          - type: 'null'
           title: Supplements
+          description: Только преподавателю с правом на доплаты
       type: object
       required:
       - teacher_id
@@ -9719,8 +9713,6 @@ components:
       - as_of
       - disciplines
       - totals
-      - rates
-      - supplements
       title: WorkloadResponse
       description: Нагрузка преподавателя за полный учебный период без повторного учёта потоков.
     WorkloadSupplement:

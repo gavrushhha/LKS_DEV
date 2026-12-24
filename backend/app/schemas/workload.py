@@ -70,5 +70,9 @@ class WorkloadResponse(BaseModel):
     as_of: datetime
     disciplines: list[WorkloadDiscipline]
     totals: WorkloadHours
-    rates: list[WorkloadRate]
-    supplements: list[WorkloadSupplement]
+    rates: list[WorkloadRate] | None = Field(
+        default=None, description="Только преподавателю с правом на ставки"
+    )
+    supplements: list[WorkloadSupplement] | None = Field(
+        default=None, description="Только преподавателю с правом на доплаты"
+    )
