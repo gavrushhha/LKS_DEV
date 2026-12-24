@@ -262,12 +262,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
     elif not settings.schedule_mock_enabled and settings.tandem_mode == "snapshot":
         app.state.bell_schedule_service = BellScheduleService(
-            LksBellScheduleSource(ScheduleRepository(app.state.schedule_db_sessions)),
+            LksBellScheduleSource(app.state.db_sessions),
             app.state.redis,
-            scope="lks:snapshot:"
-            + settings.lks_db_dsn.get_secret_value()
-            + ":"
-            + settings.schedule_db_schema,
         )
         app.state.schedule_service = ScheduleService(
             LksScheduleSource(

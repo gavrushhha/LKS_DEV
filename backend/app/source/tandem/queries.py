@@ -2,6 +2,14 @@
 # Аргументы: ID, начальная и конечная даты, ограничение строк.
 # Дата окончания включается целиком. Поля сверены с метаданными БД unisirius.
 
+BELL_SCHEDULES = """
+SELECT b.id, b.title_p, e.schedule_id, e.number_p, e.starttime_p, e.endtime_p
+FROM sc_bell b
+LEFT JOIN sc_bell_entry e ON e.schedule_id = b.id
+WHERE b.active_p IS TRUE
+ORDER BY b.id, e.number_p
+"""
+
 # Общие CTE исключений и пакетного расчёта академических групп на дату занятия.
 _EXCLUDED_STUDENTS_CTE = """
 excluded_stu AS MATERIALIZED (
