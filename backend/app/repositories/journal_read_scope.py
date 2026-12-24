@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy import ColumnElement, and_, false, or_, select, true, tuple_
 
 from app.models.journal import JournalStudent, Offering
+from app.repositories.teaching import teaches
 
 
 @dataclass(frozen=True)
@@ -23,7 +24,7 @@ class JournalReadScope:
         """Ограничить дисциплины, в которых разрешены все строки и агрегаты."""
         if self.unrestricted:
             return true()
-        teacher = Offering.teacher_id == self.teacher_id if self.teacher_id is not None else false()
+        teacher = teaches(self.teacher_id) if self.teacher_id is not None else false()
         return or_(teacher, Offering.group_id.in_(self.group_ids))
 
     def offering_predicate(self) -> ColumnElement[bool]:

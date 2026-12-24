@@ -2,6 +2,8 @@
 
 import argparse
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from time import monotonic
 
@@ -13,6 +15,8 @@ from app.core.logging import configure_logging, get_logger
 from app.core.schedule_cache import ScheduleCache, create_schedule_cache_redis
 from app.core.schedule_source_status_store import SNAPSHOT_STATUS_KEY, RedisScheduleSourceStatusStore
 from app.models.schedule_snapshot import ActiveScheduleSnapshot, ScheduleSnapshot
+from app.services.bell_schedule_service import BellCache
+from app.services.bell_sync import sync_bells
 from app.services.schedule_source_monitor import ScheduleSourceMonitor
 from app.services.snapshot_sync import sync_all_schedule_snapshot, sync_schedule_snapshot
 from app.source.tandem.client import TandemClient
@@ -20,6 +24,35 @@ from app.source.tandem.schedule_reader import TandemScheduleReader
 from scripts._common import validate_lks_write_dsn
 
 logger = get_logger(__name__)
+
+
+class _RefreshPool:
+    """Единый пул Тандема для одновременно работающих циклов одного процесса."""
+
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+        self._client: TandemClient | None = None
+        self._users = 0
+
+    @asynccontextmanager
+    async def acquire(self) -> AsyncIterator[TandemClient]:
+        """Закрыть пул только после выхода последнего загрузчика."""
+        async with self._lock:
+            if self._client is None:
+                self._client = TandemClient()
+            self._users += 1
+            client = self._client
+        try:
+            yield client
+        finally:
+            async with self._lock:
+                self._users -= 1
+                if not self._users:
+                    self._client = None
+                    await client.close()
+
+
+_pool = _RefreshPool()
 
 
 async def delete_old_snapshots(session: AsyncSession, cutoff: datetime) -> None:
@@ -82,9 +115,13 @@ def _split_periods(start_day: date, end_day: date, max_days: int) -> list[tuple[
 
 async def refresh_schedule_once() -> int:
     """Обновить текущие и будущие опубликованные снимки в локальной БД."""
+    async with _pool.acquire() as client:
+        return await _refresh_schedule(client)
+
+
+async def _refresh_schedule(client: TandemClient) -> int:
     local_dsn = validate_lks_write_dsn(settings.lks_db_dsn.get_secret_value())
     engine = create_async_engine(local_dsn)
-    client = TandemClient()
     source = ScheduleSourceMonitor(client, engine)
     redis = create_schedule_cache_redis()
     cache = ScheduleCache(redis)
@@ -158,14 +195,42 @@ async def refresh_schedule_once() -> int:
         raise
     finally:
         await redis.aclose()
-        await client.close()
         await engine.dispose()
+
+
+async def refresh_bells_once() -> None:
+    """Синхронизировать справочник отдельно от учебных периодов и состояния занятий."""
+    engine = create_async_engine(validate_lks_write_dsn(settings.lks_db_dsn.get_secret_value()))
+    redis = create_schedule_cache_redis()
+    try:
+        async with _pool.acquire() as client:
+            await sync_bells(client, async_sessionmaker(engine), BellCache(redis))
+    finally:
+        await redis.aclose()
+        await engine.dispose()
+
+
+async def _refresh_bells(interval: int) -> None:
+    while True:
+        started = monotonic()
+        try:
+            await refresh_bells_once()
+        except Exception as exc:
+            logger.warning("bell_sync_failed", error_type=type(exc).__name__)
+        await asyncio.sleep(max(0, interval - (monotonic() - started)))
 
 
 async def run_forever(interval: int) -> None:
     """Повторять обновление через заданный интервал в секундах."""
     if interval < 60:
         raise ValueError("Интервал должен быть не меньше 60 секунд")
+    async with asyncio.TaskGroup() as tasks:
+        if settings.tandem_mode == "snapshot":
+            tasks.create_task(_refresh_bells(max(300, min(900, interval))))
+        await _refresh_lessons(interval)
+
+
+async def _refresh_lessons(interval: int) -> None:
     while True:
         started = monotonic()
         try:
@@ -184,8 +249,16 @@ def main() -> None:
     configure_logging(settings.log_level)
     parser = argparse.ArgumentParser(description="Обновлять локальные снимки расписания")
     parser.add_argument("--interval", type=int, default=900, help="интервал после обновления, секунды")
+    parser.add_argument("--bells-once", action="store_true", help="однократно загрузить только сетки звонков")
     args = parser.parse_args()
-    asyncio.run(run_forever(args.interval))
+    if args.bells_once:
+        try:
+            asyncio.run(refresh_bells_once())
+        except Exception as exc:
+            logger.error("bell_sync_failed", error_type=type(exc).__name__)
+            raise SystemExit(1) from None
+    else:
+        asyncio.run(run_forever(args.interval))
 
 
 if __name__ == "__main__":

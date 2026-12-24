@@ -373,7 +373,9 @@ async def get_room_occupancy(
     )
 
 
-_BELL_RESPONSES: dict[int | str, dict[str, Any]] = {code: _SCHEDULE_ERRORS[code] for code in (401, 403, 503)}
+_BELL_RESPONSES: dict[int | str, dict[str, Any]] = {
+    code: _SCHEDULE_ERRORS[code] for code in (400, 401, 403, 503)
+}
 _BELL_RESPONSES[200] = {
     "headers": {
         "Cache-Control": {"schema": {"type": "string"}},
@@ -387,7 +389,9 @@ _BELL_RESPONSES[200] = {
     response_model=list[BellSchedule],
     operation_id="listBellSchedules",
     summary="Звонковое расписание",
-    description="Уникальные интервалы пар из загруженного расписания ЛКС, без выдуманных пропущенных пар.",
+    description=(
+        "Активные сетки по числовому ID. Для неизвестной или отключённой сетки возвращается пустой массив."
+    ),
     response_description="Список звонковых расписаний",
     responses=_BELL_RESPONSES,
 )
@@ -398,19 +402,27 @@ async def list_bell_schedules(
         User, Depends(require_roles("student", "teacher", "curator", "parent", "methodist", "admin"))
     ],
     service: Annotated[BellScheduleService | None, Depends(get_bell_schedule_service)],
+    bell_schedule_id: Annotated[
+        str | None,
+        Query(description="Положительный ID сетки в диапазоне bigint. Укажите не более одного раза."),
+    ] = None,
 ) -> list[BellSchedule]:
-    """Получить подтверждённое время пар из общего снимка с кэшированием."""
+    """Получить все активные сетки либо одну сетку по идентификатору."""
+    if bell_schedule_id is not None:
+        canonical = bell_schedule_id.lstrip("0")
+        if (
+            len(request.query_params.getlist("bell_schedule_id")) != 1
+            or not canonical.isascii()
+            or not canonical.isdecimal()
+            or len(canonical) > 19
+            or int(canonical) >= 2**63
+        ):
+            raise ApiError(400, "validation_error", "Укажите один положительный ID сетки в диапазоне bigint")
+        bell_schedule_id = canonical
     if service is None:
         raise ApiError(503, "schedule_source_unavailable", "Источник времени пар ещё не подключён")
-    result = await service.read(breaker=getattr(request.app.state, "schedule_breaker", None))
-    await _set_freshness_header(
-        request,
-        response,
-        ScheduleReadResult(
-            schedule=ScheduleList(data_as_of=result.data_as_of),
-            is_stale=result.is_stale,
-        ),
-    )
+    result = await service.read(bell_schedule_id)
+    response.headers["X-Data-Stale"] = str(result.is_stale).lower()
     response.headers["Cache-Control"] = "no-store"
     return result.schedules
 

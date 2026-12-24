@@ -4,8 +4,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB
 
-revision = "20261224_02"
-down_revision = "20261220_01"
+revision = "20261224_workload"
+down_revision = "20261224_courses_roster"
 branch_labels = None
 depends_on = None
 

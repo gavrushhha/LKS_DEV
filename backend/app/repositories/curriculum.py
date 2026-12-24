@@ -2,11 +2,27 @@
 
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ApiError
+from app.models.courses import DisciplineOffering
 from app.models.curriculum import ElectiveChoice, IndividualPlan, PlanItem
+from app.models.journal import Offering
+
+
+def offering_registry_id() -> ColumnElement[UUID]:
+    """Сопоставить исторический GUID части с реестром только по подтверждённой привязке."""
+    registry = (
+        select(DisciplineOffering.registry_id)
+        .where(
+            DisciplineOffering.offering_id == Offering.id,
+            DisciplineOffering.part_id == Offering.curriculum_unit_id,
+        )
+        .correlate(Offering)
+        .scalar_subquery()
+    )
+    return func.coalesce(registry, Offering.curriculum_unit_id).label("curriculum_unit_id")
 
 
 def offering_matches_discipline(source_guid: str | None, curriculum_unit_id: UUID) -> bool:

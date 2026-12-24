@@ -96,19 +96,6 @@ def _coverage_signature(slices: tuple[tuple[ScheduleSnapshot, date, date], ...])
     return hashlib.sha256(payload.encode("ascii")).hexdigest()
 
 
-def _adds_coverage(first: date, last: date, covered: list[tuple[date, date]]) -> bool:
-    """Определить, есть ли дни, не перекрытые объединением более новых снимков."""
-    next_day = first.toordinal()
-    last_day = last.toordinal()
-    for start, end in sorted(covered):
-        if next_day <= last_day and start.toordinal() > next_day:
-            return True
-        next_day = max(next_day, end.toordinal() + 1)
-        if next_day > last_day:
-            return False
-    return next_day <= last_day
-
-
 class ScheduleRepository:
     """Чтение снимков и связей Т2 без изменения опубликованных данных."""
 
@@ -129,48 +116,6 @@ class ScheduleRepository:
                 select(ScheduleRoom.source_id).where(ScheduleRoom.source_id == room_id)
             )
             return rooms.first() is not None
-
-    async def read_bell_pairs(self) -> tuple[list[tuple[int | None, int | None, int | None]], datetime]:
-        """Прочитать уникальное время пар из активных общих снимков без старых перекрытий."""
-        async with self._sessions() as session:
-            snapshots = await self._active_snapshots(session)
-            bounds = []
-            for snapshot in snapshots:
-                parsed = _parse_scope_bounds(
-                    snapshot.scope, {"group": None, "teacher": None, "room": None, "student": None}
-                )
-                if parsed is not None:
-                    bounds.append((snapshot, parsed[1], parsed[2]))
-            if not bounds:
-                raise ApiError(503, "schedule_snapshot_missing", "Нет опубликованного общего расписания")
-            conditions = []
-            covered: list[tuple[date, date]] = []
-            publications: list[datetime] = []
-            for snapshot, first, last in bounds:
-                if not _adds_coverage(first, last, covered):
-                    continue
-                assert snapshot.completed_at is not None
-                publications.append(snapshot.completed_at)
-                conditions.append(
-                    and_(
-                        SnapshotScheduleEntry.snapshot_id == snapshot.id,
-                        SnapshotScheduleEntry.lesson_date.between(first, last),
-                        *(~SnapshotScheduleEntry.lesson_date.between(a, b) for a, b in covered),
-                    )
-                )
-                covered.append((first, last))
-            rows = (
-                await session.execute(
-                    select(
-                        SnapshotScheduleEntry.pair_number,
-                        SnapshotScheduleEntry.start_minutes,
-                        SnapshotScheduleEntry.end_minutes,
-                    )
-                    .where(or_(*conditions))
-                    .distinct()
-                )
-            ).all()
-            return [(row[0], row[1], row[2]) for row in rows], min(publications)
 
     async def _active_snapshots(self, session: AsyncSession) -> list[ScheduleSnapshot]:
         return list(

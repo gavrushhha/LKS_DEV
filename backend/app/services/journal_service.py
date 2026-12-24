@@ -188,7 +188,7 @@ class JournalService:
         offering = await self._repository.get_offering(offering_id, lock=lock)
         if offering is None:
             raise ApiError(404, "not_found", "Дисциплина журнала не найдена")
-        if not is_methodist and _user_id(user) != offering.teacher_id:
+        if not is_methodist and not await self._repository.is_assigned(offering, _user_id(user)):
             raise ApiError(403, "insufficient_scope", "Нет доступа к дисциплине журнала")
         if self._access is not None:
             await self._access.require_resource(
@@ -241,7 +241,7 @@ class JournalService:
         locked = await self._repository.get_lesson_for_update(lesson_id)
         if locked is None:
             raise ApiError(404, "not_found", "Занятие журнала не найдено")
-        if not is_methodist and _user_id(user) != locked.offering.teacher_id:
+        if not is_methodist and not await self._repository.is_assigned(locked.offering, _user_id(user)):
             raise ApiError(403, "insufficient_scope", "Нет доступа к дисциплине журнала")
         if self._access is not None:
             await self._access.require_resource(

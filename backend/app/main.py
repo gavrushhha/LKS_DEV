@@ -45,6 +45,7 @@ from app.core.schedule_source_status_store import RedisScheduleSourceStatusStore
 from app.core.tracing import create_tracing_provider
 from app.integrations.access import AccessClient
 from app.integrations.access_stub import StubAccessProvider
+from app.integrations.course_files import CourseFiles
 from app.integrations.http import ExternalHttpClient
 from app.integrations.identity import IdentityClient, IdentityProvider
 from app.integrations.statement_contracts import (
@@ -69,6 +70,7 @@ from app.services.schedule_circuit_breaker import ScheduleCircuitBreaker
 from app.services.schedule_service import ScheduleService
 from app.services.statement_policy import StatementWorkflowPolicy
 from app.services.statement_rating import TandemStatementRating
+from app.services.student_roster import maintain_student_roster
 from app.source.mock.schedule import MockScheduleSource
 from app.source.tandem.client import TandemClient
 from app.source.tandem.statement_reader import TandemStatementSource
@@ -228,6 +230,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     app.state.statement_policy = StatementWorkflowPolicy(app.state.access_client)
     app.state.statement_rating = TandemStatementRating(settings.statement_rating_bindings_file)
+    app.state.course_files = None
+    course_client = None
+    if settings.courses_s3_bucket:
+        course_client = boto3.client(
+            "s3",
+            endpoint_url=settings.courses_s3_endpoint_url or None,
+            region_name=settings.courses_s3_region,
+            aws_access_key_id=settings.courses_s3_access_key.get_secret_value(),
+            aws_secret_access_key=settings.courses_s3_secret_key.get_secret_value(),
+            config=S3Config(connect_timeout=2, read_timeout=5, retries={"max_attempts": 1}),
+        )
+        app.state.course_files = CourseFiles(course_client, settings.courses_s3_bucket)
     app.state.statement_s3_client = None
     if settings.statement_s3_bucket:
         app.state.statement_s3_client = boto3.client(
@@ -262,12 +276,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
     elif not settings.schedule_mock_enabled and settings.tandem_mode == "snapshot":
         app.state.bell_schedule_service = BellScheduleService(
-            LksBellScheduleSource(ScheduleRepository(app.state.schedule_db_sessions)),
+            LksBellScheduleSource(app.state.db_sessions),
             app.state.redis,
-            scope="lks:snapshot:"
-            + settings.lks_db_dsn.get_secret_value()
-            + ":"
-            + settings.schedule_db_schema,
         )
         app.state.schedule_service = ScheduleService(
             LksScheduleSource(
@@ -278,6 +288,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             access_scope="lks:snapshot:all:v1",
         )
     cleanup = asyncio.create_task(_maintain_bulk_results(app.state.db_sessions))
+    roster_worker = (
+        asyncio.create_task(maintain_student_roster(app.state.db_sessions, app.state.tandem_client))
+        if settings.student_roster_sync_enabled
+        else None
+    )
     outbox_monitor = asyncio.create_task(
         monitor_outboxes(
             app.state.db_sessions, app.state.schedule_source_status, app.state.schedule_status_repository
@@ -286,6 +301,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        if roster_worker is not None:
+            roster_worker.cancel()
+            with suppress(asyncio.CancelledError):
+                await roster_worker
         if report_worker is not None:
             report_worker.cancel()
             with suppress(asyncio.CancelledError):
@@ -300,6 +319,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await app.state.rabbitmq.close()
         if app.state.statement_s3_client is not None:
             await asyncio.to_thread(app.state.statement_s3_client.close)
+        if course_client is not None:
+            await asyncio.to_thread(course_client.close)
         await app.state.external_http.aclose()
         await app.state.redis.aclose()
         await app.state.db.dispose()

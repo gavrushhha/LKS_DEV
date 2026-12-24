@@ -101,6 +101,7 @@ def test_scripts_reject_tandem_target(monkeypatch: pytest.MonkeyPatch, database:
         lambda: sync_dictionaries._sync(),
         lambda: sync_schedule._sync("group", 1, date(2026, 12, 7), date(2026, 12, 7)),
         lambda: refresh_schedule.refresh_schedule_once(),
+        lambda: refresh_schedule.refresh_bells_once(),
     )
     for call in calls:
         with pytest.raises(ValueError):
@@ -111,6 +112,7 @@ def test_scripts_reject_tandem_target(monkeypatch: pytest.MonkeyPatch, database:
     ("module", "argv", "target_attr", "expected_args"),
     [
         (refresh_schedule, ["refresh_schedule.py", "--interval", "120"], "run_forever", (120,)),
+        (refresh_schedule, ["refresh_schedule.py", "--bells-once"], "refresh_bells_once", ()),
         (sync_all_schedule, ["sync_all_schedule.py", "--resume"], "_sync", ()),
         (sync_dictionaries, ["sync_dictionaries.py"], "_sync", ()),
         (
@@ -626,8 +628,39 @@ async def test_run_forever_rejects_short_interval() -> None:
         await refresh_schedule.run_forever(59)
 
 
+async def test_concurrent_refreshes_share_tandem_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """При минимуме шесть соединений на пул оба цикла должны использовать один клиент."""
+    monkeypatch.setattr(settings, "tandem_pool_min", 6)
+    monkeypatch.setattr(settings, "tandem_pool_max", 10)
+    _, client = _patch_client_and_engine(monkeypatch, refresh_schedule)
+    entered = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def lessons(shared):
+        assert shared is client
+        entered.set()
+        await resume.wait()
+        return 0
+
+    monkeypatch.setattr(refresh_schedule, "_refresh_schedule", lessons)
+    bells = AsyncMock()
+    monkeypatch.setattr(refresh_schedule, "sync_bells", bells)
+    pending = asyncio.create_task(refresh_schedule.refresh_schedule_once())
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        await refresh_schedule.refresh_bells_once()
+        assert bells.await_args.args[0] is client
+        refresh_schedule.TandemClient.assert_called_once()
+        client.close.assert_not_awaited()
+    finally:
+        resume.set()
+        await pending
+    client.close.assert_awaited_once()
+
+
 async def test_run_forever_logs_and_propagates_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
     """Логировать завершение/сбой и пробрасывать CancelledError для остановки цикла."""
+    monkeypatch.setattr(refresh_schedule, "_refresh_bells", AsyncMock())
     once_mock = AsyncMock(side_effect=[2, RuntimeError("boom")])
     sleep_mock = AsyncMock(side_effect=[None, asyncio.CancelledError()])
     logger_mock = MagicMock()

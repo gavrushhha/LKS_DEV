@@ -4,6 +4,7 @@ import uuid
 from datetime import date, datetime
 
 from sqlalchemy import (
+    JSON,
     CheckConstraint,
     Date,
     DateTime,
@@ -19,6 +20,19 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
+
+
+class BellCatalog(Base):
+    """Последняя проверенная публикация сеток и состояние последней попытки загрузки."""
+
+    __tablename__ = "bell_catalog"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_bell_catalog_singleton"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    revision: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True))
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    failed: Mapped[bool]
+    schedules: Mapped[list[dict[str, object]]] = mapped_column(JSON)
 
 
 class ScheduleSnapshot(Base):

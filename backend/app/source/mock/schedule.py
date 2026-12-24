@@ -2,14 +2,15 @@
 
 from datetime import UTC, date, datetime
 from operator import attrgetter
+from uuid import UUID
 
 from app.core.deps import User
 from app.core.errors import ApiError
 from app.core.schedule_access import can_read_entry
 from app.core.schedule_sort import DEFAULT_SCHEDULE_SORT, parse_schedule_sort
 from app.schemas.common import PageMeta, Ref
-from app.schemas.schedule import ScheduleEntry, ScheduleList, SourceInfo
-from app.services.bell_schedule_service import BellScheduleResult, catalog_from_intervals
+from app.schemas.schedule import BellPair, BellSchedule, ScheduleEntry, ScheduleList, SourceInfo
+from app.services.bell_schedule_service import BellScheduleResult
 
 # Идентификаторы групп, первого преподавателя и аудитории совпадают с Т5.1.
 GROUP_101_ID = "9167180b-d48f-4a43-8c7d-34f1ff25c7ee"
@@ -95,18 +96,32 @@ class MockScheduleSource:
         """Создать доступный тестовый источник."""
         self.available = True
 
-    async def fetch_bells(self) -> BellScheduleResult:
-        """Получить время пар из тех же тестовых занятий без отменённых записей."""
+    async def confirm_bells(self, cached: BellScheduleResult) -> BellScheduleResult:
+        """Подтвердить доступность неизменяемого тестового каталога."""
         if not self.available:
-            raise ApiError(503, "schedule_source_unavailable", "Тестовый источник недоступен")
+            raise ConnectionError("Тестовый источник недоступен")
+        return cached
+
+    async def fetch_bells(self) -> BellScheduleResult:
+        """Вернуть отдельный тестовый каталог без зависимости от выборки занятий."""
+        if not self.available:
+            raise ConnectionError("Тестовый источник недоступен")
         return BellScheduleResult(
-            catalog_from_intervals(
-                [
-                    (e.pair_number, e.starts_at, e.ends_at)
-                    for e in _ENTRIES
-                    if not e.is_cancelled and e.starts_at is not None and e.ends_at is not None
-                ]
-            )
+            revision=UUID(int=1),
+            data_as_of=datetime.now(UTC),
+            is_stale=False,
+            schedules=[
+                BellSchedule(
+                    id="7",
+                    name="Сетка 7",
+                    pairs=[
+                        BellPair(number=1, starts_at="09:00", ends_at="10:30"),
+                        BellPair(number=2, starts_at="10:40", ends_at="12:10"),
+                        BellPair(number=3, starts_at="13:00", ends_at="14:30"),
+                    ],
+                ),
+                BellSchedule(id="12", name="Сетка 12", pairs=[]),
+            ],
         )
 
     async def room_exists(self, room_id: str) -> bool:
